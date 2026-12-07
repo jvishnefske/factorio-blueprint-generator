@@ -94,3 +94,51 @@ def test_decode_arg(capsys):
 def test_unknown_item_errors():
     with pytest.raises(ValueError, match="unknown item"):
         cli.main(["generate", "--output", "not-a-thing", "--rate", "1"])
+
+
+def test_optimize_rates_cli(capsys):
+    rc = cli.main(
+        [
+            "optimize",
+            "rates",
+            "--targets",
+            "petroleum-gas:45",
+            "--inputs",
+            "crude-oil,water",
+            "--tech",
+            "all",
+        ]
+    )
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "advanced-oil-processing" in out
+    assert "status: optimal" in out
+
+
+def test_optimize_research_cli_default_goal_is_rocket(capsys):
+    rc = cli.main(["optimize", "research", "--labs", "20"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "goal: rocket-silo" in out
+    assert "rocket-silo" in out.splitlines()[-30:] or "rocket-silo" in out
+    assert "pack factory" in out
+
+
+def test_optimize_rates_json(capsys):
+    rc = cli.main(
+        [
+            "optimize",
+            "rates",
+            "--targets",
+            "iron-gear-wheel:1",
+            "--inputs",
+            "iron-plate",
+            "--tech",
+            "packs:red,green",
+            "--json",
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "optimal"
+    assert payload["lines"][0]["recipe"] == "iron-gear-wheel"

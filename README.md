@@ -44,6 +44,30 @@ Phases are presets you can override per-field:
 | mid | `packs:red,green,military,blue` | red (30/s) | none | + steel, plastic |
 | late | `all` | turbo (60/s) | prod-3 | + steel, plastic |
 
+### LP optimizer (speedruns, oil, machine budgets)
+
+Needs scipy: `pip install -e ".[lp]"`.
+
+```sh
+# min machines for target rates — handles multi-output recipes (oil + cracking)
+factorio-bot optimize rates --targets petroleum-gas:45 --inputs crude-oil,water --tech all
+# speedrun plan; default goal = rocket-silo (launch one rocket)
+factorio-bot optimize research --labs 20
+factorio-bot optimize research --goal chemical-science-pack --time 1800
+```
+
+`rates` treats every unlocked recipe as an LP column and minimizes total
+machines (`--objective machines|power|raw`) subject to steady-state balance:
+items may run a surplus, fluids must balance exactly (so heavy/light oil get
+cracked, not voided). This covers what the blueprint solver can't — e.g. the
+optimal advanced-oil + double-cracking mix.
+
+`research` plans a run: prerequisite closure of the goal techs (trigger techs
+at zero lab cost, infinite techs excluded), science-pack totals, lab count ↔
+makespan (give `--time` or `--labs`), a cheapest-first/earliest-tier research
+order with finish times, and an LP-sized pack factory with machine counts and
+raw ore rates.
+
 Parameters:
 
 - `--tech`: `all`, `start`, `packs:red,green,...` (everything researchable with
@@ -87,7 +111,12 @@ lane. `pytest -m game` runs it (needs the Factorio install path).
 ## Development
 
 ```sh
-python -m venv .venv && .venv/bin/pip install -e . pytest pytest-cov
+python -m venv .venv && .venv/bin/pip install -e ".[lp]" pytest pytest-cov
 .venv/bin/pytest -m "not game"        # unit tests
 ruff check . && ruff format --check . # lint/format (CI enforces)
 ```
+
+On NixOS, pip's numpy/scipy wheels need `libstdc++.so.6` preloaded; drop a
+`sitecustomize.py` into the venv's site-packages that `ctypes.CDLL`s it from a
+`/nix/store/*-gcc-*-lib/lib/` path (or add a flake dev shell with
+`python3.withPackages` instead).
