@@ -1,20 +1,36 @@
 [project]
-name = "factorio-blueprint-generator"
+name = "factorio-bot"
 version = "0.1.0"
-description = "Add your description here"
-readme = "README.md"
-requires-python = ">=3.12"
-dependencies = [
-    "factorio-draftsman",
-    "jupyter>=1.1.1",
-    "pydantic>=2.11.7",
-]
+description = "Parametric Factorio production blueprint generator (Space Age 2.0)"
+requires-python = ">=3.11"
+dependencies = []
 
-[tool.uv.sources]
-factorio-draftsman = { git = "https://github.com/redruin1/factorio-draftsman" }
+[project.scripts]
+factorio-bot = "factorio_bot.cli:main"
 
-[dependency-groups]
-dev = [
-    "pytest>=8.4.1",
-    "pytest-cov>=6.0.0",
-]
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["factorio_bot*"]
+
+[tool.setuptools.package-data]
+factorio_bot = ["data/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["factorio_bot"]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
