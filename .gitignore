@@ -170,3 +170,6 @@ recipes.json
 .venv/
 *.pyc
 verify/workdir/
+build/
+fbot-plan.json
+fbot-book.txt
