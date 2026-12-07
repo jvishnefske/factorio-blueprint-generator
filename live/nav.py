@@ -1,0 +1,175 @@
+"""Obstacle-aware navigation: A* over the oracle's map, memory-read feedback.
+
+walk_to (memscan) is a straight-line closed loop — it shoves into water, trees
+and crash debris. Navigator plans around known obstacles on a 1-tile grid and
+follows waypoints with live pose feedback; if the character stops making
+progress anyway (unknown obstacle, jitter), it sidesteps and replans rather
+than grinding against terrain.
+"""
+
+from __future__ import annotations
+
+import heapq
+import math
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from memscan import walk_to  # noqa: E402
+
+OBSTACLE_PAD = {
+    "water": 1,  # tiles of margin around each obstacle point
+    "trees": 0,
+    "rocks": 0,
+    "crash_site": 2,
+}
+
+
+class Navigator:
+    def __init__(self, session, sensor, map_db: dict, log=print, cell: float = 1.0):
+        self.session = session
+        self.sensor = sensor
+        self.log = log
+        self.cell = cell
+        self.blocked: set[tuple[int, int]] = set()
+        for kind, pad in OBSTACLE_PAD.items():
+            for e in map_db.get(kind, []):
+                cx, cy = int(math.floor(e["x"])), int(math.floor(e["y"]))
+                for dx in range(-pad, pad + 1):
+                    for dy in range(-pad, pad + 1):
+                        self.blocked.add((cx + dx, cy + dy))
+
+    # -- planning ----------------------------------------------------------
+
+    def _astar(
+        self, start: tuple[int, int], goal: tuple[int, int], limit: int = 200_000
+    ) -> list[tuple[int, int]] | None:
+        if goal in self.blocked:
+            goal = min(
+                (
+                    (goal[0] + dx, goal[1] + dy)
+                    for dx in range(-3, 4)
+                    for dy in range(-3, 4)
+                    if (goal[0] + dx, goal[1] + dy) not in self.blocked
+                ),
+                key=lambda c: (c[0] - goal[0]) ** 2 + (c[1] - goal[1]) ** 2,
+                default=None,
+            )
+            if goal is None:
+                return None
+
+        def h(c):
+            return math.hypot(c[0] - goal[0], c[1] - goal[1])
+
+        open_q = [(h(start), 0.0, start)]
+        came: dict[tuple[int, int], tuple[int, int]] = {}
+        gscore = {start: 0.0}
+        seen = 0
+        while open_q and seen < limit:
+            _, g, cur = heapq.heappop(open_q)
+            seen += 1
+            if cur == goal:
+                path = [cur]
+                while cur in came:
+                    cur = came[cur]
+                    path.append(cur)
+                return path[::-1]
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    if not dx and not dy:
+                        continue
+                    nxt = (cur[0] + dx, cur[1] + dy)
+                    if nxt in self.blocked:
+                        continue
+                    if dx and dy:
+                        # no diagonal corner-cutting through blocked cells
+                        if (cur[0] + dx, cur[1]) in self.blocked:
+                            continue
+                        if (cur[0], cur[1] + dy) in self.blocked:
+                            continue
+                    ng = g + math.hypot(dx, dy)
+                    if ng < gscore.get(nxt, math.inf):
+                        gscore[nxt] = ng
+                        came[nxt] = cur
+                        heapq.heappush(open_q, (ng + h(nxt), ng, nxt))
+        return None
+
+    @staticmethod
+    def _decimate(path: list[tuple[int, int]], every: int = 4) -> list[tuple[float, float]]:
+        pts = [path[i] for i in range(0, len(path), every)]
+        if path and pts[-1] != path[-1]:
+            pts.append(path[-1])
+        return [(x + 0.5, y + 0.5) for x, y in pts]
+
+    # -- execution ---------------------------------------------------------
+
+    def goto(self, x: float, y: float, tol: float = 0.6, replans: int = 3) -> None:
+        """Walk to (x, y) around known obstacles, with stuck recovery."""
+        for attempt in range(replans + 1):
+            px, py = self.sensor.read()
+            if math.hypot(x - px, y - py) <= tol:
+                return
+            path = self._astar((int(math.floor(px)), int(math.floor(py))), (int(x), int(y)))
+            if path is None:
+                raise RuntimeError(f"no route to ({x:.1f},{y:.1f})")
+            waypoints = self._decimate(path)
+            self.log(
+                f"[nav] route to ({x:.1f},{y:.1f}): {len(path)} tiles, "
+                f"{len(waypoints)} waypoints (attempt {attempt + 1})"
+            )
+            if self._follow(waypoints, (x, y), tol):
+                return
+            # stuck: mark the surroundings blocked and replan from here
+            sx, sy = self.sensor.read()
+            heading = math.atan2(y - sy, x - sx)
+            bx = int(math.floor(sx + 1.5 * math.cos(heading)))
+            by = int(math.floor(sy + 1.5 * math.sin(heading)))
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    self.blocked.add((bx + dx, by + dy))
+            self._sidestep(attempt)
+        raise RuntimeError(f"could not reach ({x:.1f},{y:.1f}) after {replans + 1} attempts")
+
+    def _follow(self, waypoints: list[tuple[float, float]], goal, tol: float) -> bool:
+        for wx, wy in waypoints:
+            if not self._leg(wx, wy, leg_tol=0.9):
+                return False
+        gx, gy = goal
+        return self._leg(gx, gy, leg_tol=tol)
+
+    def _leg(self, wx: float, wy: float, leg_tol: float) -> bool:
+        """One waypoint leg with stuck detection (memory-read progress)."""
+        last = self.sensor.read()
+        last_t = time.time()
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            px, py = self.sensor.read()
+            if math.hypot(wx - px, wy - py) <= leg_tol:
+                self._release_all()
+                return True
+            try:
+                walk_to(self.session, self.sensor, wx, wy, tol=leg_tol, timeout=2.5)
+                return True
+            except TimeoutError:
+                pass  # evaluate progress below
+            now = self.sensor.read()
+            if math.hypot(now[0] - last[0], now[1] - last[1]) < 0.35:
+                if time.time() - last_t > 2.0:
+                    self.log(f"[nav] stuck near ({now[0]:.1f},{now[1]:.1f})")
+                    self._release_all()
+                    return False
+            else:
+                last, last_t = now, time.time()
+        self._release_all()
+        return False
+
+    def _sidestep(self, attempt: int) -> None:
+        keys = ["s", "w", "d", "a"]
+        key = keys[attempt % len(keys)]
+        self.session.hold(key, 0.7)
+        time.sleep(0.2)
+
+    def _release_all(self) -> None:
+        for key in ("w", "a", "s", "d"):
+            self.session.key_up(key)

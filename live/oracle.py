@@ -1,0 +1,306 @@
+"""Map oracle: extract complete map knowledge from a COPY of a save file.
+
+The bot plays its real save with achievements enabled, so that save must never
+see a console command. This module copies the save into an isolated write-dir,
+boots a headless server on THE COPY, injects one `/c` Lua command over the
+server's stdin (tainting only the copy), and reads back a JSON dump written by
+`helpers.write_file`. The pristine original is never opened for writing.
+
+Quirks learned empirically (Factorio 2.0.77 headless):
+  - The server accepts console input on stdin. A `/c` line must be a single
+    line; multi-line Lua is collapsed to one line (no `--` comments allowed).
+  - The FIRST `/c` from the server console is refused with
+    "Using Lua console commands will disable achievements. Please repeat the
+    command to proceed." — the identical command must be sent a second time.
+  - Command usage is logged to the server's *stdout* (which we capture to
+    server-stdout.log), NOT to factorio-current.log. Signature lines:
+        [WARNING] Player <server> tried using the command "..."
+        [WARNING] Using Lua console commands will disable achievements. ...
+        [COMMAND] <server> (command): ...
+  - Readiness: wait for the state change line "to(InGame)" in captured stdout
+    before writing to stdin.
+  - On SIGTERM the server saves the map back over the loaded save — harmless
+    here because it only ever loads the copy.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+FACTORIO_BIN = Path(
+    "/nix/store/abpw0vjyakaln493j027lqhjp5r3scwq-factorio-space-age-2.0.77/bin/factorio"
+)
+FACTORIO_DATA = FACTORIO_BIN.parent.parent / "share" / "factorio" / "data"
+PORT = 34997
+
+ALLOWED_MODS = {"base", "space-age", "quality", "elevated-rails"}
+
+# Markers in any captured log that prove a console command ran. Deliberately
+# specific — bare "command" would false-positive on ordinary settings echoes.
+COMMAND_MARKERS = (
+    "[COMMAND]",
+    "tried using the command",
+    "Using Lua console commands will disable achievements",
+)
+
+# One statement per line; collapsed to a single `/c` line before sending, so
+# no `--` comments and no line-sensitive syntax.
+_DUMP_LUA = """
+local s = game.surfaces["nauvis"]
+local f = game.forces.player
+local r = __RADIUS__
+local p = game.players[1]
+local pos
+local inv = {}
+local has_character = false
+if p and p.valid and p.character then
+  has_character = true
+  pos = {x = p.position.x, y = p.position.y}
+  local main = p.character.get_main_inventory()
+  if main then
+    for _, item in pairs(main.get_contents()) do
+      inv[item.name] = (inv[item.name] or 0) + item.count
+    end
+  end
+else
+  local sp = f.get_spawn_position(s)
+  pos = {x = sp.x, y = sp.y}
+end
+local researched = {}
+for name, tech in pairs(f.technologies) do
+  if tech.researched then table.insert(researched, name) end
+end
+local area = {{pos.x - r, pos.y - r}, {pos.x + r, pos.y + r}}
+local resources = {}
+for _, e in pairs(s.find_entities_filtered{area = area, type = "resource"}) do
+  table.insert(resources, {name = e.name, x = e.position.x, y = e.position.y, amount = e.amount})
+end
+local trees = {}
+for _, e in pairs(s.find_entities_filtered{area = area, type = "tree"}) do
+  local dx = e.position.x - pos.x
+  local dy = e.position.y - pos.y
+  table.insert(trees, {x = e.position.x, y = e.position.y, d = dx * dx + dy * dy})
+end
+table.sort(trees, function(a, b) return a.d < b.d end)
+local trees_out = {}
+for i = 1, math.min(500, #trees) do
+  trees_out[i] = {x = trees[i].x, y = trees[i].y}
+end
+local rocks = {}
+for _, e in pairs(s.find_entities_filtered{area = area, type = "simple-entity"}) do
+  if #rocks < 200 and (string.find(e.name, "rock") or string.find(e.name, "stump")) then
+    table.insert(rocks, {name = e.name, x = e.position.x, y = e.position.y})
+  end
+end
+local wtiles = s.find_tiles_filtered{area = area, collision_mask = "water_tile"}
+local step = math.max(1, math.ceil(#wtiles / 2000))
+local water = {}
+for i = 1, #wtiles, step do
+  local t = wtiles[i]
+  table.insert(water, {x = t.position.x, y = t.position.y})
+end
+local crash = {}
+for _, e in pairs(s.find_entities_filtered{area = area}) do
+  if string.sub(e.name, 1, 10) == "crash-site" then
+    table.insert(crash, {name = e.name, x = e.position.x, y = e.position.y})
+  end
+end
+local built = {}
+for _, e in pairs(s.find_entities_filtered{area = area, force = "player"}) do
+  if e.type ~= "character" and e.type ~= "entity-ghost" then
+    local entry = {name = e.name, type = e.type, x = e.position.x, y = e.position.y}
+    if e.type == "furnace" or e.type == "assembling-machine" then
+      local out = e.get_output_inventory()
+      if out then
+        entry.output = {}
+        for _, item in pairs(out.get_contents()) do
+          entry.output[item.name] = (entry.output[item.name] or 0) + item.count
+        end
+      end
+      local src = e.get_inventory(defines.inventory.furnace_source)
+      if src then
+        entry.input = {}
+        for _, item in pairs(src.get_contents()) do
+          entry.input[item.name] = (entry.input[item.name] or 0) + item.count
+        end
+      end
+      entry.crafting_progress = e.crafting_progress
+    end
+    table.insert(built, entry)
+  end
+end
+local data = {
+  player = {position = pos, inventory = inv, researched = researched,
+    has_character = has_character},
+  built = built,
+  resources = resources,
+  trees = trees_out,
+  rocks = rocks,
+  water = water,
+  water_total = #wtiles,
+  crash_site = crash,
+  ticks = game.tick,
+}
+helpers.write_file("oracle.json", helpers.table_to_json(data))
+"""
+
+
+def _dump_command(radius: int) -> str:
+    lua = _DUMP_LUA.replace("__RADIUS__", str(int(radius)))
+    return "/c " + " ".join(line.strip() for line in lua.strip().splitlines()) + "\n"
+
+
+def _server_settings() -> dict:
+    return {
+        "name": "oracle",
+        "description": "factorio-bot map oracle",
+        "visibility": {"public": False, "lan": False},
+        "max_players": 1,
+        "auto_pause": False,
+        "require_user_verification": False,
+        "autosave_interval": 0,
+        "autosave_slots": 1,
+        "non_blocking_saving": False,
+    }
+
+
+def _as_list(value: object) -> list:
+    """table_to_json emits {} for empty Lua tables; normalize to []."""
+    return value if isinstance(value, list) else []
+
+
+def dump_map(save_path: Path, workdir: Path, radius: int = 200) -> dict:
+    """Extract map knowledge from a COPY of ``save_path``.
+
+    Copies the save into ``workdir`` (an isolated Factorio write-dir created
+    here), launches a headless server on the copy, injects the dump command
+    via stdin (twice: the first is refused with an achievements warning), and
+    returns the parsed oracle dict. The original save is never modified.
+    """
+    save_path = Path(save_path).resolve()
+    workdir = Path(workdir).resolve()
+    (workdir / "saves").mkdir(parents=True, exist_ok=True)
+    save_copy = workdir / "saves" / "oracle-copy.zip"
+    shutil.copyfile(save_path, save_copy)
+
+    (workdir / "config.ini").write_text(
+        f"[path]\nread-data={FACTORIO_DATA}\nwrite-data={workdir}\n"
+    )
+    (workdir / "server-settings.json").write_text(json.dumps(_server_settings(), indent=2))
+    result_path = workdir / "script-output" / "oracle.json"
+    result_path.unlink(missing_ok=True)
+    stdout_log = workdir / "server-stdout.log"
+
+    cmd = [
+        str(FACTORIO_BIN),
+        "-c",
+        str(workdir / "config.ini"),
+        "--start-server",
+        str(save_copy),
+        "--server-settings",
+        str(workdir / "server-settings.json"),
+        "--port",
+        str(PORT),
+        "--bind",
+        "127.0.0.1",
+    ]
+    with stdout_log.open("wb") as log:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
+    try:
+        _wait_for_log(stdout_log, "to(InGame)", proc, timeout=120.0)
+        command = _dump_command(radius).encode()
+        assert proc.stdin is not None
+        # First send trips the achievements warning; the repeat executes.
+        proc.stdin.write(command)
+        proc.stdin.flush()
+        time.sleep(0.5)
+        proc.stdin.write(command)
+        proc.stdin.flush()
+        _wait_for_file(result_path, proc, stdout_log, timeout=60.0)
+    finally:
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGTERM)
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=15)
+
+    raw = json.loads(result_path.read_text())
+    player = raw.get("player", {})
+    return {
+        "player": {
+            "position": player.get("position", {"x": 0, "y": 0}),
+            "inventory": player.get("inventory") or {},
+            "researched": _as_list(player.get("researched")),
+            "has_character": bool(player.get("has_character")),
+        },
+        "resources": _as_list(raw.get("resources")),
+        "trees": _as_list(raw.get("trees")),
+        "rocks": _as_list(raw.get("rocks")),
+        "water": _as_list(raw.get("water")),
+        "water_total": int(raw.get("water_total", 0)),
+        "crash_site": _as_list(raw.get("crash_site")),
+        "built": [
+            {**e, "output": dict(e.get("output") or {}), "input": dict(e.get("input") or {})}
+            for e in _as_list(raw.get("built"))
+        ],
+        "ticks": int(raw.get("ticks", 0)),
+    }
+
+
+def _wait_for_log(log_path: Path, needle: str, proc: subprocess.Popen, timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if log_path.exists() and needle in log_path.read_text(errors="replace"):
+            return
+        if proc.poll() is not None:
+            raise RuntimeError(f"factorio exited early (code {proc.returncode}); see {log_path}")
+        time.sleep(0.3)
+    raise TimeoutError(f"'{needle}' never appeared in {log_path} within {timeout}s")
+
+
+def _wait_for_file(path: Path, proc: subprocess.Popen, log_path: Path, timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            time.sleep(0.5)  # let the write finish
+            return
+        if proc.poll() is not None:
+            raise RuntimeError(f"factorio exited early (code {proc.returncode}); see {log_path}")
+        time.sleep(0.3)
+    raise TimeoutError(f"no {path.name} after {timeout}s; see {log_path}")
+
+
+def assert_pristine(workdir: Path) -> None:
+    """Raise if the bot's real workdir shows any console-command taint.
+
+    Scans every ``*.log`` at the top of ``workdir`` (factorio-current.log,
+    plus any captured stdout like game.log / server-stdout.log — command
+    usage is echoed to stdout, not to factorio-current.log) for command
+    markers, and verifies mods/mod-list.json enables nothing beyond
+    base/space-age/quality/elevated-rails.
+    """
+    workdir = Path(workdir).resolve()
+    logs = sorted(workdir.glob("*.log"))
+    for log_path in logs:
+        text = log_path.read_text(errors="replace")
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            for marker in COMMAND_MARKERS:
+                if marker in line:
+                    raise RuntimeError(
+                        f"console command detected in {log_path}:{lineno}: {line.strip()[:200]}"
+                    )
+
+    mod_list = workdir / "mods" / "mod-list.json"
+    if mod_list.exists():
+        mods = json.loads(mod_list.read_text()).get("mods", [])
+        enabled = {m["name"] for m in mods if m.get("enabled")}
+        extra = enabled - ALLOWED_MODS
+        if extra:
+            raise RuntimeError(f"unexpected mods enabled in {mod_list}: {sorted(extra)}")
