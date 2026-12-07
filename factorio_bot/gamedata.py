@@ -90,6 +90,7 @@ class GameData:
         self.items: dict[str, dict] = raw["items"]
         self.fluids: set[str] = set(raw["fluids"])
         self.resources: set[str] = set(raw.get("resources", []))
+        self.map_colors: dict[str, list[int]] = raw.get("map_colors", {})
         self.recipes: dict[str, Recipe] = {
             name: Recipe(
                 name=name,

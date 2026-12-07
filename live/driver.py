@@ -1,0 +1,309 @@
+"""Achievement-safe driver for a real Factorio GUI instance.
+
+Launches vanilla Factorio as our child process on a private Xvfb display and
+interacts with it exactly like a player would: synthetic X11 keyboard/mouse
+events (XTEST via xdotool) and screenshots. No mods, no console commands, no
+RCON — nothing that would disable achievements. Being the parent process also
+entitles us to debug it (/proc/<pid>/mem reading) under Yama ptrace scope 1.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+FACTORIO = Path(
+    "/nix/store/abpw0vjyakaln493j027lqhjp5r3scwq-factorio-space-age-2.0.77/bin/factorio"
+)
+FACTORIO_DATA = FACTORIO.parent.parent / "share" / "factorio" / "data"
+
+_TOOL_FALLBACKS = {
+    "xdotool": "/nix/store/fdwpk3dyvlf95v6vnnj5nd11qaqisjq4-xdotool-3.20211022.1/bin/xdotool",
+    "import": "/nix/store/djbqhqsbmrhcaa7dx8048cyay0hg281k-imagemagick-7.1.2-34/bin/import",
+    "magick": "/nix/store/djbqhqsbmrhcaa7dx8048cyay0hg281k-imagemagick-7.1.2-34/bin/magick",
+    "Xvfb": "Xvfb",
+}
+
+
+def tool(name: str) -> str:
+    found = shutil.which(name)
+    if found:
+        return found
+    fallback = _TOOL_FALLBACKS.get(name)
+    if fallback and (fallback == name or Path(fallback).exists()):
+        return fallback
+    probe = subprocess.run(
+        [
+            "nix-shell",
+            "-p",
+            {"import": "imagemagick", "Xvfb": "xorg.xorgserver"}.get(name, name),
+            "--run",
+            f"command -v {name}",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    path = probe.stdout.strip().splitlines()[-1] if probe.stdout.strip() else ""
+    if not path:
+        raise RuntimeError(f"cannot find tool {name}")
+    _TOOL_FALLBACKS[name] = path
+    return path
+
+
+class GameSession:
+    """One real Factorio GUI instance on a private X display."""
+
+    def __init__(
+        self,
+        workdir: Path,
+        save: Path | None = None,
+        display: str = ":99",
+        size: tuple[int, int] = (1280, 720),
+    ):
+        self.workdir = Path(workdir)
+        self.save = Path(save) if save else None
+        self.display = display
+        self.size = size
+        self.xvfb: subprocess.Popen | None = None
+        self.game: subprocess.Popen | None = None
+        self.window: str | None = None
+
+    # -- lifecycle ---------------------------------------------------------
+
+    def write_config(self) -> Path:
+        self.workdir.mkdir(parents=True, exist_ok=True)
+        cfg = self.workdir / "config.ini"
+        cfg.write_text(
+            "[path]\n"
+            f"read-data={FACTORIO_DATA}\n"
+            f"write-data={self.workdir}\n"
+            "[graphics]\n"
+            "full-screen=false\n"
+            f"window-width={self.size[0]}\n"
+            f"window-height={self.size[1]}\n"
+            "graphics-quality=very-low\n"
+            "video-memory-usage=low\n"
+            "[sound]\n"
+            "master-volume=0.0\n"
+            "[interface]\n"
+            "show-tips-and-tricks-notifications=false\n"
+            "[other]\n"
+            "autosave-interval=2\n"
+        )
+        return cfg
+
+    def start(self, timeout: float = 120.0) -> None:
+        cfg = self.write_config()
+        self.xvfb = subprocess.Popen(
+            [tool("Xvfb"), self.display, "-screen", "0", f"{self.size[0]}x{self.size[1]}x24"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        time.sleep(1.5)
+        if self.xvfb.poll() is not None:
+            raise RuntimeError(
+                f"Xvfb could not bind {self.display} (stale X server from a "
+                "previous run? kill it first) — refusing to join a dirty display"
+            )
+        cmd = [str(FACTORIO), "-c", str(cfg), "--disable-migration-window"]
+        if self.save:
+            cmd += ["--load-game", str(self.save)]
+        log = (self.workdir / "game.log").open("wb")
+        self.game = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=self._env())
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.game.poll() is not None:
+                raise RuntimeError(f"factorio exited early; see {self.workdir}/game.log")
+            found = self._xdotool("search", "--name", "Factorio", check=False)
+            if found.strip():
+                self.window = found.strip().splitlines()[0]
+                self._xdotool("windowfocus", "--sync", self.window, check=False)
+                return
+            time.sleep(1.0)
+        raise TimeoutError("no Factorio window appeared")
+
+    def wait_loaded(self, extra: float = 8.0) -> None:
+        """Wait until the map is loaded (log line), then a settle margin."""
+        log = self.workdir / "game.log"
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            if log.exists() and b"Loading script.dat" in log.read_bytes():
+                time.sleep(extra)
+                return
+            time.sleep(1.0)
+        raise TimeoutError("map never finished loading")
+
+    def stop(self) -> None:
+        for proc in (self.game, self.xvfb):
+            if proc and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop()
+
+    # -- input -------------------------------------------------------------
+
+    def _env(self) -> dict:
+        import os
+
+        env = dict(os.environ)
+        env["DISPLAY"] = self.display
+        return env
+
+    def _xdotool(self, *args: str, check: bool = True) -> str:
+        res = subprocess.run(
+            [tool("xdotool"), *args], env=self._env(), capture_output=True, text=True
+        )
+        if check and res.returncode != 0:
+            raise RuntimeError(f"xdotool {' '.join(args)}: {res.stderr.strip()}")
+        return res.stdout
+
+    def focus(self) -> None:
+        self._xdotool("windowfocus", "--sync", self.window, check=False)
+
+    def key(self, keysym: str) -> None:
+        self._xdotool("key", "--clearmodifiers", keysym)
+
+    def hold(self, keysym: str, seconds: float) -> None:
+        self._xdotool("keydown", keysym)
+        time.sleep(seconds)
+        self._xdotool("keyup", keysym)
+
+    def key_down(self, keysym: str) -> None:
+        """Press (and leave held) a key. Pair with key_up."""
+        self._xdotool("keydown", keysym)
+
+    def key_up(self, keysym: str) -> None:
+        """Release a key previously pressed with key_down."""
+        self._xdotool("keyup", keysym)
+
+    def mouse_move(self, x: int, y: int) -> None:
+        self._xdotool("mousemove", "--sync", str(x), str(y))
+
+    def click(self, x: int, y: int, button: int = 1, dwell: float = 0.45) -> None:
+        # The game samples its own cursor per frame; under software rendering a
+        # frame is 50-100ms, so clicking right after a warp registers at the
+        # PREVIOUS cursor position. Dwell > 2 frame times before pressing.
+        self.mouse_move(x, y)
+        time.sleep(dwell)
+        self._xdotool("click", str(button))
+
+    def mouse_down(self, button: int, dwell: float = 0.45) -> None:
+        time.sleep(dwell)  # same frame-lag rule as click()
+        self._xdotool("mousedown", str(button))
+
+    def mouse_up(self, button: int) -> None:
+        self._xdotool("mouseup", str(button))
+
+    def type_text(self, text: str) -> None:
+        self._xdotool("type", "--delay", "30", text)
+
+    def geometry(self) -> tuple[int, int, int, int]:
+        """Window (x, y, w, h) on the X display."""
+        out = self._xdotool("getwindowgeometry", "--shell", self.window)
+        vals = dict(line.split("=") for line in out.strip().splitlines())
+        return int(vals["X"]), int(vals["Y"]), int(vals["WIDTH"]), int(vals["HEIGHT"])
+
+    # -- sensing -----------------------------------------------------------
+
+    def pixels(self, coords: list[tuple[int, int]], shot: Path | None = None) -> list[tuple]:
+        """RGB tuples at screen coords, sampled from one fresh screenshot."""
+        shot = shot or (self.workdir / ".probe.png")
+        self.screenshot(shot)
+        fmt = "\n".join(f"%[pixel:p{{{x},{y}}}]" for x, y in coords)
+        res = subprocess.run(
+            [tool("magick"), str(shot), "-format", fmt, "info:"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        out = []
+        for line in res.stdout.strip().splitlines():
+            rgb = line[line.index("(") + 1 : line.index(")")].split(",")
+            out.append(tuple(int(float(v.rstrip("%"))) for v in rgb[:3]))
+        return out
+
+    def gui_state(self) -> str:
+        """Rough GUI state from pixel probes: "menu" | "window" | "world"."""
+        resume, header, d2 = self.pixels([(640, 273), (637, 177), (700, 210)])
+        r, g, b = resume
+        if g > 110 and g > r + 30 and g > b + 30:
+            return "menu"
+
+        def greyish(px):
+            return abs(px[0] - px[1]) <= 8 and abs(px[0] - px[2]) <= 8 and 30 <= px[0] <= 80
+
+        if greyish(header):
+            return "window"
+        return "world"
+
+    def wait_gui(self, state: str, timeout: float = 12.0) -> None:
+        """Poll gui_state() until it reports `state` (verified GUI sequencing)."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.gui_state() == state:
+                return
+            time.sleep(0.6)
+        raise RuntimeError(f"GUI never reached state {state!r} (now {self.gui_state()!r})")
+
+    def slot_filled(self, x: int, y: int) -> bool:
+        """True if a GUI slot at screen (x,y) holds an item icon (non-uniform)."""
+        samples = self.pixels([(x, y), (x + 6, y + 6), (x - 6, y - 6), (x + 6, y - 6)])
+        return any(max(r, g, b) - min(r, g, b) > 25 or max(r, g, b) > 95 for r, g, b in samples)
+
+    def close_guis(self, tries: int = 6) -> None:
+        """Escape out of any open window or the game menu until the world shows."""
+        for _ in range(tries):
+            state = self.gui_state()
+            if state == "world":
+                return
+            self.key("Escape")
+            time.sleep(1.2)
+        raise RuntimeError("could not get back to the world view")
+
+    def ensure_ingame(self, timeout: float = 240.0) -> None:
+        """Wait until the world renders, then dismiss the freeplay intro dialog
+        with verified retries (pixel probes; the dialog body is uniform grey)."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            hud, d1, d2 = self.pixels([(1150, 52), (787, 180), (700, 210)])
+            hud_up = all(50 <= v <= 80 for v in hud)
+
+            def greyish(px):
+                r, g, b = px
+                return abs(r - g) <= 8 and abs(r - b) <= 8 and 35 <= r <= 75
+
+            if hud_up and not (greyish(d1) and greyish(d2)):
+                return
+            # Press Tab from the very first poll: it skips the intro cutscene /
+            # dialog as soon as the game will accept input (harmless earlier).
+            self.focus()
+            self.key("Tab")
+            time.sleep(1.5 if hud_up else 2.5)
+        raise TimeoutError("game never reached a dismissed-dialog in-game state")
+
+    def screenshot(self, path: Path | str) -> Path:
+        path = Path(path)
+        subprocess.run(
+            [tool("import"), "-window", "root", str(path)],
+            env=self._env(),
+            check=True,
+            capture_output=True,
+        )
+        return path
+
+    @property
+    def pid(self) -> int:
+        assert self.game
+        return self.game.pid

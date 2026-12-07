@@ -123,6 +123,26 @@ def extract(raw):
                 resources.add(res["name"])
     out["resources"] = sorted(resources)
 
+    # Map-view colors (for minimap/map vision): resources + water tiles.
+    def _rgb255(color):
+        if color is None:
+            return None
+        vals = [color.get(k, 0) for k in ("r", "g", "b")] if isinstance(color, dict) else color[:3]
+        if all(v <= 1.0 for v in vals):
+            vals = [v * 255 for v in vals]
+        return [round(v) for v in vals]
+
+    map_colors = {}
+    for name, proto in raw.get("resource", {}).items():
+        rgb = _rgb255(proto.get("map_color"))
+        if rgb:
+            map_colors[name] = rgb
+    for name in ("water", "deepwater"):
+        proto = raw.get("tile", {}).get(name)
+        if proto and proto.get("map_color"):
+            map_colors[name] = _rgb255(proto["map_color"])
+    out["map_colors"] = map_colors
+
     # ---- recipes ----
     recipes = {}
     for name, proto in raw.get("recipe", {}).items():
