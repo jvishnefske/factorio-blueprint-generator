@@ -45,6 +45,10 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     dec = sub.add_parser("decode", help="decode a blueprint string to JSON (stdin or arg)")
     dec.add_argument("string", nargs="?")
 
+    tui = sub.add_parser("tui", help="interactive planner: belts of output -> blueprint book")
+    tui.add_argument("--file", default="fbot-plan.json", help="plan save file")
+    tui.add_argument("--out", default="fbot-book.txt", help="blueprint book output file")
+
     return ap.parse_args(argv)
 
 
@@ -79,6 +83,11 @@ def main(argv: list[str] | None = None) -> int:
         text = args.string or sys.stdin.read().strip()
         print(json.dumps(blueprint.decode(text), indent=2))
         return 0
+
+    if args.cmd == "tui":
+        from .tui import app
+
+        return app.main(args.file, args.out)
 
     tech = techstate.TechState.from_spec(gd, args.tech)
 

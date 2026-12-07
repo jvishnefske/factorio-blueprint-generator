@@ -75,6 +75,19 @@ def assemble(entities: list[Entity], label: str, icons: list[str]) -> dict:
     }
 
 
+def assemble_book(blueprints: list[dict], label: str) -> dict:
+    """Wrap assembled blueprint dicts (from assemble()) into a blueprint book."""
+    return {
+        "blueprint_book": {
+            "item": "blueprint-book",
+            "label": label,
+            "blueprints": [{"index": i, **bp} for i, bp in enumerate(blueprints)],
+            "active_index": 0,
+            "version": MAP_VERSION,
+        }
+    }
+
+
 def encode(bp_json: dict) -> str:
     payload = json.dumps(bp_json, separators=(",", ":")).encode()
     return "0" + base64.b64encode(zlib.compress(payload, 9)).decode()

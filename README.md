@@ -20,6 +20,30 @@ factorio-bot generate --output iron-gear-wheel --rate 2 --tech start --plan-only
 factorio-bot decode < blueprint.txt
 ```
 
+### Interactive planner (TUI)
+
+```sh
+factorio-bot tui            # state in ./fbot-plan.json, book in ./fbot-book.txt
+```
+
+Build a list of outputs in whole or half **belts** (a belt = the full throughput
+of the best belt tier your tech state can build) and generate one blueprint
+book for the lot. Rows above 1 belt become "build xN" copies of a one-belt
+blueprint plus an optional half-belt remainder.
+
+Keys: `a` add (live search over items producible at the current tech), `+`/`-`
+adjust by half a belt, `d` delete, `p` cycle game phase, `m` modules, `b`
+belts/bots mode, `i` edit external inputs, `t` edit the tech spec, `g`
+generate the book, `q` quit (saves).
+
+Phases are presets you can override per-field:
+
+| phase | tech | belt | modules | default inputs |
+|---|---|---|---|---|
+| early | `packs:red` | yellow (15/s) | none | iron/copper plate |
+| mid | `packs:red,green,military,blue` | red (30/s) | none | + steel, plastic |
+| late | `all` | turbo (60/s) | prod-3 | + steel, plastic |
+
 Parameters:
 
 - `--tech`: `all`, `start`, `packs:red,green,...` (everything researchable with
