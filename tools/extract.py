@@ -235,6 +235,18 @@ def extract(raw):
         }
     out["modules"] = modules
 
+    # ---- labs ----
+    labs = {}
+    for name, proto in raw.get("lab", {}).items():
+        labs[name] = {
+            "speed": proto.get("researching_speed", 1),
+            "inputs": proto.get("inputs", []),
+            "energy_usage": _watts(proto.get("energy_usage")),
+            "width": _tiles(proto["collision_box"], 0),
+            "height": _tiles(proto["collision_box"], 1),
+        }
+    out["labs"] = labs
+
     # ---- technologies ----
     techs = {}
     for name, proto in raw.get("technology", {}).items():
@@ -257,6 +269,10 @@ def extract(raw):
             "essential": bool(proto.get("essential")),
             "hand_bonus": hand_bonus,
             "bulk_hand_bonus": bulk_hand_bonus,
+            # Research cost: None count for infinite techs (count_formula).
+            "unit_count": unit.get("count"),
+            "unit_time": unit.get("time", 0),
+            "unit_ingredients": [[ing[0], ing[1]] for ing in unit.get("ingredients", [])],
         }
     out["techs"] = techs
 

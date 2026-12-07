@@ -71,6 +71,9 @@ class Tech:
     packs: tuple[str, ...]
     hand_bonus: int = 0  # inserter-stack-size-bonus total
     bulk_hand_bonus: int = 0  # bulk-inserter-capacity-bonus total
+    unit_count: int | None = None  # research units; None for infinite techs
+    unit_time: float = 0.0  # seconds per unit at lab speed 1
+    unit_ingredients: tuple[tuple[str, float], ...] = ()  # (pack, amount per unit)
 
 
 @dataclass(frozen=True)
@@ -126,6 +129,11 @@ class GameData:
                 packs=tuple(t["packs"]),
                 hand_bonus=t.get("hand_bonus", 0),
                 bulk_hand_bonus=t.get("bulk_hand_bonus", 0),
+                unit_count=t.get("unit_count"),
+                unit_time=t.get("unit_time", 0.0),
+                unit_ingredients=tuple(
+                    (pack, amount) for pack, amount in t.get("unit_ingredients", [])
+                ),
             )
             for name, t in raw["techs"].items()
         }
@@ -140,6 +148,7 @@ class GameData:
         self.poles: dict[str, dict] = raw["poles"]
         self.chests: dict[str, dict] = raw["chests"]
         self.pipes: dict[str, dict] = raw["pipes"]
+        self.labs: dict[str, dict] = raw.get("labs", {})
 
         # item -> recipes producing it (visible, non-recycling)
         self.producers: dict[str, list[Recipe]] = {}
