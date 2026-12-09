@@ -35,18 +35,31 @@ Do not pip-install opencv wheels on NixOS (dynamic linking breaks).
 
 ## Measured constants
 
-(to be filled by measurement — nothing here is trusted from theory)
+All measured live on Factorio 2.0.77, fresh `--create` map (seed 424242),
+Xvfb 1280x720 llvmpipe, 60.0 UPS, vanilla + DLC, achievements enabled.
 
 | constant | value | how measured |
 |---|---|---|
-| per-event input cost (xdotool) | TBD | |
-| per-event input cost (XTEST persistent) | TBD | |
-| frame grab cost (import subprocess) | TBD | |
-| frame grab cost (fbdir mmap) | TBD | |
-| cardinal step tiles/tick | TBD | |
-| diagonal step tiles/tick (per axis) | TBD | |
-| key→motion latency (ticks) | TBD | |
-| px/tile at default zoom | TBD | |
+| per-event input cost (xdotool) | 16.84 ms | 60 keydown/keyup subprocess calls |
+| per-event input cost (XTEST persistent) | 0.015 ms | 600 fake_input+flush on one Display |
+| frame grab (import subprocess) | 255 ms | one `import -window root` |
+| frame grab (fbdir mmap) | ~2 ms | mmap re-read of Xvfb's XWD file, green channel |
+| cardinal step | exactly 38/256 tiles/tick (0.1484) | tick-exact int32 pose deltas over 24..40-tick holds, 16 trials |
+| diagonal step | exactly 27/256 tiles/tick per axis (ratio 0.7105) | same |
+| key→motion press latency | 1 tick, constant (16/16 trials) | tracer: X-event timestamp vs first moving tick |
+| key→motion release latency | 1 tick, constant (16/16 trials) | tracer: X-event timestamp vs last moving tick |
+| N-tick hold accuracy | achieved == commanded, 16/16 | ticks between press/release vs moving ticks |
+| px/tile (this window config) | 47.12 (NOT the nominal 32) | least squares scroll-vs-pose over 37 frames |
+| tick counter | int32, +1/tick, 139 mirrors; frozen on ESC pause | differential scan + pause discriminator, 11 s |
+| tick cross-check | autosave tick 43240 vs sensor 50418, Δ=7178 ≈ 2 min | oracle dump of autosave vs live read |
+| pose | int32 fixed-point pair (tiles*256), 6 tick-exact mirrors | tick-exact scan (live/poselock.py), 9.5 s |
+| vision vs memory pose | 0.066 tiles RMS per frame step | phaseCorrelate scroll vs pose delta, 37 frames |
+
+A float32 "pose" that passed all 14 passes of the legacy differential scan
+turned out to be a non-simulation follower variable (froze mid-hold, jumped to
+junk). Tick-exactness — delta == ticks x step within ±2/256 over a
+tick-counter-measured interval — is the only filter that reliably pins the
+authoritative MapPosition; live/poselock.py implements it (9.5 s lock).
 
 ## Benchmark results
 

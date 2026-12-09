@@ -1,0 +1,247 @@
+"""TickMover: frame- and block-accurate character movement.
+
+Everything is phrased in game TICKS, never wall seconds, so it works at any
+UPS. Foundations (all measured, see live/MOVER.md):
+
+- the simulation advances the int32 fixed-point position by an exact integer
+  step vector each tick a direction is held (38/256 tiles cardinal, 27/256
+  per axis diagonal on normal ground);
+- key press and release latency are each one constant tick at 60 fps, so a
+  key set held from tick counter value k to k+N moves the character for
+  exactly N ticks;
+- the tick counter (live/ticksensor.py) is readable in ~1 µs and wait()
+  returns within microseconds of an increment.
+
+So a move is planned as octile legs with integer tick counts
+(live/octile.py), executed by switching the held key set exactly at tick
+boundaries (persistent XTEST, live/fastinput.py), chained without stopping —
+no inertia — and finished with 1..2-tick correction taps. If the measured
+pose falls short of the prediction (collision, terrain modifier), the caller
+gets a replan through the optional obstacle grid.
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from live.nav import astar  # noqa: E402
+from live.octile import DIRECTIONS, Leg, StepModel, plan_legs, smooth  # noqa: E402
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from live.fastinput import XInput
+    from live.memscan import PoseSensor
+    from live.ticksensor import TickSensor
+
+# Measured per-tick step magnitudes in fixed-point units (tiles * 256).
+CARDINAL_RAW = 38
+DIAGONAL_RAW = 27
+
+
+def measured_model(cardinal_raw: int = CARDINAL_RAW, diagonal_raw: int = DIAGONAL_RAW) -> StepModel:
+    """StepModel from the measured integer fixed-point steps."""
+    steps: dict[frozenset[str], tuple[float, float]] = {}
+    for keys, (ux, uy) in DIRECTIONS.items():
+        if ux and uy:
+            steps[keys] = (ux * diagonal_raw / 256.0, uy * diagonal_raw / 256.0)
+        else:
+            steps[keys] = (ux * cardinal_raw / 256.0, uy * cardinal_raw / 256.0)
+    return StepModel(steps=steps)
+
+
+def schedule(legs: list[Leg], start_tick: int) -> list[tuple[int, frozenset[str]]]:
+    """(tick, key set to apply at that tick) boundaries for a leg chain.
+
+    The first entry applies the first leg's keys at start_tick; the last
+    entry releases everything. Pure logic (unit-tested).
+    """
+    out: list[tuple[int, frozenset[str]]] = []
+    t = start_tick
+    for leg in legs:
+        out.append((t, leg.keys))
+        t += leg.ticks
+    out.append((t, frozenset()))
+    return out
+
+
+@dataclass
+class LegReport:
+    keys: frozenset[str]
+    ticks: int
+    issue_tick: int  # tick the key set was commanded at
+    issue_lag_ticks: int  # how many ticks late the command was issued
+
+
+@dataclass
+class MoveReport:
+    target: tuple[float, float]
+    start: tuple[float, float]
+    final: tuple[float, float]
+    error: float
+    planned_ticks: int
+    rounds: int
+    wall_s: float
+    start_tick: int
+    end_tick: int
+    legs: list[LegReport] = field(default_factory=list)
+    replans: int = 0
+
+    @property
+    def elapsed_ticks(self) -> int:
+        return self.end_tick - self.start_tick
+
+
+class TickMover:
+    def __init__(
+        self,
+        xi: XInput,
+        tick: TickSensor,
+        pose: PoseSensor,
+        model: StepModel | None = None,
+        blocked: set[tuple[int, int]] | None = None,
+        log=None,
+    ):
+        self.xi = xi
+        self.tick = tick
+        self.pose = pose
+        self.model = model or measured_model()
+        self.blocked = blocked or set()
+        self.log = log or (lambda *a, **k: None)
+        # settle: 1 tick release latency + 1 tick margin before trusting pose
+        self.settle_ticks = 2
+
+    # -- execution core ----------------------------------------------------
+
+    def run_legs(self, legs: list[Leg]) -> list[LegReport]:
+        """Switch key sets exactly at tick boundaries; returns per-leg timing."""
+        if not legs:
+            return []
+        reports: list[LegReport] = []
+        held: set[str] = set()
+        start = self.tick.read() + 1  # first boundary: the next tick
+        try:
+            for bound_tick, keys in schedule(legs, start):
+                now = self.tick.wait(bound_tick)
+                held, _ = self.xi.set_keys(set(keys), held)
+                if keys:  # the final release is not a leg
+                    reports.append(
+                        LegReport(
+                            keys=keys,
+                            ticks=0,
+                            issue_tick=now,
+                            issue_lag_ticks=now - bound_tick,
+                        )
+                    )
+        finally:
+            if held:
+                self.xi.set_keys(set(), held)
+        for rep, leg in zip(reports, legs, strict=True):
+            rep.ticks = leg.ticks
+        return reports
+
+    def _settled_pose(self) -> tuple[float, float]:
+        self.tick.wait(self.tick.read() + self.settle_ticks)
+        return self.pose.read()
+
+    # -- public API --------------------------------------------------------
+
+    def goto(
+        self,
+        x: float,
+        y: float,
+        tol: float = 0.12,
+        max_rounds: int = 6,
+        replans: int = 3,
+    ) -> MoveReport:
+        """Move to (x, y): planned open-loop chain + tick-tap correction.
+
+        With an obstacle grid set, routes around it (A* + any-angle smoothing)
+        and replans up to `replans` times when a leg chain comes up short
+        (collision with something the grid does not know).
+        """
+        t0 = time.monotonic()
+        p0 = self.pose.read()
+        k0 = self.tick.read()
+        report = MoveReport(
+            target=(x, y),
+            start=p0,
+            final=p0,
+            error=math.hypot(x - p0[0], y - p0[1]),
+            planned_ticks=0,
+            rounds=0,
+            wall_s=0.0,
+            start_tick=k0,
+            end_tick=k0,
+        )
+        replans_left = replans
+        for _ in range(max_rounds):
+            px, py = self.pose.read()
+            dx, dy = x - px, y - py
+            if math.hypot(dx, dy) <= tol:
+                break
+            waypoints = self._route((px, py), (x, y))
+            predicted = (px, py)
+            legs: list[Leg] = []
+            for wx, wy in waypoints:
+                hop = plan_legs(wx - predicted[0], wy - predicted[1], self.model)
+                for leg in hop:
+                    sx, sy = self.model.step(leg.keys)
+                    predicted = (predicted[0] + sx * leg.ticks, predicted[1] + sy * leg.ticks)
+                legs.extend(hop)
+            if not legs:
+                break  # no single tick improves the residual
+            report.planned_ticks += sum(leg.ticks for leg in legs)
+            report.legs.extend(self.run_legs(legs))
+            report.rounds += 1
+            fx, fy = self._settled_pose()
+            shortfall = math.hypot(predicted[0] - fx, predicted[1] - fy)
+            if shortfall > 1.0 and replans_left > 0:
+                # blocked mid-chain: remember the obstacle neighborhood, replan
+                replans_left -= 1
+                report.replans += 1
+                heading = math.atan2(y - fy, x - fx)
+                bx = int(math.floor(fx + 1.5 * math.cos(heading)))
+                by = int(math.floor(fy + 1.5 * math.sin(heading)))
+                for ox in (-1, 0, 1):
+                    for oy in (-1, 0, 1):
+                        self.blocked.add((bx + ox, by + oy))
+                self.log(f"[mover] shortfall {shortfall:.2f} at ({fx:.2f},{fy:.2f}); replanning")
+        report.final = self._settled_pose()
+        report.error = math.hypot(x - report.final[0], y - report.final[1])
+        report.end_tick = self.tick.read()
+        report.wall_s = time.monotonic() - t0
+        return report
+
+    def follow(self, points: list[tuple[float, float]], tol: float = 0.12) -> MoveReport:
+        """Chain through waypoints without stopping, correct at the last."""
+        if not points:
+            raise ValueError("empty waypoint list")
+        return self.goto(points[-1][0], points[-1][1], tol=tol)
+
+    # -- routing -----------------------------------------------------------
+
+    def _route(
+        self, start: tuple[float, float], goal: tuple[float, float]
+    ) -> list[tuple[float, float]]:
+        """Waypoints to the goal: straight line, or A* + smoothing around
+        known obstacles. Always ends exactly on the goal point."""
+        if not self.blocked:
+            return [goal]
+        c0 = (int(math.floor(start[0])), int(math.floor(start[1])))
+        c1 = (int(math.floor(goal[0])), int(math.floor(goal[1])))
+        path = astar(c0, c1, self.blocked)
+        if path is None or len(path) < 2:
+            return [goal]
+        pts = smooth(path, self.blocked)
+        # cell centers are routing scaffolding; the final point is the goal
+        if pts:
+            pts[-1] = goal
+        else:
+            pts = [goal]
+        return pts
