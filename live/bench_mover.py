@@ -145,9 +145,11 @@ def bench_holds(
 ) -> list[dict]:
     """Random N-tick holds: achieved-vs-commanded ticks and displacement.
 
-    With fb+fv given, every hold is also measured by OpenCV: a static frame
-    before vs after (the camera is rigid to the character), phase-correlated
-    directly — an independent displacement measurement to ~1/32 tile.
+    With fb+fv given, every hold is also measured by OpenCV: the world scroll
+    is accumulated with fv.ScrollTracker over frames grabbed every ~4 ticks
+    DURING the hold (a single before/after pair would alias — a long hold
+    scrolls several hundred px, past phaseCorrelate's half-patch range), an
+    independent displacement measurement to a few hundredths of a tile.
     """
     from live.octile import DIRECTIONS
     from live.traceana import hold_report
@@ -158,14 +160,26 @@ def bench_holds(
         keys = set(dirs[rng.integers(len(dirs))])
         n_ticks = int(rng.integers(5, 81))
         tracer = tracer_cls(pose.pid, tick.addr, pose.addr, pose_fmt="<ii", pose_scale=1 / 256)
-        g0 = fb.gray() if fb is not None else None
+        tracker = fv.ScrollTracker() if fb is not None and fv is not None else None
+        n_invalid = 0
         tracer.start()
         time.sleep(0.03)
+        if tracker is not None:
+            tracker.update(fb.gray())
         k0 = tick.read()
         held, t_down = xi.set_keys(keys, set())
+        if tracker is not None:
+            for mid in range(4, n_ticks, 4):
+                tick.wait(k0 + mid)
+                est = tracker.update(fb.gray())
+                n_invalid += 0 if est is None or est.valid else 1
         tick.wait(k0 + n_ticks)
         held, t_up = xi.set_keys(set(), held)
-        tick.wait(tick.read() + 4)  # settle before the "after" frame
+        tick.wait(tick.read() + 4)  # settle before the final frame
+        if tracker is not None:
+            time.sleep(0.05)  # one rendered frame after settle
+            est = tracker.update(fb.gray())
+            n_invalid += 0 if est is None or est.valid else 1
         trace = tracer.stop()
         tracer.close()
         rep = hold_report(trace, t_down, t_up)
@@ -178,12 +192,9 @@ def bench_holds(
             "press_latency": rep.press_latency,
             "release_latency": rep.release_latency,
         }
-        if fb is not None and fv is not None:
-            time.sleep(0.05)  # one rendered frame after settle
-            g1 = fb.gray()
-            est = fv.estimate_scroll(g0, g1)
-            row["vision_scroll_px"] = [est.dx, est.dy]
-            row["vision_valid"] = est.valid
+        if tracker is not None:
+            row["vision_scroll_px"] = list(tracker.total_px)
+            row["vision_valid"] = n_invalid == 0
         rows.append(row)
         if (i + 1) % 10 == 0:
             log(f"[bench] holds {i + 1}/{n}")

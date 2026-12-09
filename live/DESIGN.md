@@ -25,6 +25,15 @@ forbids mods, console commands, RCON and the editor — and shapes everything:
 | `mapvision.py` | resource patches from the in-game map view: color segmentation keyed by the game's own prototype `map_colors`, px/tile self-calibrated by walking a measured distance and FFT-phase-correlating the map shift (numpy/scipy only) |
 | `mission_first_plates.py` | the vertical-slice mission (below) |
 | `vncview.py` / `record.py` | spectator VNC (view-only during missions!) and ffmpeg x11grab capture |
+| `fastinput.py` | `XInput`: persistent python-xlib XTEST connection (0.015 ms/event vs 16.8 ms per xdotool subprocess); `FrameBuffer`: mmap frame grabs from Xvfb `-fbdir` (XWD) in ~2 ms |
+| `elfsym.py` | pure-python ELF `.symtab` reader (191k symbols, PIE load-base from maps); finding: no static tick global — game state is heap objects, identifiable by vtable symbols |
+| `ticksensor.py` | locks the game tick counter (int32, +1/tick) by differential scan with an ESC-pause discriminator (sim freezes, rendering does not), ~11 s; `wait(tick)` spins the last 2 ticks |
+| `poselock.py` | tick-exact lock of the authoritative int32 MapPosition: survivors must satisfy delta == ticks x step (±2/256) over tick-counter-measured hold intervals; ~10 s |
+| `tracer.py` / `traceana.py` | software watchpoint: >5 kHz change-only poll of (tick, x, y) + key-event timestamps; analysis in ticks (latency, per-tick steps, jitter) |
+| `flowvision.py` | OpenCV ground truth: cv2.phaseCorrelate consensus over 4 sub-windows (character + GUI excluded), px/tile least squares |
+| `octile.py` | time-optimal 8-direction leg planning with exact integer tick counts; supercover LOS smoothing of A* paths |
+| `tickmover.py` | `TickMover.goto`: octile legs executed by switching XTEST key sets at tick boundaries, chained without stopping, tap-corrected to ~0.05 tile; opt-in backend for `Navigator` |
+| `lab.py` / `labctl.py` | dev tool: one booted session served over a UNIX socket for iterative measurement without 2-minute reboots |
 
 ## Verified working (live, on the real game)
 
@@ -69,6 +78,18 @@ forbids mods, console commands, RCON and the editor — and shapes everything:
    focus; the driver refuses to join a display it didn't create.
 9. **The freeplay intro swallows input until the world renders**: readiness
    and dialog dismissal must be pixel-verified, not log/timer-based.
+10. **"Tracks every commanded walk" does not prove a variable is the
+    position.** A float32 pair survived all 14 differential-scan passes
+    (directional moves, idle freezes, axis independence) and still froze
+    mid-hold — some follower/scratch variable. The only filter that pins the
+    simulation's own MapPosition is tick exactness: delta == ticks x step
+    within ±2/256 over an interval measured on the tick counter.
+11. **The simulation is exactly deterministic in ticks — exploit it.**
+    Per-tick steps are integer fixed-point (38/256 cardinal, 27/256 per-axis
+    diagonal), press/release latency is a constant 1 tick each at 60 fps, so
+    an N-tick hold displaces exactly N x step. Key timing must come from the
+    game's tick counter, never wall clocks: xdotool alone costs one tick per
+    event (16.8 ms); a persistent XTEST connection costs 15 µs.
 
 ## Achievement-safety audit trail
 

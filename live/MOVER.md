@@ -67,4 +67,23 @@ TBD
 
 ## How to rerun
 
-TBD
+Everything runs on a private Xvfb; nothing touches `~/.factorio`.
+
+```sh
+NIXPY='nix-shell -p "python3.withPackages(p:[p.opencv4 p.numpy p.scipy p.xlib p.pytest])" --run'
+
+# quick acceptance (boots a fresh seed-424242 map, ~4 min): tick+pose lock,
+# three moves, asserts err <= 0.25 and efficiency >= 0.6
+$NIXPY 'python live/tickmover_selftest.py'
+
+# interactive lab for measurements / full benchmark
+$NIXPY 'python live/lab.py live/runs/lab1' &     # boots game, serves socket
+$NIXPY 'python live/labctl.py live/runs/lab1/lab.sock "print(session.pid)"'
+# benchmark stages are plain snippets over labctl: see the calls recorded in
+# this file's history; results land in live/runs/lab1/bench_*.json
+echo __shutdown__ | $NIXPY 'python live/labctl.py live/runs/lab1/lab.sock'
+
+# unit tests + lint
+$NIXPY 'python -m pytest -q -m "not game"'
+ruff check live/ tests/
+```
