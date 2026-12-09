@@ -24,6 +24,7 @@ All reads are /proc/<pid>/mem preads of our own child (never writes).
 
 from __future__ import annotations
 
+import math
 import os
 import struct
 import sys
@@ -99,8 +100,17 @@ def lock_from_candidates(
     pid = session.pid
     log = print if verbose else (lambda *a, **k: None)
 
-    def exact_round(keys: set[str], axis_off: int, step_sign: float):
-        """Returns (mask, measured step raw/tick) for a steady hold."""
+    def exact_round(keys: set[str], axis_off: int, step_sign: float, expected: float):
+        """Returns (mask, measured step raw/tick) for a steady hold.
+
+        `expected` is the nominal |step| in raw units for this hold (cardinal
+        or diagonal per-axis). The reference step is the plausible candidate
+        delta CLOSEST to it — not the bare median: scaled mirrors of the pose
+        in other coordinate frames (e.g. ~1.13x render-space followers) can
+        outnumber the true int32 mirrors, and a median latches onto whichever
+        cluster is larger. Proximity to the known walking speed is the tie
+        breaker that survives that.
+        """
         probe = addrs + axis_off
         held, _ = xi.set_keys(keys, set())
         try:
@@ -114,9 +124,6 @@ def lock_from_candidates(
         dk = k2 - k1
         if dk <= 0:
             raise RuntimeError("tick counter did not advance during hold")
-        # estimate the true step from candidates moving at a plausible walking
-        # speed (junk cells dominate raw medians), then require every survivor
-        # to match that step exactly
         deltas = (v2 - v1) / dk
         plausible = deltas[
             np.isfinite(deltas)
@@ -125,12 +132,12 @@ def lock_from_candidates(
         ]
         if not len(plausible):
             raise RuntimeError(f"no candidate moved at walking speed for {keys}")
-        med = float(np.median(plausible))
+        med = float(plausible[np.argmin(np.abs(plausible - step_sign * expected))])
         mask = exactness_filter(v1, v2, dk, med)
         return mask, med, dk
 
     # 1. east: x exact
-    mask, step_e, dk = exact_round({"d"}, 0, +1.0)
+    mask, step_e, dk = exact_round({"d"}, 0, +1.0, NOMINAL_STEP_RAW)
     addrs = addrs[mask]
     log(f"[pose] east exact ({dk} ticks, step {step_e:.2f}/256): {len(addrs)} left")
     if not len(addrs):
@@ -148,14 +155,14 @@ def lock_from_candidates(
 
     # 3. south: y exact, x frozen
     _, x1 = _stopped_read(pid, mem_fd, tick.addr, addrs)
-    mask_y, step_s, dk = exact_round({"s"}, 4, +1.0)
+    mask_y, step_s, dk = exact_round({"s"}, 4, +1.0, NOMINAL_STEP_RAW)
     _, x2 = _stopped_read(pid, mem_fd, tick.addr, addrs)
     mask = mask_y & (x1 == x2)
     addrs = addrs[mask]
     log(f"[pose] south exact + x frozen ({dk} ticks): {len(addrs)} left")
 
     # 4. diagonal north-west: both axes negative at diagonal rate
-    mask_x, step_dx, _ = exact_round({"w", "a"}, 0, -1.0)
+    mask_x, step_dx, _ = exact_round({"w", "a"}, 0, -1.0, NOMINAL_STEP_RAW / math.sqrt(2.0))
     addrs = addrs[mask_x]
     if not len(addrs):
         raise RuntimeError("no candidate survived the diagonal hold")
