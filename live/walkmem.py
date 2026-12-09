@@ -78,6 +78,17 @@ CHUNK_TILES_BYTES = CHUNK_N * CHUNK_N * TILE_BYTES  # 3072, at offset 0 of Chunk
 # The engine masks the top CollisionMask byte off before testing (flag bits).
 MASK_LAYER_BITS = 0x00FF_FFFF_FFFF_FFFF
 
+# Entity side (decoded from Surface::collideWithEntity, see live/WALKMEM.md):
+# each Chunk holds a 16x16 grid of entity-list heads at +0xc50, one bucket per
+# 2x2-tile cell (x-stride 128 bytes, y-stride 8). Buckets are intrusive
+# singly-linked nodes: next* at +8, Entity* at +0x20. The entity's u64
+# CollisionMask sits at Entity+0x70 (same bit algebra as the tile table).
+ENT_BUCKETS_OFF = 0xC50
+ENT_CELLS = 16  # per chunk axis; one cell covers 2x2 tiles
+ENT_NODE_NEXT_OFF = 8
+ENT_NODE_ENTITY_OFF = 0x20
+ENT_MASK_OFF = 0x70
+
 
 def tile_offset_in_chunk(x: int, y: int) -> int:
     """Byte offset of tile (x, y) inside its chunk's tile array."""
@@ -87,6 +98,17 @@ def tile_offset_in_chunk(x: int, y: int) -> int:
 def chunk_coord(t: int) -> int:
     """Tile coordinate -> chunk coordinate (arithmetic shift, as the engine does)."""
     return t >> 5
+
+
+def entity_cell(x: float, y: float) -> tuple[int, int]:
+    """Global 2x2-tile entity-grid cell for a map position.
+
+    The engine converts the fixed-point (<<8) coordinate with sar 9, i.e.
+    floor(x * 256) >> 9 (from Surface::collideWithEntity).
+    """
+    import math
+
+    return (math.floor(x * 256) >> 9, math.floor(y * 256) >> 9)
 
 
 def decode_tile_ids(buf: bytes | bytearray | memoryview, out: np.ndarray | None = None):
@@ -331,6 +353,48 @@ class WalkMap:
         """
         ids = self.window(x0, y0, w, h, out=ids_out)
         return (self.masks[ids] & np.uint64(mask & MASK_LAYER_BITS)) != 0
+
+    # -- entities (chunk bucket grid; see ENT_* constants) ---------------------
+
+    def entity_lists(self, cx: int, cy: int, max_nodes: int = 4096) -> dict | None:
+        """{(global cellx, celly): [Entity*, ...]} for chunk (cx, cy).
+
+        Walks the chunk's 16x16 entity-bucket grid (one pread for the 256
+        heads, then one pread per list node). None if the chunk is not
+        generated. An entity whose box spans several cells appears in each,
+        exactly as the engine's own collision query sees it. The walk is
+        unsynchronized with the sim thread: a list can mutate mid-read, so
+        results are a snapshot, bounded by `max_nodes` hops per bucket.
+        """
+        chunk = self.chunk_ptr(cx, cy)
+        if not chunk:
+            return None
+        heads = struct.unpack("<256Q", self._read(chunk + ENT_BUCKETS_OFF, 256 * 8))
+        out: dict[tuple[int, int], list[int]] = {}
+        for i, head in enumerate(heads):
+            if not head:
+                continue
+            ents: list[int] = []
+            node, hops = head, 0
+            while node and hops < max_nodes:
+                try:
+                    raw = self._read(node, ENT_NODE_ENTITY_OFF + 8)
+                except OSError:
+                    break  # racing the sim thread: stale pointer
+                (nxt,) = struct.unpack_from("<q", raw, ENT_NODE_NEXT_OFF)
+                (ent,) = struct.unpack_from("<q", raw, ENT_NODE_ENTITY_OFF)
+                if ent:
+                    ents.append(ent)
+                node, hops = nxt, hops + 1
+            if ents:
+                # bucket index i = (cellx & 15) * 16 + (celly & 15)
+                out[(cx * ENT_CELLS + i // ENT_CELLS, cy * ENT_CELLS + i % ENT_CELLS)] = ents
+        return out
+
+    def entity_mask(self, entity_ptr: int) -> int:
+        """The entity's CollisionMask layer bits (u64 at Entity+0x70)."""
+        (m,) = struct.unpack("<Q", self._read(entity_ptr + ENT_MASK_OFF, 8))
+        return m & MASK_LAYER_BITS
 
     # -- tying mask bits to walkmodel layer names ------------------------------
 
