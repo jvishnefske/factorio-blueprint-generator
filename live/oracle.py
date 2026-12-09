@@ -88,12 +88,12 @@ for _, e in pairs(s.find_entities_filtered{area = area, type = "tree"}) do
 end
 table.sort(trees, function(a, b) return a.d < b.d end)
 local trees_out = {}
-for i = 1, math.min(500, #trees) do
+for i = 1, math.min(__TREES_CAP__, #trees) do
   trees_out[i] = {x = trees[i].x, y = trees[i].y}
 end
 local rocks = {}
 for _, e in pairs(s.find_entities_filtered{area = area, type = "simple-entity"}) do
-  if #rocks < 200 and (string.find(e.name, "rock") or string.find(e.name, "stump")) then
+  if #rocks < __ROCKS_CAP__ and (string.find(e.name, "rock") or string.find(e.name, "stump")) then
     table.insert(rocks, {name = e.name, x = e.position.x, y = e.position.y})
   end
 end
@@ -150,8 +150,12 @@ helpers.write_file("oracle.json", helpers.table_to_json(data))
 """
 
 
-def _dump_command(radius: int) -> str:
-    lua = _DUMP_LUA.replace("__RADIUS__", str(int(radius)))
+def _dump_command(radius: int, trees_cap: int = 500, rocks_cap: int = 200) -> str:
+    lua = (
+        _DUMP_LUA.replace("__RADIUS__", str(int(radius)))
+        .replace("__TREES_CAP__", str(int(trees_cap)))
+        .replace("__ROCKS_CAP__", str(int(rocks_cap)))
+    )
     return "/c " + " ".join(line.strip() for line in lua.strip().splitlines()) + "\n"
 
 
@@ -174,7 +178,9 @@ def _as_list(value: object) -> list:
     return value if isinstance(value, list) else []
 
 
-def dump_map(save_path: Path, workdir: Path, radius: int = 200) -> dict:
+def dump_map(
+    save_path: Path, workdir: Path, radius: int = 200, trees_cap: int = 500, rocks_cap: int = 200
+) -> dict:
     """Extract map knowledge from a COPY of ``save_path``.
 
     Copies the save into ``workdir`` (an isolated Factorio write-dir created
@@ -213,7 +219,7 @@ def dump_map(save_path: Path, workdir: Path, radius: int = 200) -> dict:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
     try:
         _wait_for_log(stdout_log, "to(InGame)", proc, timeout=120.0)
-        command = _dump_command(radius).encode()
+        command = _dump_command(radius, trees_cap, rocks_cap).encode()
         assert proc.stdin is not None
         # First send trips the achievements warning; the repeat executes.
         proc.stdin.write(command)
