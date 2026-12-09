@@ -84,21 +84,27 @@ local trees = {}
 for _, e in pairs(s.find_entities_filtered{area = area, type = "tree"}) do
   local dx = e.position.x - pos.x
   local dy = e.position.y - pos.y
-  table.insert(trees, {x = e.position.x, y = e.position.y, d = dx * dx + dy * dy})
+  table.insert(trees, {x = e.position.x, y = e.position.y, d = dx * dx + dy * dy, e = e})
 end
 table.sort(trees, function(a, b) return a.d < b.d end)
 local trees_out = {}
 for i = 1, math.min(__TREES_CAP__, #trees) do
-  trees_out[i] = {x = trees[i].x, y = trees[i].y}
+  local box = trees[i].e.bounding_box
+  trees_out[i] = {x = trees[i].x, y = trees[i].y,
+    x0 = box.left_top.x, y0 = box.left_top.y,
+    x1 = box.right_bottom.x, y1 = box.right_bottom.y}
 end
 local rocks = {}
 for _, e in pairs(s.find_entities_filtered{area = area, type = "simple-entity"}) do
   if #rocks < __ROCKS_CAP__ and (string.find(e.name, "rock") or string.find(e.name, "stump")) then
-    table.insert(rocks, {name = e.name, x = e.position.x, y = e.position.y})
+    local box = e.bounding_box
+    table.insert(rocks, {name = e.name, x = e.position.x, y = e.position.y,
+      x0 = box.left_top.x, y0 = box.left_top.y,
+      x1 = box.right_bottom.x, y1 = box.right_bottom.y})
   end
 end
 local wtiles = s.find_tiles_filtered{area = area, collision_mask = "water_tile"}
-local step = math.max(1, math.ceil(#wtiles / 2000))
+local step = math.max(1, math.ceil(#wtiles / __WATER_CAP__))
 local water = {}
 for i = 1, #wtiles, step do
   local t = wtiles[i]
@@ -107,7 +113,10 @@ end
 local crash = {}
 for _, e in pairs(s.find_entities_filtered{area = area}) do
   if string.sub(e.name, 1, 10) == "crash-site" then
-    table.insert(crash, {name = e.name, x = e.position.x, y = e.position.y})
+    local box = e.bounding_box
+    table.insert(crash, {name = e.name, x = e.position.x, y = e.position.y,
+      x0 = box.left_top.x, y0 = box.left_top.y,
+      x1 = box.right_bottom.x, y1 = box.right_bottom.y})
   end
 end
 local cliffs = {}
@@ -165,11 +174,14 @@ helpers.write_file("oracle.json", helpers.table_to_json(data))
 """
 
 
-def _dump_command(radius: int, trees_cap: int = 500, rocks_cap: int = 200) -> str:
+def _dump_command(
+    radius: int, trees_cap: int = 500, rocks_cap: int = 200, water_cap: int = 2000
+) -> str:
     lua = (
         _DUMP_LUA.replace("__RADIUS__", str(int(radius)))
         .replace("__TREES_CAP__", str(int(trees_cap)))
         .replace("__ROCKS_CAP__", str(int(rocks_cap)))
+        .replace("__WATER_CAP__", str(int(water_cap)))
     )
     return "/c " + " ".join(line.strip() for line in lua.strip().splitlines()) + "\n"
 
@@ -194,7 +206,12 @@ def _as_list(value: object) -> list:
 
 
 def dump_map(
-    save_path: Path, workdir: Path, radius: int = 200, trees_cap: int = 500, rocks_cap: int = 200
+    save_path: Path,
+    workdir: Path,
+    radius: int = 200,
+    trees_cap: int = 500,
+    rocks_cap: int = 200,
+    water_cap: int = 2000,
 ) -> dict:
     """Extract map knowledge from a COPY of ``save_path``.
 
@@ -234,7 +251,7 @@ def dump_map(
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
     try:
         _wait_for_log(stdout_log, "to(InGame)", proc, timeout=120.0)
-        command = _dump_command(radius, trees_cap, rocks_cap).encode()
+        command = _dump_command(radius, trees_cap, rocks_cap, water_cap).encode()
         assert proc.stdin is not None
         # First send trips the achievements warning; the repeat executes.
         proc.stdin.write(command)
