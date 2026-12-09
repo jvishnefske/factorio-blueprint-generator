@@ -173,3 +173,4 @@ verify/workdir/
 build/
 fbot-plan.json
 fbot-book.txt
+live/runs/

@@ -1,0 +1,263 @@
+"""Locate and read the game's tick counter in a live Factorio process.
+
+The character's motion is a pure function of game TICKS (fixed-step 60 Hz
+simulation), not wall time, so tick-accurate control needs the game's own tick
+counter. There is no static symbol for it (the ELF's 191k .symtab was checked:
+every "tick" hit is RTTI/SDL/OpenSSL noise — see live/elfsym_notes.md); the
+counter lives in heap game-state objects, so we find it cheat-engine style with
+a differential scan over /proc/<pid>/mem (read-only; our own child process):
+
+  1. snapshot anonymous writable memory, wait a measured wall interval, and
+     keep int32 cells whose increase matches a plausible tick rate;
+  2. refine over more timed intervals (delta must track elapsed time);
+  3. the discriminator no frame/render counter survives: ESC opens the menu,
+     which PAUSES the simulation in singleplayer while rendering continues —
+     tick mirrors freeze exactly, frame counters keep advancing;
+  4. unpause and require advancement again.
+
+The winner cluster is cross-checked for unit increments (no jumps > 1 between
+sub-tick-spaced reads). read() is a single pread (~1 µs); wait(target) spins
+on it with a sleep prelude so busy-wait stays under a tick period.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import struct
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from live.memscan import (  # noqa: E402
+    Encoding,
+    diff_against,
+    parse_maps,
+    read_values,
+    snapshot_all,
+    stopped,
+)
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from live.driver import GameSession
+
+# Raw int32 counter interpretation (scale 1.0: value == ticks).
+TICK_ENC = Encoding("int32", "i", "<i4", 4, 1.0)
+# Plausible tick rate band while refining (UPS can sag under llvmpipe).
+RATE_LO_HZ = 15.0
+RATE_HI_HZ = 90.0
+MAX_TICK = 2**31 - 1
+
+
+@dataclass
+class TickSensor:
+    """Sub-microsecond reader of the game tick counter."""
+
+    pid: int
+    addr: int
+    mem_fd: int
+    mirrors: list[int] = field(default_factory=list)
+    ups: float = 60.0  # last measured ticks/second
+    info: dict = field(default_factory=dict)
+
+    def read(self) -> int:
+        raw = os.pread(self.mem_fd, 4, self.addr)
+        (v,) = struct.unpack("<I", raw)
+        return v
+
+    def measure_ups(self, sample_s: float = 0.5) -> float:
+        """Measured tick rate over a wall interval; updates self.ups."""
+        t0, k0 = time.monotonic(), self.read()
+        time.sleep(sample_s)
+        t1, k1 = time.monotonic(), self.read()
+        if k1 > k0 and t1 > t0:
+            self.ups = (k1 - k0) / (t1 - t0)
+        return self.ups
+
+    def wait(self, target: int, timeout: float = 30.0) -> int:
+        """Return as soon as tick >= target: sleep most of the way, then spin."""
+        deadline = time.monotonic() + timeout
+        period = 1.0 / max(self.ups, 1.0)
+        while True:
+            now = self.read()
+            if now >= target:
+                return now
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"tick {target} not reached (now {now})")
+            remaining = (target - now) * period
+            if remaining > 2.5 * period:
+                time.sleep(remaining - 2 * period)
+            # else: pure spin — read() is ~1 µs, so this burns < 2 tick periods
+
+    def close(self) -> None:
+        with contextlib.suppress(OSError):
+            os.close(self.mem_fd)
+
+    # -- persistence -------------------------------------------------------
+
+    def save_lock(self, path: Path) -> None:
+        Path(path).write_text(
+            json.dumps({"addr": self.addr, "mirrors": self.mirrors, "ups": self.ups})
+        )
+
+    @classmethod
+    def try_relock(
+        cls, path: Path, pid: int, verify_s: float = 0.35, verbose: bool = True
+    ) -> TickSensor | None:
+        """Re-attach to persisted addresses if one still behaves like a tick
+        counter (advances at a plausible rate with unit increments). Costs
+        ~verify_s. Addresses survive within one game process (e.g. after a
+        save reload) but not across processes under ASLR — then returns None
+        and the caller falls back to find()."""
+        path = Path(path)
+        if not path.exists():
+            return None
+        meta = json.loads(path.read_text())
+        try:
+            mem_fd = os.open(f"/proc/{pid}/mem", os.O_RDONLY)
+        except OSError:
+            return None
+        for addr in [meta["addr"], *meta.get("mirrors", [])]:
+            sensor = cls(pid=pid, addr=addr, mem_fd=mem_fd, mirrors=meta.get("mirrors", []))
+            try:
+                k0 = sensor.read()
+            except OSError:
+                continue
+            time.sleep(verify_s)
+            k1 = sensor.read()
+            rate = (k1 - k0) / verify_s
+            if 0 <= k0 <= MAX_TICK and RATE_LO_HZ <= rate <= RATE_HI_HZ:
+                sensor.ups = rate
+                if verbose:
+                    print(f"[tick] relocked @ 0x{addr:x} rate={rate:.1f}/s")
+                return sensor
+        os.close(mem_fd)
+        return None
+
+    # -- the scan ----------------------------------------------------------
+
+    @classmethod
+    def find(
+        cls,
+        session: GameSession,
+        refine_passes: int = 3,
+        region_max: int = 1 << 30,
+        verbose: bool = True,
+        pause=None,
+        unpause=None,
+    ) -> TickSensor:
+        """Differential scan for the tick counter (see module docstring).
+
+        `pause`/`unpause` default to pressing Escape via the session (opens /
+        closes the menu, which pauses a singleplayer game). The world view
+        must be showing when called.
+        """
+        t0 = time.monotonic()
+        log = print if verbose else (lambda *a, **k: None)
+        pid = session.pid
+        pause = pause or (lambda: session.key("Escape"))
+        unpause = unpause or (lambda: session.key("Escape"))
+        mem_fd = os.open(f"/proc/{pid}/mem", os.O_RDONLY)
+
+        regions = parse_maps(Path(f"/proc/{pid}/maps").read_text(), max_size=region_max)
+        log(f"[tick] {len(regions)} regions, {sum(r.size for r in regions) / 1e6:.0f} MB")
+
+        with stopped(pid):
+            snap_a = snapshot_all(mem_fd, regions)
+        wall0 = time.monotonic()
+        time.sleep(0.6)
+        elapsed = time.monotonic() - wall0
+        with stopped(pid):
+            cands = diff_against(
+                mem_fd,
+                snap_a,
+                (TICK_ENC,),
+                sign=+1,
+                lo=elapsed * RATE_LO_HZ,
+                hi=elapsed * RATE_HI_HZ,
+                max_coord=MAX_TICK,
+                min_val=0.0,
+            )
+        snap_a.clear()
+        addrs, vals = cands[TICK_ENC.name]
+        log(f"[tick] pass 1: {len(addrs)} candidates after {elapsed:.2f}s")
+
+        # timed refinement: delta must keep tracking elapsed wall time
+        for i in range(refine_passes):
+            if len(addrs) == 0:
+                raise RuntimeError("tick scan lost all candidates")
+            wall0 = time.monotonic()
+            time.sleep(0.25 + 0.2 * i)
+            elapsed = time.monotonic() - wall0
+            cur = read_values(mem_fd, addrs, TICK_ENC)
+            delta = cur - vals
+            keep = (
+                np.isfinite(cur)
+                & (delta >= elapsed * RATE_LO_HZ)
+                & (delta <= elapsed * RATE_HI_HZ)
+            )
+            addrs, vals = addrs[keep], cur[keep]
+            log(f"[tick] refine {i + 1}: {len(addrs)} candidates")
+
+        # pause discriminator: simulation freezes, rendering does not
+        pause()
+        time.sleep(0.8)  # menu opening animation / input latency
+        v_pause0 = read_values(mem_fd, addrs, TICK_ENC)
+        time.sleep(0.6)
+        v_pause1 = read_values(mem_fd, addrs, TICK_ENC)
+        frozen = np.isfinite(v_pause0) & (v_pause0 == v_pause1)
+        unpause()
+        time.sleep(0.6)
+        v_run = read_values(mem_fd, addrs, TICK_ENC)
+        advancing = frozen & (v_run - v_pause1 >= 0.5 * 0.6 * RATE_LO_HZ)
+        n_frame_counters = int(len(addrs) - frozen.sum())
+        addrs, vals = addrs[advancing], v_run[advancing]
+        log(
+            f"[tick] pause check: {len(addrs)} frozen-then-advancing "
+            f"({n_frame_counters} kept moving while paused)"
+        )
+        if len(addrs) == 0:
+            raise RuntimeError("no candidate froze on pause and resumed after")
+
+        # true tick mirrors all hold the SAME value at one instant: take the
+        # largest equal-value cluster from one consistent (stopped) read
+        with stopped(pid):
+            final_vals = read_values(mem_fd, addrs, TICK_ENC)
+        values, counts = np.unique(final_vals[np.isfinite(final_vals)], return_counts=True)
+        best_val = values[np.argmax(counts)]
+        cluster = addrs[final_vals == best_val]
+        log(f"[tick] value cluster: {len(cluster)} mirrors at tick={int(best_val)}")
+
+        sensor = cls(
+            pid=pid,
+            addr=int(cluster[0]),
+            mem_fd=mem_fd,
+            mirrors=[int(a) for a in cluster],
+            info={"scan_time": time.monotonic() - t0, "n_cluster": len(cluster)},
+        )
+
+        # unit-increment check: with reads spaced well under a tick period,
+        # the counter must never jump by more than 1 between adjacent reads
+        prev = sensor.read()
+        jumps = 0
+        for _ in range(400):
+            time.sleep(0.002)
+            now = sensor.read()
+            if now - prev > 1:
+                jumps += 1
+            prev = now
+        sensor.info["multi_tick_jumps"] = jumps
+        sensor.measure_ups(0.5)
+        log(
+            f"[tick] locked @ 0x{sensor.addr:x} ({len(cluster)} mirrors, "
+            f"{sensor.info['scan_time']:.1f}s, ups={sensor.ups:.1f}, "
+            f"jumps>1 in 400 reads: {jumps})"
+        )
+        return sensor
