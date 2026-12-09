@@ -32,7 +32,14 @@ from typing import TYPE_CHECKING
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from live.nav import astar  # noqa: E402
-from live.octile import DIRECTIONS, Leg, StepModel, plan_legs, smooth  # noqa: E402
+from live.octile import (  # noqa: E402
+    DIRECTIONS,
+    Leg,
+    StepModel,
+    path_tick_budget,
+    plan_legs,
+    smooth,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from live.fastinput import XInput
@@ -107,6 +114,7 @@ class TickMover:
         model: StepModel | None = None,
         blocked: set[tuple[int, int]] | None = None,
         log=None,
+        tile_mult=None,
     ):
         self.xi = xi
         self.tick = tick
@@ -114,8 +122,19 @@ class TickMover:
         self.model = model or measured_model()
         self.blocked = blocked or set()
         self.log = log or (lambda *a, **k: None)
+        # optional per-tile walking-speed multiplier hook, (cx, cy) -> float
+        # (from live/walkmodel.py tile data); None = all ground is grass-speed
+        self.tile_mult = tile_mult
         # settle: 1 tick release latency + 1 tick margin before trusting pose
         self.settle_ticks = 2
+
+    def tick_budget(self, points: list[tuple[float, float]]) -> float:
+        """Ideal ticks along a waypoint path under the per-tile multiplier hook.
+
+        With tile_mult=None this is the plain octile lower bound (numerically
+        identical to summing ticks_lower_bound per hop — grass everywhere).
+        """
+        return path_tick_budget(points, self.model, self.tile_mult)
 
     # -- execution core ----------------------------------------------------
 

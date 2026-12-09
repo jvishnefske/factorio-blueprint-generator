@@ -77,6 +77,16 @@ class StepModel:
         """Per-tick (sx, sy) step for a keyset."""
         return self.steps[frozenset(keys)]
 
+    def scaled(self, mult: float) -> StepModel:
+        """This model with every step scaled by a walking-speed multiplier.
+
+        Unquantized on purpose: on modified ground the engine's fixed-point
+        steps alternate (e.g. 53/54 raw units) so the *average* per-tick step
+        is exactly speed * mult; a leg's predicted displacement stays exact
+        while individual ticks may be ±1/256 around it.
+        """
+        return StepModel({k: (sx * mult, sy * mult) for k, (sx, sy) in self.steps.items()})
+
 
 @dataclass(frozen=True)
 class Leg:
@@ -195,6 +205,55 @@ def ticks_lower_bound(dx: float, dy: float, model: StepModel) -> float:
     """Ideal real-valued total ticks of the octile decomposition (physical minimum)."""
     _, d_ideal, _, s_ideal = _decompose(dx, dy, model)
     return d_ideal + s_ideal
+
+
+def _cell_fractions(a: tuple[float, float], b: tuple[float, float]) -> list:
+    """[(cell, fraction of the segment's length inside it)] along a->b."""
+    ax, ay = a
+    bx, by = b
+    dx, dy = bx - ax, by - ay
+    if dx == 0 and dy == 0:
+        return [((math.floor(ax), math.floor(ay)), 1.0)]
+
+    def crossings(a0: float, d0: float) -> set[float]:
+        if d0 == 0:
+            return set()
+        lo = math.ceil(min(a0, a0 + d0))
+        hi = math.floor(max(a0, a0 + d0))
+        return {(k - a0) / d0 for k in range(lo, hi + 1) if 0.0 <= (k - a0) / d0 <= 1.0}
+
+    ts = sorted({0.0, 1.0} | crossings(ax, dx) | crossings(ay, dy))
+    out = []
+    for t0, t1 in zip(ts, ts[1:], strict=False):
+        if t1 - t0 <= 1e-12:
+            continue
+        tm = (t0 + t1) / 2.0
+        out.append(((math.floor(ax + tm * dx), math.floor(ay + tm * dy)), t1 - t0))
+    return out
+
+
+def path_tick_budget(
+    points: list[tuple[float, float]],
+    model: StepModel,
+    tile_mult=None,
+) -> float:
+    """Ideal ticks along a waypoint path, honoring per-tile speed modifiers.
+
+    `tile_mult(cx, cy) -> float` is the walking-speed multiplier of the tile at
+    integer cell (cx, cy) (concrete 1.4, refined 1.5, grass 1.0 — see
+    live/walkmodel.py). Each hop's octile lower bound is split over the cells
+    the segment crosses, weighted by in-cell length, and divided by that cell's
+    multiplier. With tile_mult=None (or all-1.0) this equals the plain sum of
+    ticks_lower_bound per hop — numerically identical on grass.
+    """
+    total = 0.0
+    for a, b in zip(points, points[1:], strict=False):
+        base = ticks_lower_bound(b[0] - a[0], b[1] - a[1], model)
+        if tile_mult is None:
+            total += base
+            continue
+        total += base * sum(frac / tile_mult(cx, cy) for (cx, cy), frac in _cell_fractions(a, b))
+    return total
 
 
 # --------------------------------------------------------------------------

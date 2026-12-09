@@ -17,9 +17,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from memscan import walk_to  # noqa: E402
+from walkmodel import MovementProfile, WalkModel  # noqa: E402
 
-OBSTACLE_PAD = {
-    "water": 1,  # tiles of margin around each obstacle point
+# Safety margin (tiles) added around each oracle obstacle kind: control-loop
+# padding for pose jitter / box quantization, not collision physics.
+KIND_PAD = {
+    "water": 1,
     "trees": 0,
     "rocks": 0,
     "crash_site": 2,
@@ -27,17 +30,57 @@ OBSTACLE_PAD = {
     "nests": 2,
 }
 
+# Whether a kind blocks at all comes from prototype collision masks, not from
+# this table. Oracle entries that carry a prototype name are checked by name;
+# these are the representative prototypes for entries that do not (the dump
+# records trees/water/cliffs positionally, without names).
+KIND_PROTO = {
+    "water": ("tile", "water"),
+    "trees": ("entity", "tree"),  # bare type: per-type default mask
+    "rocks": ("entity", "simple-entity"),
+    "crash_site": ("entity", "container"),
+    "cliffs": ("entity", "cliff"),
+    "nests": ("entity", "unit-spawner"),
+}
 
-def build_blocked(map_db: dict) -> set[tuple[int, int]]:
+
+def kind_blocks(kind: str, entry: dict, model: WalkModel, profile: MovementProfile) -> bool:
+    """Does this oracle entry collide with the profile? (mask intersection)"""
+    source, proto = KIND_PROTO[kind]
+    if source == "tile":
+        return model.blocked_by_tile(proto, profile)
+    name = entry.get("name")
+    if name is not None:
+        try:
+            return model.blocked_by_entity(name, profile)
+        except KeyError:
+            pass  # modded/unknown prototype: fall back to the kind's type
+    return model.blocked_by_entity(proto, profile)
+
+
+def build_blocked(
+    map_db: dict,
+    model: WalkModel | None = None,
+    profile: MovementProfile | None = None,
+) -> set[tuple[int, int]]:
     """1-tile obstacle grid from an oracle dump.
+
+    With a WalkModel, which kinds block is decided per entry by collision-mask
+    intersection with the movement profile (default: the vanilla character), so
+    e.g. a profile without the "player" layer stops treating water as blocked.
+    Without a model every kind blocks (the vanilla-character answer).
 
     Entries with a bounding box (x0, y0, x1, y1 — e.g. cliffs, whose collision
     boxes reach tiles away from the center) block every cell the box touches
     plus the pad; point entries block the pad square around their cell.
     """
+    if model is not None and profile is None:
+        profile = model.default_profile()
     blocked: set[tuple[int, int]] = set()
-    for kind, pad in OBSTACLE_PAD.items():
+    for kind, pad in KIND_PAD.items():
         for e in map_db.get(kind, []):
+            if model is not None and not kind_blocks(kind, e, model, profile):
+                continue
             if "x0" in e:
                 xs = range(int(math.floor(e["x0"])) - pad, int(math.ceil(e["x1"])) + pad)
                 ys = range(int(math.floor(e["y0"])) - pad, int(math.ceil(e["y1"])) + pad)
@@ -113,7 +156,15 @@ def astar(
 
 class Navigator:
     def __init__(
-        self, session, sensor, map_db: dict, log=print, cell: float = 1.0, tickmover=None
+        self,
+        session,
+        sensor,
+        map_db: dict,
+        log=print,
+        cell: float = 1.0,
+        tickmover=None,
+        model: WalkModel | None = None,
+        profile: MovementProfile | None = None,
     ):
         self.session = session
         self.sensor = sensor
@@ -122,7 +173,7 @@ class Navigator:
         # opt-in tick-accurate backend (live/tickmover.TickMover); it shares
         # this Navigator's obstacle grid so replans learn obstacles once
         self.tickmover = tickmover
-        self.blocked = build_blocked(map_db)
+        self.blocked = build_blocked(map_db, model=model, profile=profile)
         if self.tickmover is not None:
             self.tickmover.blocked = self.blocked
 

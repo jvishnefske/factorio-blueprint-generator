@@ -13,6 +13,7 @@ the tick scheduling.
 
 from __future__ import annotations
 
+import contextlib
 import shutil
 import subprocess
 import sys
@@ -99,10 +100,8 @@ class FrameRecorder:
         if self._thread:
             self._thread.join(timeout=10)
         if self.proc:
-            try:
+            with contextlib.suppress(OSError):
                 self.proc.stdin.close()
-            except OSError:
-                pass
             self.proc.wait(timeout=60)
 
 
@@ -158,7 +157,8 @@ def main() -> None:
         worst = 0.0
         for i, (dx, dy) in enumerate(offsets, 1):
             tx, ty = p[0] + dx, p[1] + dy
-            state["n"], state["move"] = i, f"goto ({tx:.1f}, {ty:.1f})   dist {abs(tx-pos[0])+abs(ty-pos[1]):.0f} tiles"
+            dist = abs(tx - pos[0]) + abs(ty - pos[1])
+            state["n"], state["move"] = i, f"goto ({tx:.1f}, {ty:.1f})   dist {dist:.0f} tiles"
             try:
                 rep = mover.goto(tx, ty)
             except Exception as exc:  # keep the video going; report honestly
