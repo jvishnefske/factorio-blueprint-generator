@@ -26,12 +26,78 @@ OBSTACLE_PAD = {
 }
 
 
+def astar(
+    start: tuple[int, int],
+    goal: tuple[int, int],
+    blocked: set[tuple[int, int]],
+    limit: int = 200_000,
+) -> list[tuple[int, int]] | None:
+    """8-connected grid A* avoiding `blocked` cells (no corner cutting).
+
+    A blocked goal is nudged to the nearest free cell within 3 tiles.
+    """
+    if goal in blocked:
+        goal = min(
+            (
+                (goal[0] + dx, goal[1] + dy)
+                for dx in range(-3, 4)
+                for dy in range(-3, 4)
+                if (goal[0] + dx, goal[1] + dy) not in blocked
+            ),
+            key=lambda c: (c[0] - goal[0]) ** 2 + (c[1] - goal[1]) ** 2,
+            default=None,
+        )
+        if goal is None:
+            return None
+
+    def h(c):
+        return math.hypot(c[0] - goal[0], c[1] - goal[1])
+
+    open_q = [(h(start), 0.0, start)]
+    came: dict[tuple[int, int], tuple[int, int]] = {}
+    gscore = {start: 0.0}
+    seen = 0
+    while open_q and seen < limit:
+        _, g, cur = heapq.heappop(open_q)
+        seen += 1
+        if cur == goal:
+            path = [cur]
+            while cur in came:
+                cur = came[cur]
+                path.append(cur)
+            return path[::-1]
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                if not dx and not dy:
+                    continue
+                nxt = (cur[0] + dx, cur[1] + dy)
+                if nxt in blocked:
+                    continue
+                if dx and dy:
+                    # no diagonal corner-cutting through blocked cells
+                    if (cur[0] + dx, cur[1]) in blocked:
+                        continue
+                    if (cur[0], cur[1] + dy) in blocked:
+                        continue
+                ng = g + math.hypot(dx, dy)
+                if ng < gscore.get(nxt, math.inf):
+                    gscore[nxt] = ng
+                    came[nxt] = cur
+                    heapq.heappush(open_q, (ng + h(nxt), ng, nxt))
+    return None
+
+
 class Navigator:
-    def __init__(self, session, sensor, map_db: dict, log=print, cell: float = 1.0):
+    def __init__(
+        self, session, sensor, map_db: dict, log=print, cell: float = 1.0, tickmover=None
+    ):
         self.session = session
         self.sensor = sensor
         self.log = log
         self.cell = cell
+        # opt-in tick-accurate backend (live/tickmover.TickMover); it shares
+        # this Navigator's obstacle grid so replans learn obstacles once
+        self.tickmover = tickmover
         self.blocked: set[tuple[int, int]] = set()
         for kind, pad in OBSTACLE_PAD.items():
             for e in map_db.get(kind, []):
@@ -39,61 +105,15 @@ class Navigator:
                 for dx in range(-pad, pad + 1):
                     for dy in range(-pad, pad + 1):
                         self.blocked.add((cx + dx, cy + dy))
+        if self.tickmover is not None:
+            self.tickmover.blocked = self.blocked
 
     # -- planning ----------------------------------------------------------
 
     def _astar(
         self, start: tuple[int, int], goal: tuple[int, int], limit: int = 200_000
     ) -> list[tuple[int, int]] | None:
-        if goal in self.blocked:
-            goal = min(
-                (
-                    (goal[0] + dx, goal[1] + dy)
-                    for dx in range(-3, 4)
-                    for dy in range(-3, 4)
-                    if (goal[0] + dx, goal[1] + dy) not in self.blocked
-                ),
-                key=lambda c: (c[0] - goal[0]) ** 2 + (c[1] - goal[1]) ** 2,
-                default=None,
-            )
-            if goal is None:
-                return None
-
-        def h(c):
-            return math.hypot(c[0] - goal[0], c[1] - goal[1])
-
-        open_q = [(h(start), 0.0, start)]
-        came: dict[tuple[int, int], tuple[int, int]] = {}
-        gscore = {start: 0.0}
-        seen = 0
-        while open_q and seen < limit:
-            _, g, cur = heapq.heappop(open_q)
-            seen += 1
-            if cur == goal:
-                path = [cur]
-                while cur in came:
-                    cur = came[cur]
-                    path.append(cur)
-                return path[::-1]
-            for dx in (-1, 0, 1):
-                for dy in (-1, 0, 1):
-                    if not dx and not dy:
-                        continue
-                    nxt = (cur[0] + dx, cur[1] + dy)
-                    if nxt in self.blocked:
-                        continue
-                    if dx and dy:
-                        # no diagonal corner-cutting through blocked cells
-                        if (cur[0] + dx, cur[1]) in self.blocked:
-                            continue
-                        if (cur[0], cur[1] + dy) in self.blocked:
-                            continue
-                    ng = g + math.hypot(dx, dy)
-                    if ng < gscore.get(nxt, math.inf):
-                        gscore[nxt] = ng
-                        came[nxt] = cur
-                        heapq.heappush(open_q, (ng + h(nxt), ng, nxt))
-        return None
+        return astar(start, goal, self.blocked, limit)
 
     @staticmethod
     def _decimate(path: list[tuple[int, int]], every: int = 4) -> list[tuple[float, float]]:
@@ -106,6 +126,11 @@ class Navigator:
 
     def goto(self, x: float, y: float, tol: float = 0.6, replans: int = 3) -> None:
         """Walk to (x, y) around known obstacles, with stuck recovery."""
+        if self.tickmover is not None:
+            rep = self.tickmover.goto(x, y, tol=min(tol, 0.12), replans=replans)
+            if rep.error <= tol:
+                return
+            self.log(f"[nav] tickmover ended {rep.error:.2f} from target; falling back")
         for attempt in range(replans + 1):
             px, py = self.sensor.read()
             if math.hypot(x - px, y - py) <= tol:

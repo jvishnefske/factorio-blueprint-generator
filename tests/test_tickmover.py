@@ -1,0 +1,90 @@
+"""Unit tests for the pure logic in live/tickmover.py and live/nav.py astar."""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from live.nav import astar  # noqa: E402
+from live.octile import DIRECTIONS, Leg, plan_legs  # noqa: E402
+from live.tickmover import measured_model, schedule  # noqa: E402
+
+EAST = frozenset("d")
+SOUTH_EAST = frozenset("ds")
+
+
+class TestMeasuredModel:
+    def test_cardinal_steps_exact(self):
+        m = measured_model()
+        assert m.step(EAST) == (38 / 256, 0.0)
+        assert m.step(frozenset("w")) == (0.0, -38 / 256)
+
+    def test_diagonal_steps_exact(self):
+        m = measured_model()
+        assert m.step(SOUTH_EAST) == (27 / 256, 27 / 256)
+        assert m.step(frozenset("aw")) == (-27 / 256, -27 / 256)
+
+    def test_all_eight_directions_present(self):
+        assert set(measured_model().steps) == set(DIRECTIONS)
+
+    def test_open_loop_exactness(self):
+        # N ticks of a cardinal hold predict an exactly representable pose
+        m = measured_model()
+        legs = plan_legs(38 / 256 * 25, 0.0, m)
+        assert legs == [Leg(EAST, 25)]
+
+
+class TestSchedule:
+    def test_boundaries_accumulate(self):
+        legs = [Leg(SOUTH_EAST, 10), Leg(EAST, 7)]
+        assert schedule(legs, 100) == [
+            (100, SOUTH_EAST),
+            (110, EAST),
+            (117, frozenset()),
+        ]
+
+    def test_empty_releases_immediately(self):
+        assert schedule([], 5) == [(5, frozenset())]
+
+
+class TestAstar:
+    def test_straight_line(self):
+        path = astar((0, 0), (3, 0), set())
+        assert path[0] == (0, 0) and path[-1] == (3, 0) and len(path) == 4
+
+    def test_routes_around_wall(self):
+        blocked = {(1, y) for y in range(-2, 3)}
+        path = astar((0, 0), (2, 0), blocked)
+        assert path is not None
+        assert not set(path) & blocked
+
+    def test_no_corner_cutting(self):
+        blocked = {(1, 0), (0, 1)}
+        path = astar((0, 0), (2, 2), blocked)
+        assert path is not None
+        for a, b in zip(path, path[1:], strict=False):
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            if dx and dy:
+                assert (a[0] + dx, a[1]) not in blocked
+                assert (a[0], a[1] + dy) not in blocked
+
+    def test_blocked_goal_nudged(self):
+        blocked = {(5, 5)}
+        path = astar((0, 5), (5, 5), blocked)
+        assert path is not None and path[-1] != (5, 5)
+        assert abs(path[-1][0] - 5) <= 3 and abs(path[-1][1] - 5) <= 3
+
+    def test_unreachable_returns_none(self):
+        ring = [(dx, dy) for dx in range(-2, 3) for dy in range(-2, 3)]
+        blocked = {(dx, dy) for dx, dy in ring if abs(dx) == 2 or abs(dy) == 2}
+        assert astar((0, 0), (10, 10), blocked) is None
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.game
+def test_tickmover_live_selftest():
+    from live.tickmover_selftest import main
+
+    main()
