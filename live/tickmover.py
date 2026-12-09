@@ -226,6 +226,34 @@ class TickMover:
 
     # -- routing -----------------------------------------------------------
 
+    def _nearest_free(self, cell: tuple[int, int], radius: int = 4) -> tuple[int, int]:
+        """Closest unblocked cell within `radius` (BFS); `cell` if none.
+
+        Obstacle boxes are quantized to whole cells, so the character's
+        center can legitimately occupy a cell the grid marks blocked (the box
+        only covers a sliver of it). A* needs a free start/goal cell or it
+        finds no path and the caller would fall back to a straight line into
+        the real obstacle.
+        """
+        if cell not in self.blocked:
+            return cell
+        from collections import deque
+
+        seen = {cell}
+        queue = deque([cell])
+        while queue:
+            c = queue.popleft()
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    n = (c[0] + dx, c[1] + dy)
+                    if n in seen or max(abs(n[0] - cell[0]), abs(n[1] - cell[1])) > radius:
+                        continue
+                    if n not in self.blocked:
+                        return n
+                    seen.add(n)
+                    queue.append(n)
+        return cell
+
     def _route(
         self, start: tuple[float, float], goal: tuple[float, float]
     ) -> list[tuple[float, float]]:
@@ -233,8 +261,8 @@ class TickMover:
         known obstacles. Always ends exactly on the goal point."""
         if not self.blocked:
             return [goal]
-        c0 = (int(math.floor(start[0])), int(math.floor(start[1])))
-        c1 = (int(math.floor(goal[0])), int(math.floor(goal[1])))
+        c0 = self._nearest_free((int(math.floor(start[0])), int(math.floor(start[1]))))
+        c1 = self._nearest_free((int(math.floor(goal[0])), int(math.floor(goal[1]))))
         path = astar(c0, c1, self.blocked)
         if path is None or len(path) < 2:
             return [goal]
