@@ -113,6 +113,25 @@ forbids mods, console commands, RCON and the editor — and shapes everything:
     minutes of experiments gets killed, and the defeat dialog pauses the
     simulation (every sensor freezes). Keep clear of nests during long runs.
 
+17. **The engine's own data model beats reconstructing one** (see
+    live/WALKMEM.md). Tiles, collision masks, and entity buckets are plain
+    structures reachable from one breakpoint-harvested `Surface*`; a tile
+    walkability query is ~1 µs vs a multi-second oracle round trip. Decode
+    the engine's test (mask AND, flag byte stripped) rather than inventing
+    semantics — 100 % oracle agreement came from copying its code path
+    exactly.
+18. **Hardware EXECUTE breakpoints are cheap, one-shot pointer harvesters.**
+    x86 exec breakpoints fault before the instruction, so entry registers
+    hold the C++ `this`/args; disable on first hit (no RF dance, no code
+    writes). Cost: ~36 µs thread stop, ~1.5 UPS dip for the ~2 s window,
+    zero residue. Don't trust harvested *argument* values to identify the
+    caller you wanted (any caller trips it first) — derive semantic values
+    (the character's mask) from named data instead.
+19. **Cache symbol-relative offsets, harvest only true heap pointers.**
+    Everything static re-resolves from a per-build json in ~1.4 ms (vs
+    224 ms symtab parse, vs the old 32–95 s memory scans); only the one
+    heap pointer needs the live game.
+
 ## Achievement-safety audit trail
 
 Per run: the workdir is fresh; the game binary is the unmodified store path;

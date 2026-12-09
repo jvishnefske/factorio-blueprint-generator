@@ -85,6 +85,18 @@ def main() -> None:
     grid = np.array(truth["grid"], dtype=np.int32)  # 1-based indices into names
     print(f"[probe] truth: {grid.shape} tiles, {len(names)} distinct names: {names}")
 
+    ents_cache = out_dir / "entities-truth.json"
+    if ents_cache.exists():
+        etruth = json.loads(ents_cache.read_text())
+        print(f"[probe] entity truth from cache {ents_cache}")
+    else:
+        print("[probe] dumping ground-truth entities (headless, save copy) ...", flush=True)
+        etruth = oracle.dump_map(
+            save, rundir / "oracle-ents", radius=96, trees_cap=5000, rocks_cap=1000, water_cap=0
+        )
+        ents_cache.write_text(json.dumps(etruth))
+    print(f"[probe] entity truth: {len(etruth['trees'])} trees, {len(etruth['rocks'])} rocks")
+
     live_save = rundir / "game-save.zip"
     shutil.copyfile(save, live_save)
     session = GameSession(
@@ -98,7 +110,16 @@ def main() -> None:
         session.wait_loaded()
         session.ensure_ingame()
         xi = XInput(session.display)
-        tick = TickSensor.find(session)
+        tick = None
+        for attempt in range(3):  # the rate-window scan is sensitive to UPS dips
+            try:
+                tick = TickSensor.find(session)
+                break
+            except RuntimeError as e:
+                print(f"[probe] tick scan attempt {attempt + 1} failed: {e}", flush=True)
+                time.sleep(3.0)
+        if tick is None:
+            tick = TickSensor.find(session)
         sensors.append(tick)
         results["ups_baseline"] = round(tick.measure_ups(1.0), 2)
 
@@ -121,8 +142,20 @@ def main() -> None:
         print(f"[probe] surface=0x{surface:x} harvest={results['harvest']}")
         assert all(p == surface for p in info["rdi"]), "inconsistent this pointers"
 
-        # ---- attach and validate against ground truth
-        wm = walkmem.WalkMap.attach(session.pid, surface)
+        # ---- attach and validate against ground truth; offsets persist per build
+        offs_cache = out_dir / "walkmem-offsets.json"
+        offs_cache.unlink(missing_ok=True)
+        t0 = time.perf_counter()
+        wm = walkmem.WalkMap.attach(session.pid, surface, offsets_cache=offs_cache)
+        cold_ms = (time.perf_counter() - t0) * 1000
+        t0 = time.perf_counter()
+        walkmem.WalkMap.attach(session.pid, surface, offsets_cache=offs_cache).close()
+        warm_ms = (time.perf_counter() - t0) * 1000
+        results["attach_ms"] = {
+            "cold_symtab_parse": round(cold_ms, 1),
+            "cached_offsets": round(warm_ms, 1),
+        }
+        print(f"[probe] attach: cold {cold_ms:.0f} ms, cached {warm_ms:.1f} ms")
         x0, y0, w, h = REGION
         ids = wm.window(x0, y0, w, h)
         gen = ids != 0xFFFF
@@ -248,6 +281,60 @@ def main() -> None:
             ),
         }
         print(f"[probe] latency: {json.dumps(results['latency'], indent=1)}")
+
+        # ---- entities: live chunk bucket grid (Chunk+0xc50) vs oracle positions
+        try:
+            results["entities"] = ent_res = {}
+            t0 = time.perf_counter_ns()
+            cells: dict[tuple[int, int], list[int]] = {}
+            nchunks = 0
+            for ccx in range(-2, 2):
+                for ccy in range(-2, 2):
+                    lists = wm.entity_lists(ccx, ccy)
+                    if lists is not None:
+                        nchunks += 1
+                        cells.update(lists)
+            sweep_us = (time.perf_counter_ns() - t0) / 1000.0
+            uniq = {e for v in cells.values() for e in v}
+            ent_res["sweep"] = {
+                "chunks_swept": 16,
+                "chunks_generated": nchunks,
+                "cells_with_entities": len(cells),
+                "entity_refs": sum(len(v) for v in cells.values()),
+                "unique_entities": len(uniq),
+                "sweep_us": round(sweep_us, 1),
+            }
+            orc = [
+                e
+                for e in etruth["trees"] + etruth["rocks"]
+                if -64 <= e["x"] < 64 and -64 <= e["y"] < 64
+            ]
+            found = sum(1 for e in orc if cells.get(walkmem.entity_cell(e["x"], e["y"])))
+            ent_res["oracle_recall"] = {
+                "oracle_trees_rocks": len(orc),
+                "position_cell_occupied_live": found,
+                "recall_pct": round(100.0 * found / max(1, len(orc)), 2),
+            }
+            from collections import Counter
+
+            mask_sets: Counter = Counter()
+            for ent in uniq:
+                try:
+                    m = wm.entity_mask(ent)
+                except OSError:
+                    continue
+                mask_sets[
+                    frozenset(bits.get(b, f"bit{b}") for b in range(56) if m >> b & 1)
+                ] += 1
+            ent_res["mask_sets"] = [
+                {"layers": sorted(k), "count": c} for k, c in mask_sets.most_common(8)
+            ]
+            ent_res["tree_default_layers"] = sorted(model.type_layers.get("tree", []))
+            print(f"[probe] entities: {json.dumps(ent_res, indent=1)}")
+        except Exception as e:  # noqa: BLE001 - investigation stage, report and keep going
+            results["entities"] = {"error": repr(e)}
+            print(f"[probe] entity investigation failed: {e!r}")
+
         results["ups_end"] = round(tick.measure_ups(1.0), 2)
     finally:
         for s in sensors:

@@ -18,11 +18,16 @@ sys.path.insert(0, str(ROOT))
 
 from live.walkmem import (  # noqa: E402
     CHUNK_TILES_BYTES,
+    ENT_BUCKETS_OFF,
+    ENT_MASK_OFF,
+    ENT_NODE_ENTITY_OFF,
+    ENT_NODE_NEXT_OFF,
     MASK_LAYER_BITS,
     IdNameTable,
     WalkMap,
     chunk_coord,
     decode_tile_ids,
+    entity_cell,
     tile_offset_in_chunk,
 )
 from live.walkmodel import WalkModel  # noqa: E402
@@ -159,6 +164,106 @@ def test_profile_mask_from_layer_bits(fake_map):
     assert fake_map.profile_mask(bits, profile) == (1 << 3) | (1 << 5) | (1 << 7)
     hover = profile.without_layers("player")
     assert fake_map.profile_mask(bits, hover) == (1 << 5) | (1 << 7)
+
+
+# -- entity bucket grid (fake memory) -----------------------------------------
+
+
+def test_entity_cell_matches_engine_fixed_point_shift():
+    # engine: cell = floor(pos * 256) >> 9 (2x2-tile cells)
+    assert entity_cell(0.0, 0.0) == (0, 0)
+    assert entity_cell(1.99, 3.99) == (0, 1)
+    assert entity_cell(2.0, 4.0) == (1, 2)
+    assert entity_cell(-0.01, -2.01) == (-1, -2)
+    assert entity_cell(31.9, 32.0) == (15, 16)  # chunk boundary
+
+
+def test_entity_lists_walks_buckets(tmp_path):
+    """Bucket grid at chunk+0xc50: nodes with next at +8, Entity* at +0x20."""
+    mem = tmp_path / "mem"
+    data = bytearray(0x10000)
+    chunk = 0x1000
+
+    def put_u64(addr, val):
+        data[addr : addr + 8] = val.to_bytes(8, "little")
+
+    # bucket for cell (3, 5): two chained nodes -> entities 0x9000, 0x9100
+    node_a, node_b = 0x8000, 0x8040
+    put_u64(chunk + ENT_BUCKETS_OFF + 3 * 128 + 5 * 8, node_a)
+    put_u64(node_a + ENT_NODE_NEXT_OFF, node_b)
+    put_u64(node_a + ENT_NODE_ENTITY_OFF, 0x9000)
+    put_u64(node_b + ENT_NODE_ENTITY_OFF, 0x9100)
+    # bucket for cell (15, 0): one node -> entity 0x9200
+    node_c = 0x8080
+    put_u64(chunk + ENT_BUCKETS_OFF + 15 * 128, node_c)
+    put_u64(node_c + ENT_NODE_ENTITY_OFF, 0x9200)
+    put_u64(0x9000 + ENT_MASK_OFF, (0xFF << 56) | 0b1010)  # flag byte stripped
+
+    mem.write_bytes(data)
+    fd = os.open(mem, os.O_RDONLY)
+    wm = WalkMap(pid=0, mem_fd=fd, surface=0, masks=np.zeros(65536, dtype=np.uint64))
+    wm._chunks = {(2, -1): chunk, (0, 0): 0}
+    try:
+        lists = wm.entity_lists(2, -1)
+        assert lists == {
+            (2 * 16 + 3, -1 * 16 + 5): [0x9000, 0x9100],
+            (2 * 16 + 15, -16): [0x9200],
+        }
+        assert wm.entity_lists(0, 0) is None  # ungenerated chunk
+        assert wm.entity_mask(0x9000) == 0b1010
+    finally:
+        os.close(fd)
+
+
+# -- offsets cache: symbol-relative persistence, ms re-attach ------------------
+
+
+def test_attach_from_offsets_cache_is_fast_and_symbol_relative(tmp_path):
+    """attach() on OUR OWN process with a pre-seeded cache: no symtab parse,
+    masks pread straight out of a live numpy array, flag byte stripped."""
+    import time
+
+    from live.elfsym import load_base, min_load_vaddr
+
+    exe = str(Path(f"/proc/{os.getpid()}/exe").resolve())
+    masks_arr = np.arange(65536, dtype=np.uint64)
+    masks_arr[5] = (0xAB << 56) | 0b11
+    mv = min_load_vaddr(exe)
+    base = load_base(Path("/proc/self/maps").read_text(), exe, mv)
+    assert base is not None
+    cache = tmp_path / "walkmem-offsets.json"
+    cache.write_text(
+        json.dumps(
+            {
+                "exe": exe,
+                "min_vaddr": mv,
+                # symbol-relative: file-vaddr = runtime - load base, never absolute
+                "tile_masks": [masks_arr.ctypes.data - base, 65536 * 8],
+                "layer_index": None,
+                "tileproto_index": None,
+            }
+        )
+    )
+    t0 = time.perf_counter()
+    wm = WalkMap.attach(os.getpid(), surface=0, offsets_cache=cache)
+    attach_ms = (time.perf_counter() - t0) * 1000
+    try:
+        assert wm.load_base == base
+        assert wm.masks[7] == 7
+        assert wm.masks[5] == 0b11  # MASK_LAYER_BITS applied
+        assert wm.offsets["exe"] == exe
+    finally:
+        wm.close()
+    assert attach_ms < 500, f"cached attach took {attach_ms:.1f} ms, expected ms-scale"
+
+
+def test_attach_ignores_cache_for_different_exe(tmp_path):
+    """A cache written for another binary must not be trusted."""
+    cache = tmp_path / "walkmem-offsets.json"
+    cache.write_text(json.dumps({"exe": "/somewhere/else", "tile_masks": [0, 8]}))
+    with pytest.raises(RuntimeError, match="not in symtab"):
+        # falls through to a symtab parse of OUR exe, which has no Tile symbols
+        WalkMap.attach(os.getpid(), surface=0, offsets_cache=cache)
 
 
 # -- optional live test: the full probe against a real game ------------------
