@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -20,6 +21,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from live.octile import los_free, ticks_lower_bound  # noqa: E402
+from live.tickmover import CARDINAL_RAW, DIAGONAL_RAW  # noqa: E402
 
 RNG_SEED = 20261209
 
@@ -140,14 +142,54 @@ def bench_walkto(session, sensor, tick, model, targets, log=print, tol: float = 
     return rows
 
 
+class _VisionSampler(threading.Thread):
+    """Accumulates world scroll in the background during a hold.
+
+    phaseCorrelate on the live frame costs tens of ms; run inline it delays
+    the tick-exact release (measured: a 6-tick hold stretched to 14). The
+    sampler grabs a frame every `period_s` (well inside phaseCorrelate's
+    half-patch range at 60 UPS) without touching the control loop's timing.
+    """
+
+    def __init__(self, fb, tracker, period_s: float = 0.12):
+        super().__init__(daemon=True)
+        self.fb = fb
+        self.tracker = tracker
+        self.period_s = period_s
+        self.n_invalid = 0
+        self._stop = threading.Event()
+
+    def run(self) -> None:
+        while not self._stop.is_set():
+            est = self.tracker.update(self.fb.gray())
+            if est is not None and not est.valid:
+                self.n_invalid += 1
+            self._stop.wait(self.period_s)
+
+    def finish(self) -> None:
+        self._stop.set()
+        self.join()
+        est = self.tracker.update(self.fb.gray())
+        if est is not None and not est.valid:
+            self.n_invalid += 1
+
+
+def disp_ticks(keys: str, disp: tuple[float, float]) -> int:
+    """Motion ticks implied by a displacement: the simulation is exact
+    integer fixed-point, so displacement / per-tick step IS the tick count
+    (independent of tracer poll density)."""
+    step = (DIAGONAL_RAW if len(keys) == 2 else CARDINAL_RAW) / 256.0
+    return round(max(abs(disp[0]), abs(disp[1])) / step)
+
+
 def bench_holds(
     xi, tick, pose, tracer_cls, n: int, rng: np.random.Generator, fb=None, fv=None, log=print
 ) -> list[dict]:
     """Random N-tick holds: achieved-vs-commanded ticks and displacement.
 
     With fb+fv given, every hold is also measured by OpenCV: the world scroll
-    is accumulated with fv.ScrollTracker over frames grabbed every ~4 ticks
-    DURING the hold (a single before/after pair would alias — a long hold
+    is accumulated with fv.ScrollTracker over frames grabbed every ~0.12 s in
+    a background thread (a single before/after pair would alias — a long hold
     scrolls several hundred px, past phaseCorrelate's half-patch range), an
     independent displacement measurement to a few hundredths of a tile.
     """
@@ -160,26 +202,23 @@ def bench_holds(
         keys = set(dirs[rng.integers(len(dirs))])
         n_ticks = int(rng.integers(5, 81))
         tracer = tracer_cls(pose.pid, tick.addr, pose.addr, pose_fmt="<ii", pose_scale=1 / 256)
-        tracker = fv.ScrollTracker() if fb is not None and fv is not None else None
-        n_invalid = 0
+        sampler = None
+        if fb is not None and fv is not None:
+            tracker = fv.ScrollTracker()
+            tracker.update(fb.gray())  # prime (and warm the FFT) before timing
+            sampler = _VisionSampler(fb, tracker)
         tracer.start()
         time.sleep(0.03)
-        if tracker is not None:
-            tracker.update(fb.gray())
+        if sampler is not None:
+            sampler.start()
         k0 = tick.read()
         held, t_down = xi.set_keys(keys, set())
-        if tracker is not None:
-            for mid in range(4, n_ticks, 4):
-                tick.wait(k0 + mid)
-                est = tracker.update(fb.gray())
-                n_invalid += 0 if est is None or est.valid else 1
         tick.wait(k0 + n_ticks)
         held, t_up = xi.set_keys(set(), held)
         tick.wait(tick.read() + 4)  # settle before the final frame
-        if tracker is not None:
+        if sampler is not None:
             time.sleep(0.05)  # one rendered frame after settle
-            est = tracker.update(fb.gray())
-            n_invalid += 0 if est is None or est.valid else 1
+            sampler.finish()
         trace = tracer.stop()
         tracer.close()
         rep = hold_report(trace, t_down, t_up)
@@ -188,13 +227,14 @@ def bench_holds(
             "commanded": n_ticks,
             "tick_commanded": rep.commanded_ticks,
             "achieved": rep.achieved_ticks,
+            "achieved_disp": disp_ticks("".join(keys), rep.displacement),
             "disp": list(rep.displacement),
             "press_latency": rep.press_latency,
             "release_latency": rep.release_latency,
         }
-        if tracker is not None:
-            row["vision_scroll_px"] = list(tracker.total_px)
-            row["vision_valid"] = n_invalid == 0
+        if sampler is not None:
+            row["vision_scroll_px"] = list(sampler.tracker.total_px)
+            row["vision_valid"] = sampler.n_invalid == 0
         rows.append(row)
         if (i + 1) % 10 == 0:
             log(f"[bench] holds {i + 1}/{n}")
@@ -215,9 +255,9 @@ def summarize(open_rows, obst_rows, old_rows, hold_rows, px_per_tile: float | No
         }
 
     hold_err = [
-        abs(r["achieved"] - r["tick_commanded"])
+        abs(r.get("achieved_disp", r["achieved"]) - r["commanded"])
         for r in hold_rows
-        if r["achieved"] is not None and r["tick_commanded"] is not None
+        if r.get("achieved_disp", r["achieved"]) is not None
     ]
     within_1 = sum(1 for e in hold_err if e <= 1) / len(hold_err) if hold_err else 0.0
     vision = {}
