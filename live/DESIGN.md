@@ -32,7 +32,7 @@ forbids mods, console commands, RCON and the editor — and shapes everything:
 | `tracer.py` / `traceana.py` | software watchpoint: >5 kHz change-only poll of (tick, x, y) + key-event timestamps; analysis in ticks (latency, per-tick steps, jitter) |
 | `flowvision.py` | OpenCV ground truth: cv2.phaseCorrelate consensus over 4 sub-windows (character + GUI excluded), px/tile least squares |
 | `octile.py` | time-optimal 8-direction leg planning with exact integer tick counts; supercover LOS smoothing of A* paths |
-| `tickmover.py` | `TickMover.goto`: octile legs executed by switching XTEST key sets at tick boundaries, chained without stopping, tap-corrected to ~0.05 tile; opt-in backend for `Navigator` |
+| `tickmover.py` | `TickMover.goto`: octile legs executed by switching XTEST key sets at tick boundaries, chained without stopping, tap-corrected to ~0.05 tile; A* + smoothing over the oracle grid; closed-loop pose-readback fallback when tick bursts are detected; opt-in backend for `Navigator` |
 | `lab.py` / `labctl.py` | dev tool: one booted session served over a UNIX socket for iterative measurement without 2-minute reboots |
 
 ## Verified working (live, on the real game)
@@ -90,6 +90,28 @@ forbids mods, console commands, RCON and the editor — and shapes everything:
     an N-tick hold displaces exactly N x step. Key timing must come from the
     game's tick counter, never wall clocks: xdotool alone costs one tick per
     event (16.8 ms); a persistent XTEST connection costs 15 µs.
+12. **Ground truth needs a save with the player in it.** Freeplay spawns the
+    crash site on first player join; a `--create` master has no player and no
+    crash site — dump the oracle from a live autosave. And collision
+    footprints need bounding boxes, not center points (a big-rock spans 3
+    cells; point+pad grids let the mover wedge on "free" cells).
+13. **Cell-quantized boxes block both too much and too little.** The
+    character's center can legitimately sit in a cell the grid marks blocked
+    (the box covers only a sliver of it); snap A* start/goal to the nearest
+    free cell or the planner strands itself on a straight-line fallback into
+    the real obstacle.
+14. **Host stalls make tick bursts, not slow ticks.** CPU contention cannot
+    push an early-game sim below 60 UPS (sub-ms ticks); SIGSTOP-style stalls
+    make it catch up several ticks per resume, and no input can land on a
+    chosen tick inside a burst — the burst quantum is the accuracy floor.
+    Detect it (leg issue lag) and finish closed-loop on pose readback.
+15. **Keep heavy vision out of the control loop.** One inline phaseCorrelate
+    warmup cost 8 ticks of release lateness and GIL-starved the tracer into
+    undercounting. Sample frames in a background thread; judge holds by
+    displacement (exact fixed point), not by a starved poller.
+16. **Enemies are live actors.** A character parked near a nest for a few
+    minutes of experiments gets killed, and the defeat dialog pauses the
+    simulation (every sensor freezes). Keep clear of nests during long runs.
 
 ## Achievement-safety audit trail
 
