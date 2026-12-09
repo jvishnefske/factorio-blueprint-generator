@@ -1,0 +1,181 @@
+"""Unit tests for live/walkmem.py pure parts: decoding, id tables, windows.
+
+The live parts (breakpoint harvest, real Surface walk) run in the optional
+``-m game`` test, which executes the full probe against a real game.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from live.walkmem import (  # noqa: E402
+    CHUNK_TILES_BYTES,
+    MASK_LAYER_BITS,
+    IdNameTable,
+    WalkMap,
+    chunk_coord,
+    decode_tile_ids,
+    tile_offset_in_chunk,
+)
+from live.walkmodel import WalkModel  # noqa: E402
+
+# -- address math (must match the disassembled engine code) ------------------
+
+
+def test_chunk_coord_matches_arithmetic_shift():
+    assert chunk_coord(0) == 0
+    assert chunk_coord(31) == 0
+    assert chunk_coord(32) == 1
+    assert chunk_coord(-1) == -1  # sar: -1 >> 5 == -1, engine behavior
+    assert chunk_coord(-32) == -1
+    assert chunk_coord(-33) == -2
+
+
+def test_tile_offset_in_chunk():
+    # tile = chunk + 96*(x&31) + 3*(y&31), from GameStateAdapter::getTile
+    assert tile_offset_in_chunk(0, 0) == 0
+    assert tile_offset_in_chunk(1, 0) == 96
+    assert tile_offset_in_chunk(0, 1) == 3
+    assert tile_offset_in_chunk(31, 31) == 96 * 31 + 3 * 31
+    assert tile_offset_in_chunk(-1, -1) == 96 * 31 + 3 * 31  # &31 on negatives
+    assert tile_offset_in_chunk(33, 65) == 96 * 1 + 3 * 1
+
+
+def _chunk_block(id_fn) -> bytearray:
+    """Synthetic 3072-byte chunk tile array: id_fn(x, y) -> u16 id."""
+    buf = bytearray(CHUNK_TILES_BYTES)
+    for x in range(32):
+        for y in range(32):
+            tid = id_fn(x, y)
+            off = tile_offset_in_chunk(x, y)
+            buf[off] = tid & 0xFF
+            buf[off + 1] = tid >> 8
+            buf[off + 2] = 0xAB  # variation byte: must be ignored
+    return buf
+
+
+def test_decode_tile_ids_orientation_and_reuse():
+    buf = _chunk_block(lambda x, y: 1000 * y + x)
+    ids = decode_tile_ids(buf)
+    assert ids.shape == (32, 32) and ids.dtype == np.uint16
+    assert ids[0, 0] == 0
+    assert ids[0, 31] == 31  # [y][x]: x varies along columns
+    assert ids[31, 0] == 31000
+    assert ids[5, 7] == 5007
+    out = np.zeros((32, 32), dtype=np.uint16)
+    got = decode_tile_ids(buf, out=out)
+    assert got is out  # in-place fill, no allocation
+    assert np.array_equal(out, ids)
+
+
+# -- id <-> name correlation table -------------------------------------------
+
+
+def test_id_name_table_majority_and_conflicts():
+    t = IdNameTable()
+    for _ in range(9):
+        t.add(7, "water")
+    t.add(7, "grass-1")  # one bad observation (e.g. race with tile change)
+    t.add(3, "dirt-2")
+    assert t.table() == {7: "water", 3: "dirt-2"}
+    good, total = t.agreement()
+    assert (good, total) == (10, 11)
+    assert set(t.conflicts()) == {7}
+
+
+# -- WalkMap reads against a fake memory (a plain file via its fd) -----------
+
+
+@pytest.fixture
+def fake_map(tmp_path):
+    """WalkMap whose 'process memory' is a temp file: chunk (0,0) at offset
+    0x1000 with id pattern, chunk (1,0) at 0x4000 constant id 9."""
+    mem = tmp_path / "mem"
+    data = bytearray(0x8000)
+    data[0x1000 : 0x1000 + CHUNK_TILES_BYTES] = _chunk_block(lambda x, y: 100 + x + 32 * y)
+    data[0x4000 : 0x4000 + CHUNK_TILES_BYTES] = _chunk_block(lambda x, y: 9)
+    mem.write_bytes(data)
+    fd = os.open(mem, os.O_RDONLY)
+    masks = np.zeros(65536, dtype=np.uint64)
+    masks[9] = 0b101  # pretend id 9 collides on layers {bit0, bit2}
+    wm = WalkMap(pid=0, mem_fd=fd, surface=0, masks=masks)
+    wm._chunks = {(0, 0): 0x1000, (1, 0): 0x4000, (0, 1): 0, (1, 1): 0, (-1, 0): 0}
+    yield wm
+    os.close(fd)
+
+
+def test_tile_id_and_mask(fake_map):
+    assert fake_map.tile_id(0, 0) == 100
+    assert fake_map.tile_id(31, 31) == 100 + 31 + 32 * 31
+    assert fake_map.tile_id(33, 2) == 9  # chunk (1, 0)
+    assert fake_map.tile_id(-1, 0) is None  # ungenerated chunk
+    assert fake_map.tile_mask(33, 2) == 0b101
+    assert fake_map.tile_mask(-1, 0) is None
+
+
+def test_window_stitches_chunks_and_fills_ungenerated(fake_map):
+    out = np.empty((4, 36), dtype=np.uint16)
+    got = fake_map.window(28, 30, 36, 4, out=out)
+    assert got is out  # preallocated buffer honored
+    # rows 30-31 exist: chunk (0,0) ids then chunk (1,0) 9s
+    assert out[0, 0] == 100 + 28 + 32 * 30
+    assert out[1, 3] == 100 + 31 + 32 * 31
+    assert np.all(out[0:2, 4:] == 9)
+    # rows 32-33 are chunks (0,1)/(1,1): ungenerated -> 0xffff
+    assert np.all(out[2:, :] == 0xFFFF)
+
+
+def test_window_repeated_calls_reuse_buffers(fake_map):
+    out = np.empty((32, 32), dtype=np.uint16)
+    a = fake_map.window(0, 0, 32, 32, out=out).copy()
+    b = fake_map.window(0, 0, 32, 32, out=out)
+    assert np.array_equal(a, b)
+    assert b is out
+
+
+def test_blocked_window_mask_intersection(fake_map):
+    blocked = fake_map.blocked_window(0b100, 30, 0, 8, 2)
+    # chunk(0,0) ids 100.. have mask 0 -> free; chunk(1,0) id 9 mask 0b101 -> blocked
+    assert not blocked[:, :2].any()
+    assert blocked[:, 2:].all()
+    # a mask with no shared layer does not block
+    assert not fake_map.blocked_window(0b010, 30, 0, 8, 2)[:, 2:].any()
+    # the flag byte (top 8 bits) never participates
+    assert not fake_map.blocked_window(~MASK_LAYER_BITS & (1 << 60), 30, 0, 8, 2).any()
+
+
+def test_profile_mask_from_layer_bits(fake_map):
+    model = WalkModel.load(build="2.0.77")
+    profile = model.default_profile()
+    bits = {0: "ground_tile", 3: "player", 5: "train", 7: "is_object", 9: "water_tile"}
+    assert fake_map.profile_mask(bits, profile) == (1 << 3) | (1 << 5) | (1 << 7)
+    hover = profile.without_layers("player")
+    assert fake_map.profile_mask(bits, hover) == (1 << 5) | (1 << 7)
+
+
+# -- optional live test: the full probe against a real game ------------------
+
+
+@pytest.mark.game
+def test_walkmem_probe_live(tmp_path):
+    res = subprocess.run(
+        [sys.executable, str(ROOT / "live" / "walkmem_probe.py"), str(tmp_path)],
+        timeout=900,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stdout[-3000:] + res.stderr[-3000:]
+    results = json.loads((tmp_path / "probe-results.json").read_text())
+    assert results["id_name"]["agreement_pct"] >= 99.9
+    assert results["id_name"]["observations"] >= 200
+    assert results["water_tiles_in_region"] > 0
+    best = max(v["agreement_pct"] for v in results["blocked_agreement"].values())
+    assert best >= 99.9

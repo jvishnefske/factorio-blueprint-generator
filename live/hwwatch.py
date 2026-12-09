@@ -84,6 +84,8 @@ DEBUGREG_OFFSET = _UserArea.u_debugreg.offset
 # DR7: local-enable DR0 (bit 0), condition=write (0b01 at bits 16-17),
 # length=4 bytes (0b11 at bits 18-19)
 DR7_WRITE4_DR0 = 0x1 | (0b01 << 16) | (0b11 << 18)
+# DR7: local-enable DR0, condition=instruction execution (RW=00), LEN=00
+DR7_EXEC_DR0 = 0x1
 
 
 @dataclass
@@ -162,6 +164,97 @@ def watch_writes(
                 _ptrace(PTRACE_CONT, tid)  # swallow the trap
             elif os.WIFSTOPPED(status):
                 # forward any unrelated signal untouched
+                _ptrace(PTRACE_CONT, tid, 0, os.WSTOPSIG(status))
+    finally:
+        for tid in attached:
+            try:
+                os.kill(tid, signal.SIGSTOP)
+                with contextlib.suppress(ChildProcessError):
+                    os.waitpid(tid, 0)
+                _ptrace(PTRACE_POKEUSER, tid, DEBUGREG_OFFSET + 7 * 8, 0)
+                _ptrace(PTRACE_POKEUSER, tid, DEBUGREG_OFFSET + 6 * 8, 0)
+                _ptrace(PTRACE_DETACH, tid)
+            except OSError:
+                pass
+    return hits
+
+
+@dataclass
+class ExecHit:
+    """One hardware EXECUTE-breakpoint hit: the full register file at entry."""
+
+    tid: int
+    t_ns: int
+    stop_ns: int  # how long the thread was held stopped while we harvested
+    regs: dict  # name -> value, System V argument registers included
+
+
+def watch_exec(
+    pid: int,
+    addr: int,
+    max_hits: int = 4,
+    timeout_s: float = 10.0,
+    log=print,
+) -> list[ExecHit]:
+    """One-shot hardware EXECUTE breakpoint at `addr` on every thread of `pid`.
+
+    x86 instruction breakpoints fault BEFORE the instruction executes, so on
+    the SIGTRAP the thread's argument registers hold the function's arguments
+    (rdi = `this` for a C++ member). To resume without the Resume Flag dance
+    (which would mean writing eflags) the breakpoint is simply DISABLED on the
+    hitting thread before continuing — one harvest per thread is all we need.
+
+    Strictly read-only toward the game: we only read registers and memory;
+    the only writes are to the tracer-side per-thread debug registers.
+    """
+    attached: list[int] = []
+    armed: set[int] = set()
+    hits: list[ExecHit] = []
+    try:
+        for tid in _tids(pid):
+            try:
+                _ptrace(PTRACE_ATTACH, tid)
+                _wait_stopped(tid)
+                _ptrace(PTRACE_POKEUSER, tid, DEBUGREG_OFFSET + 0 * 8, addr)  # DR0
+                _ptrace(PTRACE_POKEUSER, tid, DEBUGREG_OFFSET + 6 * 8, 0)  # clear DR6
+                _ptrace(PTRACE_POKEUSER, tid, DEBUGREG_OFFSET + 7 * 8, DR7_EXEC_DR0)
+                _ptrace(PTRACE_CONT, tid)
+                attached.append(tid)
+                armed.add(tid)
+            except OSError as e:
+                log(f"[hw] tid {tid}: {e} (skipped)")
+        log(f"[hw] exec breakpoint @ 0x{addr:x} armed on {len(armed)} threads")
+
+        deadline = time.monotonic() + timeout_s
+        while len(hits) < max_hits and time.monotonic() < deadline:
+            try:
+                tid, status = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                break
+            if tid == 0:
+                time.sleep(0.0005)
+                continue
+            if os.WIFSTOPPED(status) and os.WSTOPSIG(status) == signal.SIGTRAP:
+                t0 = time.monotonic_ns()
+                regs = UserRegs()
+                _ptrace(PTRACE_GETREGS, tid, 0, ctypes.addressof(regs))
+                # one-shot: disable this thread's breakpoint, then let it run
+                _ptrace(PTRACE_POKEUSER, tid, DEBUGREG_OFFSET + 7 * 8, 0)
+                _ptrace(PTRACE_POKEUSER, tid, DEBUGREG_OFFSET + 6 * 8, 0)
+                _ptrace(PTRACE_CONT, tid)
+                armed.discard(tid)
+                hits.append(
+                    ExecHit(
+                        tid=tid,
+                        t_ns=t0,
+                        stop_ns=time.monotonic_ns() - t0,
+                        regs={
+                            n: getattr(regs, n)
+                            for n, _ in UserRegs._fields_  # noqa: SLF001
+                        },
+                    )
+                )
+            elif os.WIFSTOPPED(status):
                 _ptrace(PTRACE_CONT, tid, 0, os.WSTOPSIG(status))
     finally:
         for tid in attached:
