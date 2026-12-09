@@ -88,3 +88,25 @@ def test_tickmover_live_selftest():
     from live.tickmover_selftest import main
 
     main()
+
+
+class TestNearestFree:
+    def _mover(self, blocked):
+        from live.tickmover import TickMover
+
+        return TickMover(xi=None, tick=None, pose=None, blocked=blocked)
+
+    def test_free_cell_is_identity(self):
+        m = self._mover({(5, 5)})
+        assert m._nearest_free((0, 0)) == (0, 0)
+
+    def test_blocked_cell_snaps_to_neighbor(self):
+        m = self._mover({(0, 0)})
+        c = m._nearest_free((0, 0))
+        assert c != (0, 0)
+        assert max(abs(c[0]), abs(c[1])) == 1
+
+    def test_fully_enclosed_returns_input(self):
+        blocked = {(x, y) for x in range(-5, 6) for y in range(-5, 6)}
+        m = self._mover(blocked)
+        assert m._nearest_free((0, 0)) == (0, 0)

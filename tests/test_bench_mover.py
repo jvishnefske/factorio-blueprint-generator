@@ -70,9 +70,9 @@ class TestSummarize:
     def test_shapes_and_hold_stats(self):
         rows = [self._row(0.05, 0.9), self._row(0.10, 0.95, dist=10.0)]
         holds = [
-            {"achieved": 40, "tick_commanded": 40, "disp": [5.9, 0.0]},
-            {"achieved": 41, "tick_commanded": 40, "disp": [6.0, 0.0]},
-            {"achieved": 45, "tick_commanded": 40, "disp": [6.6, 0.0]},
+            {"achieved": 40, "achieved_disp": 40, "commanded": 40, "disp": [5.9, 0.0]},
+            {"achieved": 41, "achieved_disp": 41, "commanded": 40, "disp": [6.0, 0.0]},
+            {"achieved": 45, "achieved_disp": 45, "commanded": 40, "disp": [6.6, 0.0]},
         ]
         s = summarize(rows, [], rows, holds, px_per_tile=None)
         assert s["mover_open"]["error_tiles"]["n"] == 2
@@ -84,7 +84,8 @@ class TestSummarize:
         holds = [
             {
                 "achieved": 40,
-                "tick_commanded": 40,
+                "achieved_disp": 40,
+                "commanded": 40,
                 "disp": [1.0, 0.0],
                 "vision_scroll_px": [-47.0, 0.0],
                 "vision_valid": True,
@@ -93,3 +94,20 @@ class TestSummarize:
         s = summarize([], [], [], holds, px_per_tile=47.0)
         assert s["vision"]["holds_checked"] == 1
         assert s["vision"]["rms_tiles"] < 1e-9
+
+
+class TestDispTicks:
+    def test_cardinal_exact(self):
+        from live.bench_mover import disp_ticks
+
+        assert disp_ticks("d", (40 * 38 / 256.0, 0.0)) == 40
+
+    def test_diagonal_uses_per_axis_step(self):
+        from live.bench_mover import disp_ticks
+
+        assert disp_ticks("sd", (33 * 27 / 256.0, 33 * 27 / 256.0)) == 33
+
+    def test_zero_displacement(self):
+        from live.bench_mover import disp_ticks
+
+        assert disp_ticks("w", (0.0, 0.0)) == 0
