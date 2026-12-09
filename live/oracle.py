@@ -110,6 +110,19 @@ for _, e in pairs(s.find_entities_filtered{area = area}) do
     table.insert(crash, {name = e.name, x = e.position.x, y = e.position.y})
   end
 end
+local cliffs = {}
+for _, e in pairs(s.find_entities_filtered{area = area, type = "cliff"}) do
+  local box = e.bounding_box
+  table.insert(cliffs, {x = e.position.x, y = e.position.y,
+    x0 = box.left_top.x, y0 = box.left_top.y,
+    x1 = box.right_bottom.x, y1 = box.right_bottom.y})
+end
+local nests = {}
+for _, e in pairs(s.find_entities_filtered{area = area, force = "enemy"}) do
+  if e.type == "unit-spawner" or e.type == "turret" then
+    table.insert(nests, {name = e.name, x = e.position.x, y = e.position.y})
+  end
+end
 local built = {}
 for _, e in pairs(s.find_entities_filtered{area = area, force = "player"}) do
   if e.type ~= "character" and e.type ~= "entity-ghost" then
@@ -144,6 +157,8 @@ local data = {
   water = water,
   water_total = #wtiles,
   crash_site = crash,
+  cliffs = cliffs,
+  nests = nests,
   ticks = game.tick,
 }
 helpers.write_file("oracle.json", helpers.table_to_json(data))
@@ -252,6 +267,8 @@ def dump_map(
         "water": _as_list(raw.get("water")),
         "water_total": int(raw.get("water_total", 0)),
         "crash_site": _as_list(raw.get("crash_site")),
+        "cliffs": _as_list(raw.get("cliffs")),
+        "nests": _as_list(raw.get("nests")),
         "built": [
             {**e, "output": dict(e.get("output") or {}), "input": dict(e.get("input") or {})}
             for e in _as_list(raw.get("built"))
