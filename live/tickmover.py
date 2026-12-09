@@ -91,6 +91,7 @@ class MoveReport:
     end_tick: int
     legs: list[LegReport] = field(default_factory=list)
     replans: int = 0
+    pulses: int = 0
 
     @property
     def elapsed_ticks(self) -> int:
@@ -197,9 +198,14 @@ class TickMover:
             if not legs:
                 break  # no single tick improves the residual
             report.planned_ticks += sum(leg.ticks for leg in legs)
-            report.legs.extend(self.run_legs(legs))
+            round_legs = self.run_legs(legs)
+            report.legs.extend(round_legs)
             report.rounds += 1
             fx, fy = self._settled_pose()
+            if report.rounds >= 2 and max((lr.issue_lag_ticks for lr in round_legs), default=0) > 3:
+                # catch-up bursts: boundaries can't be hit, rounds won't
+                # converge — go straight to the closed-loop finish
+                break
             shortfall = math.hypot(predicted[0] - fx, predicted[1] - fy)
             if shortfall > 1.0 and replans_left > 0:
                 # blocked mid-chain: remember the obstacle neighborhood, replan
@@ -212,11 +218,73 @@ class TickMover:
                     for oy in (-1, 0, 1):
                         self.blocked.add((bx + ox, by + oy))
                 self.log(f"[mover] shortfall {shortfall:.2f} at ({fx:.2f},{fy:.2f}); replanning")
+        px, py = self._settled_pose()
+        if math.hypot(x - px, y - py) > tol:
+            # Burst regime (sim catching up several ticks per input sample —
+            # e.g. host stalls): tick-boundary scheduling cannot land edges on
+            # a chosen tick, so finish closed-loop on pose readback instead.
+            report.pulses = self._pulse_correct(x, y, tol)
         report.final = self._settled_pose()
         report.error = math.hypot(x - report.final[0], y - report.final[1])
         report.end_tick = self.tick.read()
         report.wall_s = time.monotonic() - t0
         return report
+
+    def _pulse_correct(self, x: float, y: float, tol: float, budget_s: float = 30.0) -> int:
+        """Closed-loop finish on pose readback (walk_to-style); returns taps.
+
+        Wall-clock holds are deliberate: in the burst regime tick waits are
+        exactly what is unreliable. Far out, directions are HELD and released
+        per-axis on readback (progress accrues whenever the sim runs); close
+        in, short taps approach the target, stopping when taps stop
+        improving (the burst quantum is the accuracy floor there).
+        """
+        # One burst of catch-up ticks is the accuracy floor here (a single
+        # cardinal tick is 38/256 = 0.148 tiles): demanding finer than ~0.2
+        # makes single-tick taps oscillate around the target forever.
+        eff_tol = max(tol, 0.2)
+        deadline = time.monotonic() + budget_s
+        taps = 0
+        held: set[str] = set()
+
+        def want_keys(dx: float, dy: float, dead: float) -> set[str]:
+            keys: set[str] = set()
+            if dx > dead:
+                keys.add("d")
+            elif dx < -dead:
+                keys.add("a")
+            if dy > dead:
+                keys.add("s")
+            elif dy < -dead:
+                keys.add("w")
+            return keys
+
+        try:
+            while time.monotonic() < deadline:
+                px, py = self.pose.read()
+                dx, dy = x - px, y - py
+                dist = math.hypot(dx, dy)
+                if dist <= eff_tol:
+                    break
+                if dist < 2.0:
+                    # tap toward the target, then coast and re-read
+                    if held:
+                        held, _ = self.xi.set_keys(set(), held)
+                    keys = want_keys(dx, dy, eff_tol * 0.4)
+                    if not keys:
+                        break
+                    held, _ = self.xi.set_keys(keys, held)
+                    time.sleep(min(0.15, 0.03 + dist * 0.02))
+                    held, _ = self.xi.set_keys(set(), held)
+                    taps += 1
+                    time.sleep(0.1)
+                    continue
+                held, _ = self.xi.set_keys(want_keys(dx, dy, eff_tol * 0.75), held)
+                time.sleep(0.03)
+        finally:
+            if held:
+                self.xi.set_keys(set(), held)
+        return taps
 
     def follow(self, points: list[tuple[float, float]], tol: float = 0.12) -> MoveReport:
         """Chain through waypoints without stopping, correct at the last."""
