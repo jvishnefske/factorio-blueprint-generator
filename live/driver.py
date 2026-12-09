@@ -62,11 +62,15 @@ class GameSession:
         save: Path | None = None,
         display: str = ":99",
         size: tuple[int, int] = (1280, 720),
+        fbdir: Path | None = None,
     ):
         self.workdir = Path(workdir)
         self.save = Path(save) if save else None
         self.display = display
         self.size = size
+        # When set, Xvfb backs the screen with an mmap-able XWD file in this
+        # dir (fast frame grabs via live/fastinput.FrameBuffer, no subprocess).
+        self.fbdir = Path(fbdir) if fbdir else None
         self.xvfb: subprocess.Popen | None = None
         self.game: subprocess.Popen | None = None
         self.window: str | None = None
@@ -97,8 +101,12 @@ class GameSession:
 
     def start(self, timeout: float = 120.0) -> None:
         cfg = self.write_config()
+        xvfb_cmd = [tool("Xvfb"), self.display, "-screen", "0", f"{self.size[0]}x{self.size[1]}x24"]
+        if self.fbdir:
+            self.fbdir.mkdir(parents=True, exist_ok=True)
+            xvfb_cmd += ["-fbdir", str(self.fbdir)]
         self.xvfb = subprocess.Popen(
-            [tool("Xvfb"), self.display, "-screen", "0", f"{self.size[0]}x{self.size[1]}x24"],
+            xvfb_cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
