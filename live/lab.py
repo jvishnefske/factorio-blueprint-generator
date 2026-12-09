@@ -141,7 +141,11 @@ def serve(rundir: Path) -> None:
                         reply["result"] = repr(ns["result"])
                 except Exception:
                     reply = {"ok": False, "stdout": out.getvalue(), "tb": traceback.format_exc()}
-                send_msg(conn, json.dumps(reply).encode())
+                try:
+                    send_msg(conn, json.dumps(reply).encode())
+                except OSError:
+                    # client gave up waiting (long snippet); results live in ns/files
+                    print("[lab] client disconnected before reply", flush=True)
             finally:
                 conn.close()
     finally:
