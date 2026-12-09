@@ -23,7 +23,31 @@ OBSTACLE_PAD = {
     "trees": 0,
     "rocks": 0,
     "crash_site": 2,
+    "cliffs": 1,  # center point; real collision boxes reach ~2 tiles on one axis
+    "nests": 2,
 }
+
+
+def build_blocked(map_db: dict) -> set[tuple[int, int]]:
+    """1-tile obstacle grid from an oracle dump.
+
+    Entries with a bounding box (x0, y0, x1, y1 — e.g. cliffs, whose collision
+    boxes reach tiles away from the center) block every cell the box touches
+    plus the pad; point entries block the pad square around their cell.
+    """
+    blocked: set[tuple[int, int]] = set()
+    for kind, pad in OBSTACLE_PAD.items():
+        for e in map_db.get(kind, []):
+            if "x0" in e:
+                xs = range(int(math.floor(e["x0"])) - pad, int(math.ceil(e["x1"])) + pad)
+                ys = range(int(math.floor(e["y0"])) - pad, int(math.ceil(e["y1"])) + pad)
+                blocked.update((cx, cy) for cx in xs for cy in ys)
+                continue
+            cx, cy = int(math.floor(e["x"])), int(math.floor(e["y"]))
+            for dx in range(-pad, pad + 1):
+                for dy in range(-pad, pad + 1):
+                    blocked.add((cx + dx, cy + dy))
+    return blocked
 
 
 def astar(
@@ -98,13 +122,7 @@ class Navigator:
         # opt-in tick-accurate backend (live/tickmover.TickMover); it shares
         # this Navigator's obstacle grid so replans learn obstacles once
         self.tickmover = tickmover
-        self.blocked: set[tuple[int, int]] = set()
-        for kind, pad in OBSTACLE_PAD.items():
-            for e in map_db.get(kind, []):
-                cx, cy = int(math.floor(e["x"])), int(math.floor(e["y"]))
-                for dx in range(-pad, pad + 1):
-                    for dy in range(-pad, pad + 1):
-                        self.blocked.add((cx + dx, cy + dy))
+        self.blocked = build_blocked(map_db)
         if self.tickmover is not None:
             self.tickmover.blocked = self.blocked
 
