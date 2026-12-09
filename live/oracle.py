@@ -205,21 +205,11 @@ def _as_list(value: object) -> list:
     return value if isinstance(value, list) else []
 
 
-def dump_map(
-    save_path: Path,
-    workdir: Path,
-    radius: int = 200,
-    trees_cap: int = 500,
-    rocks_cap: int = 200,
-    water_cap: int = 2000,
-) -> dict:
-    """Extract map knowledge from a COPY of ``save_path``.
-
-    Copies the save into ``workdir`` (an isolated Factorio write-dir created
-    here), launches a headless server on the copy, injects the dump command
-    via stdin (twice: the first is refused with an achievements warning), and
-    returns the parsed oracle dict. The original save is never modified.
-    """
+def _run_dump(save_path: Path, workdir: Path, command: str, result_name: str) -> dict:
+    """Boot a headless server on a COPY of the save, inject one /c command
+    (twice: the first is refused with an achievements warning), return the
+    parsed JSON written by helpers.write_file. The original save is never
+    modified."""
     save_path = Path(save_path).resolve()
     workdir = Path(workdir).resolve()
     (workdir / "saves").mkdir(parents=True, exist_ok=True)
@@ -230,7 +220,7 @@ def dump_map(
         f"[path]\nread-data={FACTORIO_DATA}\nwrite-data={workdir}\n"
     )
     (workdir / "server-settings.json").write_text(json.dumps(_server_settings(), indent=2))
-    result_path = workdir / "script-output" / "oracle.json"
+    result_path = workdir / "script-output" / result_name
     result_path.unlink(missing_ok=True)
     stdout_log = workdir / "server-stdout.log"
 
@@ -251,15 +241,14 @@ def dump_map(
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
     try:
         _wait_for_log(stdout_log, "to(InGame)", proc, timeout=120.0)
-        command = _dump_command(radius, trees_cap, rocks_cap, water_cap).encode()
         assert proc.stdin is not None
         # First send trips the achievements warning; the repeat executes.
-        proc.stdin.write(command)
+        proc.stdin.write(command.encode())
         proc.stdin.flush()
         time.sleep(0.5)
-        proc.stdin.write(command)
+        proc.stdin.write(command.encode())
         proc.stdin.flush()
-        _wait_for_file(result_path, proc, stdout_log, timeout=60.0)
+        _wait_for_file(result_path, proc, stdout_log, timeout=120.0)
     finally:
         if proc.poll() is None:
             proc.send_signal(signal.SIGTERM)
@@ -269,7 +258,26 @@ def dump_map(
                 proc.kill()
                 proc.wait(timeout=15)
 
-    raw = json.loads(result_path.read_text())
+    return json.loads(result_path.read_text())
+
+
+def dump_map(
+    save_path: Path,
+    workdir: Path,
+    radius: int = 200,
+    trees_cap: int = 500,
+    rocks_cap: int = 200,
+    water_cap: int = 2000,
+) -> dict:
+    """Extract map knowledge from a COPY of ``save_path``.
+
+    Copies the save into ``workdir`` (an isolated Factorio write-dir created
+    here), launches a headless server on the copy, injects the dump command
+    via stdin (twice: the first is refused with an achievements warning), and
+    returns the parsed oracle dict. The original save is never modified.
+    """
+    command = _dump_command(radius, trees_cap, rocks_cap, water_cap)
+    raw = _run_dump(save_path, workdir, command, "oracle.json")
     player = raw.get("player", {})
     return {
         "player": {
@@ -291,6 +299,58 @@ def dump_map(
             for e in _as_list(raw.get("built"))
         ],
         "ticks": int(raw.get("ticks", 0)),
+    }
+
+
+_TILES_LUA = """
+local s = game.surfaces["nauvis"]
+local x0 = __X0__
+local y0 = __Y0__
+local w = __W__
+local h = __H__
+local names = {}
+local index = {}
+local grid = {}
+for yy = 0, h - 1 do
+  local row = {}
+  for xx = 0, w - 1 do
+    local n = s.get_tile(x0 + xx, y0 + yy).name
+    local i = index[n]
+    if not i then
+      table.insert(names, n)
+      i = #names
+      index[n] = i
+    end
+    row[xx + 1] = i
+  end
+  grid[yy + 1] = row
+end
+helpers.write_file("tiles.json", helpers.table_to_json({x0 = x0, y0 = y0, w = w, h = h, names = names, grid = grid}))
+"""  # noqa: E501
+
+
+def dump_tiles(save_path: Path, workdir: Path, x0: int, y0: int, w: int, h: int) -> dict:
+    """Ground-truth tile NAMES for the rectangle [x0, x0+w) x [y0, y0+h).
+
+    Same save-copy headless mechanism as dump_map. Returns {"x0", "y0", "w",
+    "h", "names": [..], "grid": [[1-based name index per tile]]}. Reading a
+    tile generates its chunk server-side, so any rectangle works.
+    """
+    lua = (
+        _TILES_LUA.replace("__X0__", str(int(x0)))
+        .replace("__Y0__", str(int(y0)))
+        .replace("__W__", str(int(w)))
+        .replace("__H__", str(int(h)))
+    )
+    command = "/c " + " ".join(line.strip() for line in lua.strip().splitlines()) + "\n"
+    raw = _run_dump(save_path, workdir, command, "tiles.json")
+    return {
+        "x0": int(raw["x0"]),
+        "y0": int(raw["y0"]),
+        "w": int(raw["w"]),
+        "h": int(raw["h"]),
+        "names": _as_list(raw.get("names")),
+        "grid": _as_list(raw.get("grid")),
     }
 
 
