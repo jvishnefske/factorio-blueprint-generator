@@ -1,0 +1,3606 @@
+{
+"build": "2.0.77",
+"character": {
+"collision_box": [
+-0.2,
+-0.2,
+0.2,
+0.2
+],
+"consider_tile_transitions": true,
+"layers": [
+"is_object",
+"player",
+"train"
+],
+"running_speed": 0.15
+},
+"entity_masks": {
+"agricultural-tower": {
+"flags": [],
+"layers": [
+"elevated_rail",
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"player",
+"water_tile"
+]
+},
+"asteroid-collector": {
+"flags": [],
+"layers": [
+"is_lower_object",
+"is_object",
+"transport_belt"
+]
+},
+"big-carbonic-asteroid": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"object"
+]
+},
+"big-demolisher-fissure-scorchmark": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"doodad"
+]
+},
+"big-demolisher-trail-lower": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"doodad"
+]
+},
+"big-demolisher-trail-upper": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"doodad"
+]
+},
+"big-electric-pole": {
+"flags": [],
+"layers": [
+"elevated_rail",
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"player",
+"water_tile"
+]
+},
+"big-metallic-asteroid": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"object"
+]
+},
+"big-oxide-asteroid": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"object"
+]
+},
+"big-promethium-asteroid": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"object"
+]
+},
+"big-scorchmark": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"doodad"
+]
+},
+"big-scorchmark-tintable": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"doodad"
+]
+},
+"big-stomper-pentapod-leg": {
+"flags": [],
+"layers": [
+"is_object",
+"player",
+"train"
+]
+},
+"big-stomper-shell": {
+"flags": [],
+"layers": [
+"ghost",
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"player"
+]
+},
+"big-strafer-pentapod-leg": {
+"flags": [],
+"layers": [
+"is_object",
+"player",
+"train"
+]
+},
+"big-wriggler-pentapod": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"is_object",
+"player",
+"train"
+]
+},
+"big-wriggler-pentapod-premature": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"is_object",
+"player",
+"train"
+]
+},
+"cargo-pod": {
+"flags": [],
+"layers": []
+},
+"cargo-pod-container": {
+"flags": [],
+"layers": [
+"elevated_rail",
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"player",
+"water_tile"
+]
+},
+"cargo-pod-shadow": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": []
+},
+"cliff-fulgora": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"cliff",
+"floor",
+"is_lower_object",
+"is_object",
+"player"
+]
+},
+"copper-stromatolite": {
+"flags": [],
+"layers": [
+"ground_tile",
+"is_lower_object",
+"is_object",
+"player",
+"train"
+]
+},
+"crater-cliff": {
+"flags": [],
+"layers": [
+"item",
+"object",
+"player",
+"water_tile"
+]
+},
+"cuttlepop": {
+"flags": [],
+"layers": [
+"ground_tile",
+"is_lower_object",
+"is_object",
+"player",
+"train"
+]
+},
+"gleba-spawner": {
+"flags": [],
+"layers": [
+"ground_tile",
+"is_lower_object",
+"is_object",
+"object",
+"player"
+]
+},
+"gleba-spawner-corpse": {
+"flags": [
+"colliding_with_tiles_only"
+],
+"layers": []
+},
+"gleba-spawner-corpse-small": {
+"flags": [
+"colliding_with_tiles_only"
+],
+"layers": []
+},
+"gleba-spawner-small": {
+"flags": [],
+"layers": [
+"ground_tile",
+"is_lower_object",
+"is_object",
+"object",
+"player"
+]
+},
+"hairyclubnub": {
+"flags": [],
+"layers": [
+"ground_tile",
+"is_lower_object",
+"is_object",
+"player",
+"train"
+]
+},
+"huge-carbonic-asteroid": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"object"
+]
+},
+"huge-metallic-asteroid": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"object"
+]
+},
+"huge-oxide-asteroid": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"object"
+]
+},
+"huge-promethium-asteroid": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"object"
+]
+},
+"huge-scorchmark": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"doodad"
+]
+},
+"huge-scorchmark-tintable": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"doodad"
+]
+},
+"iron-stromatolite": {
+"flags": [],
+"layers": [
+"ground_tile",
+"is_lower_object",
+"is_object",
+"player",
+"train"
+]
+},
+"lithium-iceberg-big": {
+"flags": [],
+"layers": [
+"item",
+"object",
+"player",
+"water_tile"
+]
+},
+"lithium-iceberg-huge": {
+"flags": [],
+"layers": [
+"item",
+"object",
+"player",
+"water_tile"
+]
+},
+"medium-carbonic-asteroid": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"object"
+]
+},
+"medium-demolisher-fissure-scorchmark": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"doodad"
+]
+},
+"medium-demolisher-trail-lower": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"doodad"
+]
+},
+"medium-demolisher-trail-upper": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"doodad"
+]
+},
+"medium-metallic-asteroid": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"object"
+]
+},
+"medium-oxide-asteroid": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"object"
+]
+},
+"medium-promethium-asteroid": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"object"
+]
+},
+"medium-scorchmark": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"doodad"
+]
+},
+"medium-scorchmark-tintable": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"doodad"
+]
+},
+"medium-stomper-pentapod-leg": {
+"flags": [],
+"layers": [
+"is_object",
+"player",
+"train"
+]
+},
+"medium-stomper-shell": {
+"flags": [],
+"layers": [
+"ghost",
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"player"
+]
+},
+"medium-strafer-pentapod-leg": {
+"flags": [],
+"layers": [
+"is_object",
+"player",
+"train"
+]
+},
+"medium-wriggler-pentapod": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"is_object",
+"player",
+"train"
+]
+},
+"medium-wriggler-pentapod-premature": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"is_object",
+"player",
+"train"
+]
+},
+"offshore-pump": {
+"flags": [],
+"layers": [
+"is_lower_object",
+"is_object",
+"object",
+"train"
+]
+},
+"oil-refinery": {
+"flags": [],
+"layers": [
+"elevated_rail",
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+]
+},
+"rocket-silo-rocket": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": []
+},
+"rocket-silo-rocket-shadow": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": []
+},
+"slipstack": {
+"flags": [],
+"layers": [
+"ground_tile",
+"is_lower_object",
+"is_object",
+"player",
+"train"
+]
+},
+"small-carbonic-asteroid": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"object"
+]
+},
+"small-demolisher-fissure-scorchmark": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"doodad"
+]
+},
+"small-demolisher-trail-lower": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"doodad"
+]
+},
+"small-demolisher-trail-upper": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"doodad"
+]
+},
+"small-metallic-asteroid": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"object"
+]
+},
+"small-oxide-asteroid": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"object"
+]
+},
+"small-promethium-asteroid": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"object"
+]
+},
+"small-scorchmark": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"doodad"
+]
+},
+"small-scorchmark-tintable": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"doodad"
+]
+},
+"small-stomper-pentapod-leg": {
+"flags": [],
+"layers": [
+"is_object",
+"player",
+"train"
+]
+},
+"small-stomper-shell": {
+"flags": [],
+"layers": [
+"ghost",
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"player"
+]
+},
+"small-strafer-pentapod-leg": {
+"flags": [],
+"layers": [
+"is_object",
+"player",
+"train"
+]
+},
+"small-wriggler-pentapod": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"is_object",
+"player",
+"train"
+]
+},
+"small-wriggler-pentapod-premature": {
+"flags": [
+"not_colliding_with_itself"
+],
+"layers": [
+"is_object",
+"player",
+"train"
+]
+},
+"tesla-turret": {
+"flags": [],
+"layers": [
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"player",
+"water_tile"
+]
+},
+"thruster": {
+"flags": [],
+"layers": [
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"train"
+]
+},
+"vulcanus-chimney": {
+"flags": [],
+"layers": [
+"item",
+"object",
+"player",
+"water_tile"
+]
+},
+"vulcanus-chimney-cold": {
+"flags": [],
+"layers": [
+"item",
+"object",
+"player",
+"water_tile"
+]
+},
+"vulcanus-chimney-faded": {
+"flags": [],
+"layers": [
+"item",
+"object",
+"player",
+"water_tile"
+]
+},
+"vulcanus-chimney-short": {
+"flags": [],
+"layers": [
+"item",
+"object",
+"player",
+"water_tile"
+]
+},
+"vulcanus-chimney-truncated": {
+"flags": [],
+"layers": [
+"item",
+"object",
+"player",
+"water_tile"
+]
+},
+"water-cane": {
+"flags": [],
+"layers": [
+"ground_tile",
+"is_lower_object",
+"is_object",
+"train"
+]
+},
+"wube-logo-space-platform": {
+"flags": [],
+"layers": []
+}
+},
+"entity_types": {
+"1x2-remnants": "corpse",
+"accumulator": "accumulator",
+"accumulator-explosion": "explosion",
+"accumulator-remnants": "corpse",
+"acid-splash-fire-spitter-behemoth": "fire",
+"acid-splash-fire-spitter-big": "fire",
+"acid-splash-fire-spitter-medium": "fire",
+"acid-splash-fire-spitter-small": "fire",
+"acid-splash-fire-worm-behemoth": "fire",
+"acid-splash-fire-worm-big": "fire",
+"acid-splash-fire-worm-medium": "fire",
+"acid-splash-fire-worm-small": "fire",
+"acid-sticker-behemoth": "sticker",
+"acid-sticker-big": "sticker",
+"acid-sticker-medium": "sticker",
+"acid-sticker-small": "sticker",
+"acid-stream-spitter-behemoth": "stream",
+"acid-stream-spitter-big": "stream",
+"acid-stream-spitter-medium": "stream",
+"acid-stream-spitter-small": "stream",
+"acid-stream-worm-behemoth": "stream",
+"acid-stream-worm-big": "stream",
+"acid-stream-worm-medium": "stream",
+"acid-stream-worm-small": "stream",
+"active-provider-chest": "logistic-container",
+"active-provider-chest-explosion": "explosion",
+"active-provider-chest-remnants": "corpse",
+"agricultural-tower": "agricultural-tower",
+"agricultural-tower-explosion": "explosion",
+"agricultural-tower-remnants": "corpse",
+"aquilo-tiles-inner-explosion": "explosion",
+"aquilo-tiles-outer-explosion": "explosion",
+"arithmetic-combinator": "arithmetic-combinator",
+"arithmetic-combinator-explosion": "explosion",
+"arithmetic-combinator-remnants": "corpse",
+"artillery-cannon-muzzle-flash": "explosion",
+"artillery-flare": "artillery-flare",
+"artillery-projectile": "artillery-projectile",
+"artillery-turret": "artillery-turret",
+"artillery-turret-explosion": "explosion",
+"artillery-turret-remnants": "corpse",
+"artillery-wagon": "artillery-wagon",
+"artillery-wagon-explosion": "explosion",
+"artillery-wagon-remnants": "corpse",
+"ashland-lichen-tree": "tree",
+"ashland-lichen-tree-flaming": "tree",
+"ashland-lichen-tree-stump": "corpse",
+"assembling-machine-1": "assembling-machine",
+"assembling-machine-1-explosion": "explosion",
+"assembling-machine-1-remnants": "corpse",
+"assembling-machine-2": "assembling-machine",
+"assembling-machine-2-explosion": "explosion",
+"assembling-machine-2-remnants": "corpse",
+"assembling-machine-3": "assembling-machine",
+"assembling-machine-3-explosion": "explosion",
+"assembling-machine-3-remnants": "corpse",
+"asteroid-chunk-unknown": "asteroid-chunk",
+"asteroid-collector": "asteroid-collector",
+"asteroid-collector-explosion": "explosion",
+"asteroid-collector-remnants": "corpse",
+"atomic-bomb-ground-zero-projectile": "projectile",
+"atomic-bomb-wave": "projectile",
+"atomic-bomb-wave-spawns-cluster-nuke-explosion": "projectile",
+"atomic-bomb-wave-spawns-fire-smoke-explosion": "projectile",
+"atomic-bomb-wave-spawns-nuclear-smoke": "projectile",
+"atomic-bomb-wave-spawns-nuke-shockwave-explosion": "projectile",
+"atomic-fire-smoke": "explosion",
+"atomic-nuke-shockwave": "explosion",
+"atomic-rocket": "projectile",
+"beacon": "beacon",
+"beacon-explosion": "explosion",
+"beacon-remnants": "corpse",
+"behemoth-biter": "unit",
+"behemoth-biter-corpse": "corpse",
+"behemoth-biter-die": "explosion",
+"behemoth-spitter": "unit",
+"behemoth-spitter-corpse": "corpse",
+"behemoth-spitter-die": "explosion",
+"behemoth-worm-corpse": "corpse",
+"behemoth-worm-corpse-burrowed": "corpse",
+"behemoth-worm-die": "explosion",
+"behemoth-worm-turret": "turret",
+"big-acid-splash-fire-stomper": "fire",
+"big-acid-sticker-stomper": "sticker",
+"big-acid-stream-stomper": "stream",
+"big-artillery-explosion": "explosion",
+"big-biter": "unit",
+"big-biter-corpse": "corpse",
+"big-biter-die": "explosion",
+"big-carbonic-asteroid": "asteroid",
+"big-demolisher": "segmented-unit",
+"big-demolisher-ash-cloud": "smoke-with-trigger",
+"big-demolisher-ash-cloud-trail": "smoke-with-trigger",
+"big-demolisher-corpse": "simple-entity",
+"big-demolisher-expanding-ash-cloud-1": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-10": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-11": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-12": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-13": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-14": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-15": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-16": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-17": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-18": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-19": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-2": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-20": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-21": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-22": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-23": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-24": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-25": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-26": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-27": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-28": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-29": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-3": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-30": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-4": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-5": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-6": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-7": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-8": "smoke-with-trigger",
+"big-demolisher-expanding-ash-cloud-9": "smoke-with-trigger",
+"big-demolisher-fissure": "explosion",
+"big-demolisher-fissure-damage-explosion": "explosion",
+"big-demolisher-fissure-explosion": "explosion",
+"big-demolisher-fissure-scorchmark": "corpse",
+"big-demolisher-segment-x0_65": "segment",
+"big-demolisher-segment-x0_77": "segment",
+"big-demolisher-segment-x0_87": "segment",
+"big-demolisher-segment-x0_97": "segment",
+"big-demolisher-segment-x0_99": "segment",
+"big-demolisher-segment-x1_08": "segment",
+"big-demolisher-segment-x1_09": "segment",
+"big-demolisher-segment-x1_1": "segment",
+"big-demolisher-segment-x1_17": "segment",
+"big-demolisher-segment-x1_2": "segment",
+"big-demolisher-segment-x1_27": "segment",
+"big-demolisher-segment-x1_28": "segment",
+"big-demolisher-segment-x1_3": "segment",
+"big-demolisher-segment-x1_33": "segment",
+"big-demolisher-segment-x1_36": "segment",
+"big-demolisher-segment-x1_37": "segment",
+"big-demolisher-segment-x1_4": "segment",
+"big-demolisher-segment-x1_41": "segment",
+"big-demolisher-segment-x1_52": "segment",
+"big-demolisher-tail-x0_64": "segment",
+"big-demolisher-trail-lower": "corpse",
+"big-demolisher-trail-upper": "corpse",
+"big-electric-pole": "electric-pole",
+"big-electric-pole-explosion": "explosion",
+"big-electric-pole-remnants": "corpse",
+"big-explosion": "explosion",
+"big-fulgora-rock": "simple-entity",
+"big-metallic-asteroid": "asteroid",
+"big-mining-drill": "mining-drill",
+"big-mining-drill-explosion": "explosion",
+"big-mining-drill-remnants": "corpse",
+"big-oxide-asteroid": "asteroid",
+"big-promethium-asteroid": "asteroid",
+"big-remnants": "corpse",
+"big-rock": "simple-entity",
+"big-sand-rock": "simple-entity",
+"big-scorchmark": "corpse",
+"big-scorchmark-tintable": "corpse",
+"big-spitter": "unit",
+"big-spitter-corpse": "corpse",
+"big-spitter-die": "explosion",
+"big-stomper-corpse": "corpse",
+"big-stomper-pentapod": "spider-unit",
+"big-stomper-pentapod-die": "explosion",
+"big-stomper-pentapod-leg": "spider-leg",
+"big-stomper-pentapod-leg-die": "explosion",
+"big-stomper-shell": "simple-entity",
+"big-strafer-corpse": "corpse",
+"big-strafer-pentapod": "spider-unit",
+"big-strafer-pentapod-die": "explosion",
+"big-strafer-pentapod-leg": "spider-leg",
+"big-strafer-pentapod-leg-die": "explosion",
+"big-strafer-projectile": "projectile",
+"big-volcanic-rock": "simple-entity",
+"big-worm-corpse": "corpse",
+"big-worm-corpse-burrowed": "corpse",
+"big-worm-die": "explosion",
+"big-worm-turret": "turret",
+"big-wriggler-die": "explosion",
+"big-wriggler-pentapod": "unit",
+"big-wriggler-pentapod-corpse": "corpse",
+"big-wriggler-pentapod-premature": "unit",
+"biochamber": "assembling-machine",
+"biochamber-explosion": "explosion",
+"biochamber-remnants": "corpse",
+"bioflux-speed-regen-sticker": "sticker",
+"bioflux-speed-regen-sticker-behind": "sticker",
+"biolab": "lab",
+"biolab-explosion": "explosion",
+"biolab-remnants": "corpse",
+"biter-spawner": "unit-spawner",
+"biter-spawner-corpse": "corpse",
+"biter-spawner-die": "explosion",
+"blood-explosion-big": "explosion",
+"blood-explosion-huge": "explosion",
+"blood-explosion-small": "explosion",
+"blood-fountain": "particle-source",
+"blood-fountain-big": "particle-source",
+"blood-fountain-hit-spray": "particle-source",
+"blue-chest": "container",
+"blue-laser": "projectile",
+"boiler": "boiler",
+"boiler-explosion": "explosion",
+"boiler-remnants": "corpse",
+"boompuff": "tree",
+"boompuff-explosion": "explosion",
+"boompuff-seed": "projectile",
+"bottomless-chest": "container",
+"buffer-chest": "logistic-container",
+"buffer-chest-explosion": "explosion",
+"buffer-chest-remnants": "corpse",
+"bulk-inserter": "inserter",
+"bulk-inserter-explosion": "explosion",
+"bulk-inserter-remnants": "corpse",
+"burner-generator": "burner-generator",
+"burner-inserter": "inserter",
+"burner-inserter-explosion": "explosion",
+"burner-inserter-remnants": "corpse",
+"burner-mining-drill": "mining-drill",
+"burner-mining-drill-explosion": "explosion",
+"burner-mining-drill-remnants": "corpse",
+"calcite": "resource",
+"cannon-projectile": "projectile",
+"captive-biter-spawner": "assembling-machine",
+"captive-spawner-explosion-1": "explosion",
+"captive-spawner-explosion-2": "explosion",
+"capture-robot": "capture-robot",
+"capture-robot-explosion": "explosion",
+"capture-robot-rocket": "projectile",
+"car": "car",
+"car-explosion": "explosion",
+"car-remnants": "corpse",
+"carbonic-asteroid-chunk": "asteroid-chunk",
+"carbonic-asteroid-explosion-1": "explosion",
+"carbonic-asteroid-explosion-2": "explosion",
+"carbonic-asteroid-explosion-3": "explosion",
+"carbonic-asteroid-explosion-4": "explosion",
+"carbonic-asteroid-explosion-5": "explosion",
+"cargo-bay": "cargo-bay",
+"cargo-bay-remnants": "corpse",
+"cargo-landing-pad": "cargo-landing-pad",
+"cargo-landing-pad-remnants": "corpse",
+"cargo-pod": "cargo-pod",
+"cargo-pod-container": "temporary-container",
+"cargo-pod-container-explosion": "explosion",
+"cargo-pod-container-remnants": "corpse",
+"cargo-pod-shadow": "rocket-silo-rocket-shadow",
+"cargo-wagon": "cargo-wagon",
+"cargo-wagon-explosion": "explosion",
+"cargo-wagon-remnants": "corpse",
+"centrifuge": "assembling-machine",
+"centrifuge-explosion": "explosion",
+"centrifuge-remnants": "corpse",
+"chain-tesla-gun-beam-bounce": "beam",
+"chain-tesla-gun-beam-start": "beam",
+"chain-tesla-turret-beam-bounce": "beam",
+"chain-tesla-turret-beam-start": "beam",
+"character": "character",
+"character-corpse": "character-corpse",
+"chemical-plant": "assembling-machine",
+"chemical-plant-explosion": "explosion",
+"chemical-plant-remnants": "corpse",
+"cliff": "cliff",
+"cliff-explosives": "projectile",
+"cliff-fulgora": "cliff",
+"cliff-gleba": "cliff",
+"cliff-vulcanus": "cliff",
+"cluster-grenade": "projectile",
+"cluster-nuke-explosion": "explosion",
+"coal": "resource",
+"compi-speech-bubble": "speech-bubble",
+"constant-combinator": "constant-combinator",
+"constant-combinator-explosion": "explosion",
+"constant-combinator-remnants": "corpse",
+"construction-robot": "construction-robot",
+"construction-robot-explosion": "explosion",
+"construction-robot-remnants": "corpse",
+"copper-ore": "resource",
+"copper-stromatolite": "simple-entity",
+"crash-site-chest-1": "container",
+"crash-site-chest-2": "container",
+"crash-site-explosion-smoke": "smoke-with-trigger",
+"crash-site-fire-flame": "fire",
+"crash-site-fire-smoke": "smoke-with-trigger",
+"crash-site-spaceship": "container",
+"crash-site-spaceship-wreck-big-1": "container",
+"crash-site-spaceship-wreck-big-2": "container",
+"crash-site-spaceship-wreck-medium-1": "container",
+"crash-site-spaceship-wreck-medium-2": "container",
+"crash-site-spaceship-wreck-medium-3": "container",
+"crash-site-spaceship-wreck-small-1": "simple-entity-with-owner",
+"crash-site-spaceship-wreck-small-2": "simple-entity-with-owner",
+"crash-site-spaceship-wreck-small-3": "simple-entity-with-owner",
+"crash-site-spaceship-wreck-small-4": "simple-entity-with-owner",
+"crash-site-spaceship-wreck-small-5": "simple-entity-with-owner",
+"crash-site-spaceship-wreck-small-6": "simple-entity-with-owner",
+"crater-cliff": "cliff",
+"crude-oil": "resource",
+"crusher": "assembling-machine",
+"crusher-remnants": "corpse",
+"cryogenic-plant": "assembling-machine",
+"cryogenic-plant-explosion": "explosion",
+"cryogenic-plant-remnants": "corpse",
+"curved-rail-a": "curved-rail-a",
+"curved-rail-a-remnants": "rail-remnants",
+"curved-rail-b": "curved-rail-b",
+"curved-rail-b-remnants": "rail-remnants",
+"cuttlepop": "tree",
+"dead-dry-hairy-tree": "tree",
+"dead-grey-trunk": "tree",
+"dead-tree-desert": "tree",
+"decider-combinator": "decider-combinator",
+"decider-combinator-explosion": "explosion",
+"decider-combinator-remnants": "corpse",
+"deconstructible-tile-proxy": "deconstructible-tile-proxy",
+"defender": "combat-robot",
+"defender-capsule": "projectile",
+"defender-remnants": "corpse",
+"defender-robot-explosion": "explosion",
+"demolisher-ash-cloud-visual-dummy": "smoke-with-trigger",
+"demolisher-ash-sticker": "sticker",
+"destroyer": "combat-robot",
+"destroyer-capsule": "projectile",
+"destroyer-remnants": "corpse",
+"destroyer-robot-explosion": "explosion",
+"display-panel": "display-panel",
+"display-panel-explosion": "explosion",
+"display-panel-remnants": "corpse",
+"distractor": "combat-robot",
+"distractor-capsule": "projectile",
+"distractor-remnants": "corpse",
+"distractor-robot-explosion": "explosion",
+"dry-hairy-tree": "tree",
+"dry-tree": "tree",
+"dummy-elevated-curved-rail-a": "elevated-curved-rail-a",
+"dummy-elevated-curved-rail-b": "elevated-curved-rail-b",
+"dummy-elevated-half-diagonal-rail": "elevated-half-diagonal-rail",
+"dummy-elevated-straight-rail": "elevated-straight-rail",
+"dummy-rail-ramp": "rail-ramp",
+"dummy-rail-support": "rail-support",
+"dummy-spider-unit": "spider-unit",
+"electric-beam": "beam",
+"electric-beam-no-sound": "beam",
+"electric-energy-interface": "electric-energy-interface",
+"electric-furnace": "furnace",
+"electric-furnace-explosion": "explosion",
+"electric-furnace-remnants": "corpse",
+"electric-mini-stun": "sticker",
+"electric-mining-drill": "mining-drill",
+"electric-mining-drill-explosion": "explosion",
+"electric-mining-drill-remnants": "corpse",
+"electromagnetic-plant": "assembling-machine",
+"electromagnetic-plant-explosion": "explosion",
+"electromagnetic-plant-remnants": "corpse",
+"elevated-curved-rail-a": "elevated-curved-rail-a",
+"elevated-curved-rail-b": "elevated-curved-rail-b",
+"elevated-half-diagonal-rail": "elevated-half-diagonal-rail",
+"elevated-rail-explosion": "explosion",
+"elevated-rail-remnants": "corpse",
+"elevated-straight-rail": "elevated-straight-rail",
+"enemy-damaged-explosion": "explosion",
+"entity-ghost": "entity-ghost",
+"entity-unknown": "entity-ghost",
+"explosion": "explosion",
+"explosion-gunshot": "explosion",
+"explosion-gunshot-small": "explosion",
+"explosion-hit": "explosion",
+"explosive-cannon-projectile": "projectile",
+"explosive-rocket": "projectile",
+"explosive-uranium-cannon-projectile": "projectile",
+"express-loader": "loader",
+"express-splitter": "splitter",
+"express-splitter-explosion": "explosion",
+"express-splitter-remnants": "corpse",
+"express-transport-belt": "transport-belt",
+"express-transport-belt-explosion": "explosion",
+"express-transport-belt-explosion-base": "explosion",
+"express-transport-belt-remnants": "corpse",
+"express-underground-belt": "underground-belt",
+"express-underground-belt-explosion": "explosion",
+"express-underground-belt-explosion-base": "explosion",
+"express-underground-belt-remnants": "corpse",
+"factorio-logo-11tiles": "container",
+"factorio-logo-16tiles": "container",
+"factorio-logo-22tiles": "container",
+"fake-selection-box-2x2": "arrow",
+"fast-inserter": "inserter",
+"fast-inserter-explosion": "explosion",
+"fast-inserter-remnants": "corpse",
+"fast-loader": "loader",
+"fast-splitter": "splitter",
+"fast-splitter-explosion": "explosion",
+"fast-splitter-remnants": "corpse",
+"fast-transport-belt": "transport-belt",
+"fast-transport-belt-explosion": "explosion",
+"fast-transport-belt-explosion-base": "explosion",
+"fast-transport-belt-remnants": "corpse",
+"fast-underground-belt": "underground-belt",
+"fast-underground-belt-explosion": "explosion",
+"fast-underground-belt-explosion-base": "explosion",
+"fast-underground-belt-remnants": "corpse",
+"fire-flame": "fire",
+"fire-flame-on-tree": "fire",
+"fire-sticker": "sticker",
+"fish": "fish",
+"flamethrower-fire-stream": "stream",
+"flamethrower-turret": "fluid-turret",
+"flamethrower-turret-explosion": "explosion",
+"flamethrower-turret-remnants": "corpse",
+"fluid-wagon": "fluid-wagon",
+"fluid-wagon-explosion": "explosion",
+"fluid-wagon-remnants": "corpse",
+"fluorine-vent": "resource",
+"flying-robot-damaged-explosion": "explosion",
+"foundation-tile-explosion": "explosion",
+"foundry": "assembling-machine",
+"foundry-explosion": "explosion",
+"foundry-remnants": "corpse",
+"fulgoran-ruin-attractor": "lightning-attractor",
+"fulgoran-ruin-big": "simple-entity",
+"fulgoran-ruin-colossal": "simple-entity",
+"fulgoran-ruin-huge": "simple-entity",
+"fulgoran-ruin-medium": "simple-entity",
+"fulgoran-ruin-small": "simple-entity",
+"fulgoran-ruin-stonehenge": "simple-entity",
+"fulgoran-ruin-vault": "simple-entity",
+"fulgurite": "simple-entity",
+"fulgurite-small": "simple-entity",
+"funneltrunk": "tree",
+"fusion-generator": "fusion-generator",
+"fusion-generator-explosion": "explosion",
+"fusion-generator-remnants": "corpse",
+"fusion-reactor": "fusion-reactor",
+"fusion-reactor-explosion": "explosion",
+"fusion-reactor-remnants": "corpse",
+"gate": "gate",
+"gate-explosion": "explosion",
+"gate-remnants": "corpse",
+"gleba-blood-explosion-big": "explosion",
+"gleba-blood-explosion-huge": "explosion",
+"gleba-blood-explosion-small": "explosion",
+"gleba-blood-fountain": "particle-source",
+"gleba-blood-fountain-big": "particle-source",
+"gleba-blood-fountain-hit-spray": "particle-source",
+"gleba-enemy-damaged-explosion": "explosion",
+"gleba-spawner": "unit-spawner",
+"gleba-spawner-corpse": "corpse",
+"gleba-spawner-corpse-small": "corpse",
+"gleba-spawner-small": "unit-spawner",
+"grenade": "projectile",
+"grenade-explosion": "explosion",
+"ground-explosion": "explosion",
+"gun-turret": "ammo-turret",
+"gun-turret-explosion": "explosion",
+"gun-turret-remnants": "corpse",
+"hairyclubnub": "tree",
+"half-diagonal-rail": "half-diagonal-rail",
+"half-diagonal-rail-remnants": "rail-remnants",
+"handheld-flamethrower-fire-stream": "stream",
+"heat-exchanger": "boiler",
+"heat-exchanger-explosion": "explosion",
+"heat-exchanger-remnants": "corpse",
+"heat-interface": "heat-interface",
+"heat-pipe": "heat-pipe",
+"heat-pipe-explosion": "explosion",
+"heat-pipe-remnants": "corpse",
+"heating-tower": "reactor",
+"heating-tower-explosion": "explosion",
+"heating-tower-remnants": "corpse",
+"hidden-electric-energy-interface": "electric-energy-interface",
+"highlight-box": "highlight-box",
+"huge-carbonic-asteroid": "asteroid",
+"huge-metallic-asteroid": "asteroid",
+"huge-oxide-asteroid": "asteroid",
+"huge-promethium-asteroid": "asteroid",
+"huge-rock": "simple-entity",
+"huge-scorchmark": "corpse",
+"huge-scorchmark-tintable": "corpse",
+"huge-volcanic-rock": "simple-entity",
+"infinity-cargo-wagon": "infinity-cargo-wagon",
+"infinity-chest": "infinity-container",
+"infinity-pipe": "infinity-pipe",
+"inserter": "inserter",
+"inserter-explosion": "explosion",
+"inserter-remnants": "corpse",
+"iron-chest": "container",
+"iron-chest-explosion": "explosion",
+"iron-chest-remnants": "corpse",
+"iron-ore": "resource",
+"iron-stromatolite": "simple-entity",
+"item-on-ground": "item-entity",
+"item-request-proxy": "item-request-proxy",
+"jellynut-speed-sticker": "sticker",
+"jellynut-speed-sticker-behind": "sticker",
+"jellystem": "plant",
+"lab": "lab",
+"lab-explosion": "explosion",
+"lab-remnants": "corpse",
+"lamp-explosion": "explosion",
+"lamp-remnants": "corpse",
+"land-mine": "land-mine",
+"land-mine-explosion": "explosion",
+"land-mine-remnants": "corpse",
+"lane-splitter": "lane-splitter",
+"laser": "projectile",
+"laser-beam": "beam",
+"laser-bubble": "explosion",
+"laser-turret": "electric-turret",
+"laser-turret-explosion": "explosion",
+"laser-turret-remnants": "corpse",
+"legacy-curved-rail": "legacy-curved-rail",
+"legacy-curved-rail-remnants": "rail-remnants",
+"legacy-straight-rail": "legacy-straight-rail",
+"legacy-straight-rail-remnants": "rail-remnants",
+"lickmaw": "tree",
+"lightning": "lightning",
+"lightning-collector": "lightning-attractor",
+"lightning-collector-remnants": "corpse",
+"lightning-rod": "lightning-attractor",
+"lightning-rod-remnants": "corpse",
+"linked-belt": "linked-belt",
+"linked-chest": "linked-container",
+"lithium-brine": "resource",
+"lithium-iceberg-big": "simple-entity",
+"lithium-iceberg-huge": "simple-entity",
+"loader": "loader",
+"loader-1x1": "loader-1x1",
+"locomotive": "locomotive",
+"locomotive-explosion": "explosion",
+"locomotive-remnants": "corpse",
+"logistic-robot": "logistic-robot",
+"logistic-robot-explosion": "explosion",
+"logistic-robot-remnants": "corpse",
+"long-handed-inserter": "inserter",
+"long-handed-inserter-explosion": "explosion",
+"long-handed-inserter-remnants": "corpse",
+"market": "market",
+"massive-explosion": "explosion",
+"medium-acid-splash-fire-stomper": "fire",
+"medium-acid-sticker-stomper": "sticker",
+"medium-acid-stream-stomper": "stream",
+"medium-biter": "unit",
+"medium-biter-corpse": "corpse",
+"medium-biter-die": "explosion",
+"medium-carbonic-asteroid": "asteroid",
+"medium-demolisher": "segmented-unit",
+"medium-demolisher-ash-cloud": "smoke-with-trigger",
+"medium-demolisher-ash-cloud-trail": "smoke-with-trigger",
+"medium-demolisher-corpse": "simple-entity",
+"medium-demolisher-expanding-ash-cloud-1": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-10": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-11": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-12": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-13": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-14": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-15": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-16": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-17": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-18": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-19": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-2": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-20": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-21": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-22": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-23": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-24": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-25": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-26": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-27": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-28": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-29": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-3": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-30": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-4": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-5": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-6": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-7": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-8": "smoke-with-trigger",
+"medium-demolisher-expanding-ash-cloud-9": "smoke-with-trigger",
+"medium-demolisher-fissure": "explosion",
+"medium-demolisher-fissure-damage-explosion": "explosion",
+"medium-demolisher-fissure-explosion": "explosion",
+"medium-demolisher-fissure-scorchmark": "corpse",
+"medium-demolisher-segment-x0_4875": "segment",
+"medium-demolisher-segment-x0_5775": "segment",
+"medium-demolisher-segment-x0_6525": "segment",
+"medium-demolisher-segment-x0_7275": "segment",
+"medium-demolisher-segment-x0_7425": "segment",
+"medium-demolisher-segment-x0_81": "segment",
+"medium-demolisher-segment-x0_8175": "segment",
+"medium-demolisher-segment-x0_825": "segment",
+"medium-demolisher-segment-x0_8775": "segment",
+"medium-demolisher-segment-x0_9": "segment",
+"medium-demolisher-segment-x0_9525": "segment",
+"medium-demolisher-segment-x0_96": "segment",
+"medium-demolisher-segment-x0_975": "segment",
+"medium-demolisher-segment-x0_9975": "segment",
+"medium-demolisher-segment-x1_02": "segment",
+"medium-demolisher-segment-x1_0275": "segment",
+"medium-demolisher-segment-x1_05": "segment",
+"medium-demolisher-segment-x1_0575": "segment",
+"medium-demolisher-segment-x1_14": "segment",
+"medium-demolisher-tail-x0_48": "segment",
+"medium-demolisher-trail-lower": "corpse",
+"medium-demolisher-trail-upper": "corpse",
+"medium-electric-pole": "electric-pole",
+"medium-electric-pole-explosion": "explosion",
+"medium-electric-pole-remnants": "corpse",
+"medium-explosion": "explosion",
+"medium-metallic-asteroid": "asteroid",
+"medium-oxide-asteroid": "asteroid",
+"medium-promethium-asteroid": "asteroid",
+"medium-remnants": "corpse",
+"medium-scorchmark": "corpse",
+"medium-scorchmark-tintable": "corpse",
+"medium-small-remnants": "corpse",
+"medium-spitter": "unit",
+"medium-spitter-corpse": "corpse",
+"medium-spitter-die": "explosion",
+"medium-stomper-corpse": "corpse",
+"medium-stomper-pentapod": "spider-unit",
+"medium-stomper-pentapod-die": "explosion",
+"medium-stomper-pentapod-leg": "spider-leg",
+"medium-stomper-pentapod-leg-die": "explosion",
+"medium-stomper-shell": "simple-entity",
+"medium-strafer-corpse": "corpse",
+"medium-strafer-pentapod": "spider-unit",
+"medium-strafer-pentapod-die": "explosion",
+"medium-strafer-pentapod-leg": "spider-leg",
+"medium-strafer-pentapod-leg-die": "explosion",
+"medium-strafer-projectile": "projectile",
+"medium-worm-corpse": "corpse",
+"medium-worm-corpse-burrowed": "corpse",
+"medium-worm-die": "explosion",
+"medium-worm-turret": "turret",
+"medium-wriggler-die": "explosion",
+"medium-wriggler-pentapod": "unit",
+"medium-wriggler-pentapod-corpse": "corpse",
+"medium-wriggler-pentapod-premature": "unit",
+"metallic-asteroid-chunk": "asteroid-chunk",
+"metallic-asteroid-explosion-1": "explosion",
+"metallic-asteroid-explosion-2": "explosion",
+"metallic-asteroid-explosion-3": "explosion",
+"metallic-asteroid-explosion-4": "explosion",
+"metallic-asteroid-explosion-5": "explosion",
+"nuclear-reactor": "reactor",
+"nuclear-reactor-explosion": "explosion",
+"nuclear-reactor-remnants": "corpse",
+"nuclear-smouldering-smoke-source": "particle-source",
+"nuke-effects-aquilo": "explosion",
+"nuke-effects-nauvis": "explosion",
+"nuke-effects-space": "explosion",
+"nuke-effects-vulcanus": "explosion",
+"nuke-explosion": "explosion",
+"offshore-pump": "offshore-pump",
+"offshore-pump-explosion": "explosion",
+"offshore-pump-remnants": "corpse",
+"oil-refinery": "assembling-machine",
+"oil-refinery-explosion": "explosion",
+"oil-refinery-remnants": "corpse",
+"one-way-valve": "valve",
+"orange-arrow-with-circle": "arrow",
+"overflow-valve": "valve",
+"oxide-asteroid-chunk": "asteroid-chunk",
+"oxide-asteroid-explosion-1": "explosion",
+"oxide-asteroid-explosion-2": "explosion",
+"oxide-asteroid-explosion-3": "explosion",
+"oxide-asteroid-explosion-4": "explosion",
+"oxide-asteroid-explosion-5": "explosion",
+"parameter-0": "simple-entity",
+"parameter-1": "simple-entity",
+"parameter-2": "simple-entity",
+"parameter-3": "simple-entity",
+"parameter-4": "simple-entity",
+"parameter-5": "simple-entity",
+"parameter-6": "simple-entity",
+"parameter-7": "simple-entity",
+"parameter-8": "simple-entity",
+"parameter-9": "simple-entity",
+"passive-provider-chest": "logistic-container",
+"passive-provider-chest-explosion": "explosion",
+"passive-provider-chest-remnants": "corpse",
+"piercing-shotgun-pellet": "projectile",
+"pipe": "pipe",
+"pipe-explosion": "explosion",
+"pipe-explosion-base": "explosion",
+"pipe-remnants": "corpse",
+"pipe-to-ground": "pipe-to-ground",
+"pipe-to-ground-explosion": "explosion",
+"pipe-to-ground-explosion-base": "explosion",
+"pipe-to-ground-remnants": "corpse",
+"poison-capsule": "projectile",
+"poison-cloud": "smoke-with-trigger",
+"poison-cloud-visual-dummy": "smoke-with-trigger",
+"power-switch": "power-switch",
+"power-switch-explosion": "explosion",
+"power-switch-remnants": "corpse",
+"programmable-speaker": "programmable-speaker",
+"programmable-speaker-explosion": "explosion",
+"programmable-speaker-remnants": "corpse",
+"promethium-asteroid-chunk": "asteroid-chunk",
+"promethium-asteroid-explosion-1": "explosion",
+"promethium-asteroid-explosion-2": "explosion",
+"promethium-asteroid-explosion-3": "explosion",
+"promethium-asteroid-explosion-4": "explosion",
+"promethium-asteroid-explosion-5": "explosion",
+"proxy-container": "proxy-container",
+"pump": "pump",
+"pump-explosion": "explosion",
+"pump-remnants": "corpse",
+"pumpjack": "mining-drill",
+"pumpjack-explosion": "explosion",
+"pumpjack-remnants": "corpse",
+"radar": "radar",
+"radar-explosion": "explosion",
+"radar-remnants": "corpse",
+"rail-chain-signal": "rail-chain-signal",
+"rail-chain-signal-explosion": "explosion",
+"rail-chain-signal-remnants": "corpse",
+"rail-ending-remnants": "corpse",
+"rail-explosion": "explosion",
+"rail-ramp": "rail-ramp",
+"rail-ramp-explosion-higher": "explosion",
+"rail-ramp-explosion-lower": "explosion",
+"rail-ramp-explosion-middle": "explosion",
+"rail-ramp-remnants": "corpse",
+"rail-signal": "rail-signal",
+"rail-signal-explosion": "explosion",
+"rail-signal-remnants": "corpse",
+"rail-support": "rail-support",
+"rail-support-explosion": "explosion",
+"rail-support-remnants": "corpse",
+"railgun-beam": "explosion",
+"railgun-turret": "ammo-turret",
+"railgun-turret-remnants": "corpse",
+"recycler": "furnace",
+"recycler-explosion": "explosion",
+"recycler-remnants": "corpse",
+"red-chest": "container",
+"requester-chest": "logistic-container",
+"requester-chest-explosion": "explosion",
+"requester-chest-remnants": "corpse",
+"roboport": "roboport",
+"roboport-explosion": "explosion",
+"roboport-remnants": "corpse",
+"rock-damaged-explosion": "explosion",
+"rocket": "projectile",
+"rocket-silo": "rocket-silo",
+"rocket-silo-explosion": "explosion",
+"rocket-silo-remnants": "corpse",
+"rocket-silo-rocket": "rocket-silo-rocket",
+"rocket-silo-rocket-shadow": "rocket-silo-rocket-shadow",
+"rocket-turret": "ammo-turret",
+"rocket-turret-remnants": "corpse",
+"scrap": "resource",
+"selector-combinator": "selector-combinator",
+"selector-combinator-explosion": "explosion",
+"selector-combinator-remnants": "corpse",
+"shotgun-pellet": "projectile",
+"simple-entity-with-force": "simple-entity-with-force",
+"simple-entity-with-owner": "simple-entity-with-owner",
+"slipstack": "tree",
+"slowdown-capsule": "projectile",
+"slowdown-capsule-explosion": "explosion",
+"slowdown-sticker": "sticker",
+"small-acid-splash-fire-stomper": "fire",
+"small-acid-sticker-stomper": "sticker",
+"small-acid-stream-stomper": "stream",
+"small-biter": "unit",
+"small-biter-corpse": "corpse",
+"small-biter-die": "explosion",
+"small-carbonic-asteroid": "asteroid",
+"small-demolisher": "segmented-unit",
+"small-demolisher-ash-cloud": "smoke-with-trigger",
+"small-demolisher-ash-cloud-trail": "smoke-with-trigger",
+"small-demolisher-corpse": "simple-entity",
+"small-demolisher-expanding-ash-cloud-1": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-10": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-11": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-12": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-13": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-14": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-15": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-16": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-17": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-18": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-19": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-2": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-20": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-21": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-22": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-23": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-24": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-25": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-26": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-27": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-28": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-29": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-3": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-30": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-4": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-5": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-6": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-7": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-8": "smoke-with-trigger",
+"small-demolisher-expanding-ash-cloud-9": "smoke-with-trigger",
+"small-demolisher-fissure": "explosion",
+"small-demolisher-fissure-damage-explosion": "explosion",
+"small-demolisher-fissure-explosion": "explosion",
+"small-demolisher-fissure-scorchmark": "corpse",
+"small-demolisher-segment-x0_325": "segment",
+"small-demolisher-segment-x0_385": "segment",
+"small-demolisher-segment-x0_435": "segment",
+"small-demolisher-segment-x0_485": "segment",
+"small-demolisher-segment-x0_495": "segment",
+"small-demolisher-segment-x0_54": "segment",
+"small-demolisher-segment-x0_545": "segment",
+"small-demolisher-segment-x0_55": "segment",
+"small-demolisher-segment-x0_585": "segment",
+"small-demolisher-segment-x0_6": "segment",
+"small-demolisher-segment-x0_635": "segment",
+"small-demolisher-segment-x0_64": "segment",
+"small-demolisher-segment-x0_65": "segment",
+"small-demolisher-segment-x0_665": "segment",
+"small-demolisher-segment-x0_68": "segment",
+"small-demolisher-segment-x0_685": "segment",
+"small-demolisher-segment-x0_7": "segment",
+"small-demolisher-segment-x0_705": "segment",
+"small-demolisher-segment-x0_76": "segment",
+"small-demolisher-tail-x0_32": "segment",
+"small-demolisher-trail-lower": "corpse",
+"small-demolisher-trail-upper": "corpse",
+"small-electric-pole": "electric-pole",
+"small-electric-pole-explosion": "explosion",
+"small-electric-pole-remnants": "corpse",
+"small-lamp": "lamp",
+"small-metallic-asteroid": "asteroid",
+"small-oxide-asteroid": "asteroid",
+"small-promethium-asteroid": "asteroid",
+"small-remnants": "corpse",
+"small-scorchmark": "corpse",
+"small-scorchmark-tintable": "corpse",
+"small-spitter": "unit",
+"small-spitter-corpse": "corpse",
+"small-spitter-die": "explosion",
+"small-stomper-corpse": "corpse",
+"small-stomper-pentapod": "spider-unit",
+"small-stomper-pentapod-die": "explosion",
+"small-stomper-pentapod-leg": "spider-leg",
+"small-stomper-pentapod-leg-die": "explosion",
+"small-stomper-shell": "simple-entity",
+"small-strafer-corpse": "corpse",
+"small-strafer-pentapod": "spider-unit",
+"small-strafer-pentapod-die": "explosion",
+"small-strafer-pentapod-leg": "spider-leg",
+"small-strafer-pentapod-leg-die": "explosion",
+"small-strafer-projectile": "projectile",
+"small-worm-corpse": "corpse",
+"small-worm-corpse-burrowed": "corpse",
+"small-worm-die": "explosion",
+"small-worm-turret": "turret",
+"small-wriggler-die": "explosion",
+"small-wriggler-pentapod": "unit",
+"small-wriggler-pentapod-corpse": "corpse",
+"small-wriggler-pentapod-premature": "unit",
+"solar-panel": "solar-panel",
+"solar-panel-explosion": "explosion",
+"solar-panel-remnants": "corpse",
+"space-platform-foundation-explosion": "explosion",
+"space-platform-hub": "space-platform-hub",
+"spark-explosion": "explosion",
+"spark-explosion-higher": "explosion",
+"spidertron": "spider-vehicle",
+"spidertron-explosion": "explosion",
+"spidertron-leg-1": "spider-leg",
+"spidertron-leg-2": "spider-leg",
+"spidertron-leg-3": "spider-leg",
+"spidertron-leg-4": "spider-leg",
+"spidertron-leg-5": "spider-leg",
+"spidertron-leg-6": "spider-leg",
+"spidertron-leg-7": "spider-leg",
+"spidertron-leg-8": "spider-leg",
+"spidertron-remnants": "corpse",
+"spitter-spawner": "unit-spawner",
+"spitter-spawner-corpse": "corpse",
+"spitter-spawner-die": "explosion",
+"splitter": "splitter",
+"splitter-explosion": "explosion",
+"splitter-remnants": "corpse",
+"stack-inserter": "inserter",
+"stack-inserter-explosion": "explosion",
+"stack-inserter-remnants": "corpse",
+"steam-engine": "generator",
+"steam-engine-explosion": "explosion",
+"steam-engine-remnants": "corpse",
+"steam-turbine": "generator",
+"steam-turbine-explosion": "explosion",
+"steam-turbine-remnants": "corpse",
+"steel-chest": "container",
+"steel-chest-explosion": "explosion",
+"steel-chest-remnants": "corpse",
+"steel-furnace": "furnace",
+"steel-furnace-explosion": "explosion",
+"steel-furnace-remnants": "corpse",
+"stingfrond": "tree",
+"stone": "resource",
+"stone-furnace": "furnace",
+"stone-furnace-explosion": "explosion",
+"stone-furnace-remnants": "corpse",
+"stone-wall": "wall",
+"storage-chest": "logistic-container",
+"storage-chest-explosion": "explosion",
+"storage-chest-remnants": "corpse",
+"storage-tank": "storage-tank",
+"storage-tank-explosion": "explosion",
+"storage-tank-remnants": "corpse",
+"strafer-sticker": "sticker",
+"straight-rail": "straight-rail",
+"straight-rail-remnants": "rail-remnants",
+"stun-sticker": "sticker",
+"substation": "electric-pole",
+"substation-explosion": "explosion",
+"substation-remnants": "corpse",
+"sulfuric-acid-geyser": "resource",
+"sunnycomb": "tree",
+"tank": "car",
+"tank-explosion": "explosion",
+"tank-flamethrower-fire-stream": "stream",
+"tank-remnants": "corpse",
+"teflilly": "tree",
+"tesla-turret": "electric-turret",
+"tesla-turret-remnants": "corpse",
+"tesla-turret-slow": "sticker",
+"tesla-turret-stun": "sticker",
+"thruster": "thruster",
+"thruster-explosion": "explosion",
+"thruster-remnants": "corpse",
+"tile-ghost": "tile-ghost",
+"tile-proxy": "entity-ghost",
+"top-up-valve": "valve",
+"train-stop": "train-stop",
+"train-stop-explosion": "explosion",
+"train-stop-remnants": "corpse",
+"transport-belt": "transport-belt",
+"transport-belt-explosion": "explosion",
+"transport-belt-explosion-base": "explosion",
+"transport-belt-remnants": "corpse",
+"tree-01": "tree",
+"tree-01-stump": "corpse",
+"tree-02": "tree",
+"tree-02-red": "tree",
+"tree-02-stump": "corpse",
+"tree-03": "tree",
+"tree-03-stump": "corpse",
+"tree-04": "tree",
+"tree-04-stump": "corpse",
+"tree-05": "tree",
+"tree-05-stump": "corpse",
+"tree-06": "tree",
+"tree-06-brown": "tree",
+"tree-06-stump": "corpse",
+"tree-07": "tree",
+"tree-07-stump": "corpse",
+"tree-08": "tree",
+"tree-08-brown": "tree",
+"tree-08-red": "tree",
+"tree-08-stump": "corpse",
+"tree-09": "tree",
+"tree-09-brown": "tree",
+"tree-09-red": "tree",
+"tree-09-stump": "corpse",
+"tree-dying-proxy": "entity-ghost",
+"tree-plant": "plant",
+"tree-proxy": "entity-ghost",
+"tungsten-ore": "resource",
+"turbo-loader": "loader",
+"turbo-splitter": "splitter",
+"turbo-splitter-explosion": "explosion",
+"turbo-splitter-remnants": "corpse",
+"turbo-transport-belt": "transport-belt",
+"turbo-transport-belt-explosion": "explosion",
+"turbo-transport-belt-explosion-base": "explosion",
+"turbo-transport-belt-remnants": "corpse",
+"turbo-underground-belt": "underground-belt",
+"turbo-underground-belt-explosion": "explosion",
+"turbo-underground-belt-explosion-base": "explosion",
+"turbo-underground-belt-remnants": "corpse",
+"underground-belt": "underground-belt",
+"underground-belt-explosion": "explosion",
+"underground-belt-explosion-base": "explosion",
+"underground-belt-remnants": "corpse",
+"uranium-cannon-explosion": "explosion",
+"uranium-cannon-projectile": "projectile",
+"uranium-cannon-shell-explosion": "explosion",
+"uranium-ore": "resource",
+"vulcanus-chimney": "simple-entity",
+"vulcanus-chimney-cold": "simple-entity",
+"vulcanus-chimney-faded": "simple-entity",
+"vulcanus-chimney-short": "simple-entity",
+"vulcanus-chimney-truncated": "simple-entity",
+"vulcanus-cliff-collapse": "explosion",
+"wall-damaged-explosion": "explosion",
+"wall-explosion": "explosion",
+"wall-remnants": "corpse",
+"water-cane": "tree",
+"water-splash": "explosion",
+"wooden-chest": "container",
+"wooden-chest-explosion": "explosion",
+"wooden-chest-remnants": "corpse",
+"wube-logo-space-platform": "simple-entity",
+"yumako-regen-sticker": "sticker",
+"yumako-regen-sticker-behind": "sticker",
+"yumako-tree": "plant"
+},
+"tiles": {
+"acid-refined-concrete": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.5
+},
+"ammoniacal-ocean": {
+"layers": [
+"doodad",
+"floor",
+"item",
+"player",
+"water_tile"
+]
+},
+"ammoniacal-ocean-2": {
+"layers": [
+"doodad",
+"floor",
+"item",
+"player",
+"water_tile"
+]
+},
+"artificial-jellynut-soil": {
+"layers": [
+"ground_tile"
+]
+},
+"artificial-yumako-soil": {
+"layers": [
+"ground_tile"
+]
+},
+"black-refined-concrete": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.5
+},
+"blue-refined-concrete": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.5
+},
+"brash-ice": {
+"layers": [
+"doodad",
+"floor",
+"item",
+"player",
+"water_tile"
+]
+},
+"brown-refined-concrete": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.5
+},
+"concrete": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.4
+},
+"cyan-refined-concrete": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.5
+},
+"deepwater": {
+"layers": [
+"doodad",
+"floor",
+"item",
+"player",
+"resource",
+"water_tile"
+]
+},
+"deepwater-green": {
+"layers": [
+"doodad",
+"floor",
+"item",
+"player",
+"resource",
+"water_tile"
+]
+},
+"dirt-1": {
+"layers": [
+"ground_tile"
+]
+},
+"dirt-2": {
+"layers": [
+"ground_tile"
+]
+},
+"dirt-3": {
+"layers": [
+"ground_tile"
+]
+},
+"dirt-4": {
+"layers": [
+"ground_tile"
+]
+},
+"dirt-5": {
+"layers": [
+"ground_tile"
+]
+},
+"dirt-6": {
+"layers": [
+"ground_tile"
+]
+},
+"dirt-7": {
+"layers": [
+"ground_tile"
+]
+},
+"dry-dirt": {
+"layers": [
+"ground_tile"
+]
+},
+"dust-crests": {
+"layers": [
+"ground_tile"
+]
+},
+"dust-flat": {
+"layers": [
+"ground_tile"
+]
+},
+"dust-lumpy": {
+"layers": [
+"ground_tile"
+]
+},
+"dust-patchy": {
+"layers": [
+"ground_tile"
+]
+},
+"empty-space": {
+"layers": [
+"doodad",
+"empty_space",
+"floor",
+"ground_tile",
+"item",
+"object",
+"player",
+"resource",
+"water_tile"
+]
+},
+"foundation": {
+"layers": [
+"ground_tile"
+]
+},
+"frozen-concrete": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.4
+},
+"frozen-hazard-concrete-left": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.4
+},
+"frozen-hazard-concrete-right": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.4
+},
+"frozen-refined-concrete": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.5
+},
+"frozen-refined-hazard-concrete-left": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.5
+},
+"frozen-refined-hazard-concrete-right": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.5
+},
+"frozen-stone-path": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.3
+},
+"fulgoran-conduit": {
+"layers": [
+"ground_tile"
+]
+},
+"fulgoran-dunes": {
+"layers": [
+"ground_tile"
+]
+},
+"fulgoran-dust": {
+"layers": [
+"ground_tile"
+]
+},
+"fulgoran-machinery": {
+"layers": [
+"ground_tile"
+]
+},
+"fulgoran-paving": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.3
+},
+"fulgoran-rock": {
+"layers": [
+"ground_tile"
+]
+},
+"fulgoran-sand": {
+"layers": [
+"ground_tile"
+]
+},
+"fulgoran-walls": {
+"layers": [
+"ground_tile"
+]
+},
+"gleba-deep-lake": {
+"layers": [
+"doodad",
+"floor",
+"item",
+"player",
+"resource",
+"water_tile"
+]
+},
+"grass-1": {
+"layers": [
+"ground_tile"
+]
+},
+"grass-2": {
+"layers": [
+"ground_tile"
+]
+},
+"grass-3": {
+"layers": [
+"ground_tile"
+]
+},
+"grass-4": {
+"layers": [
+"ground_tile"
+]
+},
+"green-refined-concrete": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.5
+},
+"hazard-concrete-left": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.4
+},
+"hazard-concrete-right": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.4
+},
+"highland-dark-rock": {
+"layers": [
+"ground_tile"
+]
+},
+"highland-dark-rock-2": {
+"layers": [
+"ground_tile"
+]
+},
+"highland-yellow-rock": {
+"layers": [
+"ground_tile"
+]
+},
+"ice-platform": {
+"layers": [
+"ground_tile",
+"meltable"
+]
+},
+"ice-rough": {
+"layers": [
+"ground_tile",
+"meltable"
+]
+},
+"ice-smooth": {
+"layers": [
+"ground_tile",
+"meltable"
+]
+},
+"lab-dark-1": {
+"layers": [
+"ground_tile"
+]
+},
+"lab-dark-2": {
+"layers": [
+"ground_tile"
+]
+},
+"lab-white": {
+"layers": [
+"ground_tile"
+]
+},
+"landfill": {
+"layers": [
+"ground_tile"
+]
+},
+"lava": {
+"layers": [
+"doodad",
+"item",
+"lava_tile",
+"player",
+"rail",
+"resource",
+"water_tile"
+]
+},
+"lava-hot": {
+"layers": [
+"doodad",
+"item",
+"lava_tile",
+"player",
+"rail",
+"resource",
+"water_tile"
+]
+},
+"lowland-brown-blubber": {
+"layers": [
+"ground_tile"
+]
+},
+"lowland-cream-cauliflower": {
+"layers": [
+"ground_tile"
+]
+},
+"lowland-cream-cauliflower-2": {
+"layers": [
+"ground_tile"
+]
+},
+"lowland-cream-red": {
+"layers": [
+"ground_tile"
+]
+},
+"lowland-dead-skin": {
+"layers": [
+"ground_tile"
+]
+},
+"lowland-dead-skin-2": {
+"layers": [
+"ground_tile"
+]
+},
+"lowland-olive-blubber": {
+"layers": [
+"ground_tile"
+]
+},
+"lowland-olive-blubber-2": {
+"layers": [
+"ground_tile"
+]
+},
+"lowland-olive-blubber-3": {
+"layers": [
+"ground_tile"
+]
+},
+"lowland-pale-green": {
+"layers": [
+"ground_tile"
+]
+},
+"lowland-red-infection": {
+"layers": [
+"ground_tile"
+]
+},
+"lowland-red-vein": {
+"layers": [
+"ground_tile"
+]
+},
+"lowland-red-vein-2": {
+"layers": [
+"ground_tile"
+]
+},
+"lowland-red-vein-3": {
+"layers": [
+"ground_tile"
+]
+},
+"lowland-red-vein-4": {
+"layers": [
+"ground_tile"
+]
+},
+"lowland-red-vein-dead": {
+"layers": [
+"ground_tile"
+]
+},
+"midland-cracked-lichen": {
+"layers": [
+"ground_tile"
+]
+},
+"midland-cracked-lichen-dark": {
+"layers": [
+"ground_tile"
+]
+},
+"midland-cracked-lichen-dull": {
+"layers": [
+"ground_tile"
+]
+},
+"midland-turquoise-bark": {
+"layers": [
+"ground_tile"
+]
+},
+"midland-turquoise-bark-2": {
+"layers": [
+"ground_tile"
+]
+},
+"midland-yellow-crust": {
+"layers": [
+"ground_tile"
+]
+},
+"midland-yellow-crust-2": {
+"layers": [
+"ground_tile"
+]
+},
+"midland-yellow-crust-3": {
+"layers": [
+"ground_tile"
+]
+},
+"midland-yellow-crust-4": {
+"layers": [
+"ground_tile"
+]
+},
+"natural-jellynut-soil": {
+"layers": [
+"ground_tile"
+]
+},
+"natural-yumako-soil": {
+"layers": [
+"ground_tile"
+]
+},
+"nuclear-ground": {
+"layers": [
+"ground_tile"
+]
+},
+"oil-ocean-deep": {
+"layers": [
+"rail_support",
+"resource",
+"water_tile"
+],
+"mod": 0.5
+},
+"oil-ocean-shallow": {
+"layers": [
+"resource",
+"water_tile"
+],
+"mod": 0.8
+},
+"orange-refined-concrete": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.5
+},
+"out-of-map": {
+"layers": [
+"doodad",
+"floor",
+"ground_tile",
+"item",
+"object",
+"out_of_map",
+"player",
+"resource",
+"water_tile"
+]
+},
+"overgrowth-jellynut-soil": {
+"layers": [
+"ground_tile"
+]
+},
+"overgrowth-yumako-soil": {
+"layers": [
+"ground_tile"
+]
+},
+"pink-refined-concrete": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.5
+},
+"pit-rock": {
+"layers": [
+"ground_tile"
+]
+},
+"purple-refined-concrete": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.5
+},
+"red-desert-0": {
+"layers": [
+"ground_tile"
+]
+},
+"red-desert-1": {
+"layers": [
+"ground_tile"
+]
+},
+"red-desert-2": {
+"layers": [
+"ground_tile"
+]
+},
+"red-desert-3": {
+"layers": [
+"ground_tile"
+]
+},
+"red-refined-concrete": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.5
+},
+"refined-concrete": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.5
+},
+"refined-hazard-concrete-left": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.5
+},
+"refined-hazard-concrete-right": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.5
+},
+"sand-1": {
+"layers": [
+"ground_tile"
+]
+},
+"sand-2": {
+"layers": [
+"ground_tile"
+]
+},
+"sand-3": {
+"layers": [
+"ground_tile"
+]
+},
+"snow-crests": {
+"layers": [
+"ground_tile"
+]
+},
+"snow-flat": {
+"layers": [
+"ground_tile"
+]
+},
+"snow-lumpy": {
+"layers": [
+"ground_tile"
+]
+},
+"snow-patchy": {
+"layers": [
+"ground_tile"
+]
+},
+"space-platform-foundation": {
+"layers": [
+"ground_tile"
+]
+},
+"stone-path": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.3
+},
+"tile-unknown": {
+"layers": []
+},
+"tutorial-grid": {
+"layers": [
+"ground_tile"
+]
+},
+"volcanic-ash-cracks": {
+"layers": [
+"ground_tile"
+]
+},
+"volcanic-ash-dark": {
+"layers": [
+"ground_tile"
+]
+},
+"volcanic-ash-flats": {
+"layers": [
+"ground_tile"
+]
+},
+"volcanic-ash-light": {
+"layers": [
+"ground_tile"
+]
+},
+"volcanic-ash-soil": {
+"layers": [
+"ground_tile"
+]
+},
+"volcanic-cracks": {
+"layers": [
+"ground_tile"
+]
+},
+"volcanic-cracks-hot": {
+"layers": [
+"ground_tile"
+],
+"mod": 0.6
+},
+"volcanic-cracks-warm": {
+"layers": [
+"ground_tile"
+]
+},
+"volcanic-folds": {
+"layers": [
+"ground_tile"
+]
+},
+"volcanic-folds-flat": {
+"layers": [
+"ground_tile"
+]
+},
+"volcanic-folds-warm": {
+"layers": [
+"ground_tile"
+]
+},
+"volcanic-jagged-ground": {
+"layers": [
+"ground_tile"
+]
+},
+"volcanic-pumice-stones": {
+"layers": [
+"ground_tile"
+]
+},
+"volcanic-smooth-stone": {
+"layers": [
+"ground_tile"
+]
+},
+"volcanic-smooth-stone-warm": {
+"layers": [
+"ground_tile"
+]
+},
+"volcanic-soil-dark": {
+"layers": [
+"ground_tile"
+]
+},
+"volcanic-soil-light": {
+"layers": [
+"ground_tile"
+]
+},
+"water": {
+"layers": [
+"doodad",
+"floor",
+"item",
+"player",
+"resource",
+"water_tile"
+]
+},
+"water-green": {
+"layers": [
+"doodad",
+"floor",
+"item",
+"player",
+"resource",
+"water_tile"
+]
+},
+"water-mud": {
+"layers": [
+"floor",
+"resource",
+"water_tile"
+],
+"mod": 0.7
+},
+"water-shallow": {
+"layers": [
+"floor",
+"resource",
+"water_tile"
+],
+"mod": 0.8
+},
+"water-wube": {
+"layers": [
+"doodad",
+"item",
+"player",
+"resource",
+"water_tile"
+]
+},
+"wetland-blue-slime": {
+"layers": [
+"floor",
+"resource",
+"water_tile"
+],
+"mod": 0.8
+},
+"wetland-dead-skin": {
+"layers": [
+"floor",
+"resource",
+"water_tile"
+],
+"mod": 0.8
+},
+"wetland-green-slime": {
+"layers": [
+"floor",
+"resource",
+"water_tile"
+],
+"mod": 0.8
+},
+"wetland-jellynut": {
+"layers": [
+"floor",
+"resource",
+"water_tile"
+],
+"mod": 0.8
+},
+"wetland-light-dead-skin": {
+"layers": [
+"floor",
+"resource",
+"water_tile"
+],
+"mod": 0.8
+},
+"wetland-light-green-slime": {
+"layers": [
+"floor",
+"resource",
+"water_tile"
+],
+"mod": 0.8
+},
+"wetland-pink-tentacle": {
+"layers": [
+"floor",
+"resource",
+"water_tile"
+],
+"mod": 0.8
+},
+"wetland-red-tentacle": {
+"layers": [
+"floor",
+"resource",
+"water_tile"
+],
+"mod": 0.8
+},
+"wetland-yumako": {
+"layers": [
+"floor",
+"resource",
+"water_tile"
+],
+"mod": 0.8
+},
+"yellow-refined-concrete": {
+"layers": [
+"ground_tile"
+],
+"mod": 1.5
+}
+},
+"type_flags": {
+"car": [
+"consider_tile_transitions"
+],
+"character": [
+"consider_tile_transitions"
+],
+"character/flying": [
+"not_colliding_with_itself"
+],
+"cliff": [
+"not_colliding_with_itself"
+],
+"corpse": [
+"colliding_with_tiles_only"
+],
+"decorative": [
+"not_colliding_with_itself"
+],
+"fish": [
+"colliding_with_tiles_only"
+],
+"rail-remnants": [
+"colliding_with_tiles_only"
+],
+"spider-unit": [
+"not_colliding_with_itself"
+],
+"spider-vehicle": [
+"not_colliding_with_itself"
+],
+"unit": [
+"not_colliding_with_itself"
+]
+},
+"type_layers": {
+"accumulator": [
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"player",
+"water_tile"
+],
+"agricultural-tower": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"ammo-turret": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"arithmetic-combinator": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"arrow": [],
+"artillery-flare": [],
+"artillery-projectile": [],
+"artillery-turret": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"artillery-wagon": [
+"train"
+],
+"artillery-wagon/elevated": [
+"elevated_train"
+],
+"artillery-wagon/transition": [
+"elevated_train",
+"train"
+],
+"assembling-machine": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"asteroid": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"asteroid-chunk": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"asteroid-collector": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"beacon": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"beam": [],
+"boiler": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"burner-generator": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"capture-robot": [],
+"car": [
+"car",
+"is_object",
+"player",
+"train"
+],
+"cargo-bay": [
+"elevated_rail",
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"cargo-landing-pad": [
+"elevated_rail",
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"cargo-pod": [
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"player",
+"water_tile"
+],
+"cargo-wagon": [
+"train"
+],
+"cargo-wagon/elevated": [
+"elevated_train"
+],
+"cargo-wagon/transition": [
+"elevated_train",
+"train"
+],
+"character": [
+"is_object",
+"player",
+"train"
+],
+"character-corpse": [],
+"character/flying": [
+"trigger_target"
+],
+"cliff": [
+"cliff",
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"combat-robot": [],
+"constant-combinator": [
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"player",
+"water_tile"
+],
+"construction-robot": [],
+"container": [
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"player",
+"water_tile"
+],
+"corpse": [
+"doodad"
+],
+"curved-rail-a": [
+"floor",
+"is_lower_object",
+"item",
+"object",
+"rail",
+"water_tile"
+],
+"curved-rail-b": [
+"floor",
+"is_lower_object",
+"item",
+"object",
+"rail",
+"water_tile"
+],
+"decider-combinator": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"deconstructible-tile-proxy": [],
+"decorative": [
+"doodad"
+],
+"display-panel": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"electric-energy-interface": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"electric-pole": [
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"player",
+"water_tile"
+],
+"electric-turret": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"elevated-curved-rail-a": [
+"elevated_rail"
+],
+"elevated-curved-rail-b": [
+"elevated_rail"
+],
+"elevated-half-diagonal-rail": [
+"elevated_rail"
+],
+"elevated-straight-rail": [
+"elevated_rail"
+],
+"entity-ghost": [
+"ghost"
+],
+"explosion": [],
+"fire": [],
+"fish": [
+"ground_tile"
+],
+"fluid-turret": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"fluid-wagon": [
+"train"
+],
+"fluid-wagon/elevated": [
+"elevated_train"
+],
+"fluid-wagon/transition": [
+"elevated_train",
+"train"
+],
+"furnace": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"fusion-generator": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"fusion-reactor": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"gate": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"train",
+"water_tile"
+],
+"gate/opened": [
+"floor",
+"is_lower_object",
+"item",
+"object",
+"water_tile"
+],
+"generator": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"half-diagonal-rail": [
+"floor",
+"is_lower_object",
+"item",
+"object",
+"rail",
+"water_tile"
+],
+"heat-interface": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"heat-pipe": [
+"floor",
+"is_lower_object",
+"meltable",
+"object",
+"water_tile"
+],
+"highlight-box": [],
+"infinity-cargo-wagon": [
+"train"
+],
+"infinity-cargo-wagon/elevated": [
+"elevated_train"
+],
+"infinity-cargo-wagon/transition": [
+"elevated_train",
+"train"
+],
+"infinity-container": [
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"player",
+"water_tile"
+],
+"infinity-pipe": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"inserter": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"item-entity": [
+"is_lower_object",
+"item"
+],
+"item-request-proxy": [],
+"lab": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"lamp": [
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"player",
+"water_tile"
+],
+"land-mine": [
+"is_lower_object",
+"object",
+"rail",
+"water_tile"
+],
+"lane-splitter": [
+"floor",
+"meltable",
+"object",
+"transport_belt",
+"water_tile"
+],
+"leaf-particle": [],
+"legacy-curved-rail": [
+"floor",
+"is_lower_object",
+"item",
+"object",
+"rail",
+"water_tile"
+],
+"legacy-straight-rail": [
+"floor",
+"is_lower_object",
+"item",
+"object",
+"rail",
+"water_tile"
+],
+"lightning": [],
+"lightning-attractor": [
+"elevated_rail",
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"linked-belt": [
+"floor",
+"meltable",
+"object",
+"transport_belt",
+"water_tile"
+],
+"linked-container": [
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"player",
+"water_tile"
+],
+"loader": [
+"floor",
+"meltable",
+"object",
+"transport_belt",
+"water_tile"
+],
+"loader-1x1": [
+"floor",
+"meltable",
+"object",
+"transport_belt",
+"water_tile"
+],
+"locomotive": [
+"train"
+],
+"locomotive/elevated": [
+"elevated_train"
+],
+"locomotive/transition": [
+"elevated_train",
+"train"
+],
+"logistic-container": [
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"player",
+"water_tile"
+],
+"logistic-robot": [],
+"market": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"mining-drill": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"offshore-pump": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"particle": [],
+"particle-source": [],
+"pipe": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"pipe-to-ground": [
+"car",
+"floor",
+"is_lower_object",
+"item",
+"meltable",
+"transport_belt",
+"water_tile"
+],
+"plant": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"player-port": [
+"floor",
+"object",
+"water_tile"
+],
+"power-switch": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"programmable-speaker": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"projectile": [],
+"projectile/hit": [
+"player",
+"train",
+"trigger_target"
+],
+"proxy-container": [
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"player",
+"water_tile"
+],
+"pump": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"radar": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"rail-chain-signal": [
+"floor",
+"is_lower_object",
+"item",
+"rail",
+"water_tile"
+],
+"rail-chain-signal/elevated": [
+"elevated_rail"
+],
+"rail-ramp": [
+"elevated_rail",
+"is_lower_object",
+"is_object",
+"object",
+"rail",
+"rail_support"
+],
+"rail-ramp/allow_on_deep_oil_ocean": [
+"elevated_rail",
+"is_lower_object",
+"is_object",
+"object",
+"rail"
+],
+"rail-remnants": [
+"doodad"
+],
+"rail-signal": [
+"floor",
+"is_lower_object",
+"item",
+"rail",
+"water_tile"
+],
+"rail-signal/elevated": [
+"elevated_rail"
+],
+"rail-support": [
+"is_lower_object",
+"is_object",
+"object",
+"rail",
+"rail_support"
+],
+"rail-support/allow_on_deep_oil_ocean": [
+"is_lower_object",
+"is_object",
+"object",
+"rail"
+],
+"reactor": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"resource": [
+"resource"
+],
+"roboport": [
+"elevated_rail",
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"rocket-silo": [
+"elevated_rail",
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"rocket-silo-rocket": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"rocket-silo-rocket-shadow": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"segment": [
+"is_object",
+"player",
+"rail",
+"train",
+"transport_belt"
+],
+"segmented-unit": [
+"is_object",
+"player",
+"rail",
+"train",
+"transport_belt"
+],
+"selector-combinator": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"simple-entity": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"simple-entity-with-force": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"simple-entity-with-owner": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"smoke": [],
+"smoke-with-trigger": [],
+"solar-panel": [
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"player",
+"water_tile"
+],
+"space-platform-hub": [
+"elevated_rail",
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"speech-bubble": [],
+"spider-leg": [
+"player",
+"rail"
+],
+"spider-unit": [
+"trigger_target"
+],
+"spider-vehicle": [
+"trigger_target"
+],
+"splitter": [
+"floor",
+"meltable",
+"object",
+"transport_belt",
+"water_tile"
+],
+"sticker": [],
+"storage-tank": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"straight-rail": [
+"floor",
+"is_lower_object",
+"item",
+"object",
+"rail",
+"water_tile"
+],
+"stream": [],
+"temporary-container": [
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"player",
+"water_tile"
+],
+"thruster": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"tile": [],
+"tile-ghost": [
+"ghost"
+],
+"train-stop": [
+"is_lower_object",
+"is_object",
+"item",
+"object",
+"player",
+"water_tile"
+],
+"transport-belt": [
+"floor",
+"meltable",
+"object",
+"transport_belt",
+"water_tile"
+],
+"tree": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"turret": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"underground-belt": [
+"floor",
+"meltable",
+"object",
+"transport_belt",
+"water_tile"
+],
+"unit": [
+"is_object",
+"player",
+"train"
+],
+"unit-spawner": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"valve": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+],
+"wall": [
+"is_lower_object",
+"is_object",
+"item",
+"meltable",
+"object",
+"player",
+"water_tile"
+]
+}
+}
