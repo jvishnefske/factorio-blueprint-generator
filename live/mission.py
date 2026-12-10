@@ -431,6 +431,7 @@ STEP_KINDS = {
     "set_recipe": ("x", "y", "recipe"),
     "research": ("tech",),
     "stamp": ("blueprint", "x", "y"),
+    "launch": ("x", "y"),
     "wait": (),
     "checkpoint": ("name",),
 }

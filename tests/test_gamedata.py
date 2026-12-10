@@ -143,3 +143,13 @@ def test_planet_resources():
     assert gd.planet_resources("vulcanus") == frozenset({"calcite"})
     with pytest.raises(ValueError, match="unknown planet"):
         gd.planet_resources("mars")
+
+
+def test_entity_center_follows_footprint_parity():
+    gd = gamedata.load()
+    # 2x2: center on a tile corner. 3x2 boiler: x on a tile center, y on a corner.
+    assert gd.entity_center("stone-furnace", 10, 4) == (11.0, 5.0)
+    assert gd.entity_center("boiler", 10, 4) == (11.5, 5.0)
+    assert gd.entity_center("lab", 10, 4) == (11.5, 5.5)
+    assert gd.entity_center("transport-belt", 10, 4) == (10.5, 4.5)
+    assert gd.entity_center("rocket-silo", 0, 0) == (4.5, 4.5)

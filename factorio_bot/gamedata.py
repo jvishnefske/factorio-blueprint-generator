@@ -292,6 +292,16 @@ class GameData:
         info = self.entities.get(entity)
         return (info.width, info.height) if info else (1, 1)
 
+    def entity_center(self, entity: str, x0: int, y0: int) -> tuple[float, float]:
+        """Center of an entity whose top-left footprint tile is (x0, y0).
+
+        An even footprint centers on a tile corner and an odd one on a tile
+        center, per axis, so this is the only safe way to turn "I want it here"
+        into the coordinate the game (and the memory reader) will report.
+        """
+        w, h = self.entity_size(entity)
+        return (x0 + w / 2, y0 + h / 2)
+
     def mining_yield(self, entity: str, item: str) -> float:
         """Average units of `item` from mining one `entity` (0 if none)."""
         minable = self.minables.get(entity)
