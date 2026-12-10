@@ -91,9 +91,7 @@ class WalkModel:
     def extract(cls, dump: dict, build: str) -> WalkModel:
         """Distill a full data-raw-dump.json dict into a WalkModel."""
         constants = dump["utility-constants"]["default"]["default_collision_masks"]
-        type_layers = {
-            t: sorted((m.get("layers") or {}).keys()) for t, m in constants.items()
-        }
+        type_layers = {t: sorted((m.get("layers") or {}).keys()) for t, m in constants.items()}
         type_flags = {
             t: sorted(k for k, v in m.items() if k != "layers" and v is True)
             for t, m in constants.items()
@@ -102,8 +100,9 @@ class WalkModel:
 
         tiles: dict[str, dict] = {}
         for name, proto in dump["tile"].items():
-            entry: dict = {"layers": sorted((proto.get("collision_mask") or {}).get(
-                "layers", {}).keys())}
+            entry: dict = {
+                "layers": sorted((proto.get("collision_mask") or {}).get("layers", {}).keys())
+            }
             mod = proto.get("walking_speed_modifier")
             if mod and mod != 1.0:
                 entry["mod"] = float(mod)
@@ -124,9 +123,7 @@ class WalkModel:
                 if mask is not None:
                     entity_masks[name] = {
                         "layers": sorted((mask.get("layers") or {}).keys()),
-                        "flags": sorted(
-                            k for k, v in mask.items() if k != "layers" and v is True
-                        ),
+                        "flags": sorted(k for k, v in mask.items() if k != "layers" and v is True),
                     }
 
         char_proto = dump["character"]["character"]

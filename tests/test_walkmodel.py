@@ -184,10 +184,20 @@ def test_extract_and_roundtrip(tmp_path):
 SYNTH_MAP_DB = {
     "water": [{"x": 10, "y": 10}, {"x": 11, "y": 10}],
     "trees": [{"x": -3.5, "y": 2.5, "x0": -3.9, "y0": 2.1, "x1": -3.1, "y1": 2.9}],
-    "rocks": [{"name": "big-rock", "x": 5.0, "y": -4.0,
-               "x0": 4.0, "y0": -4.9, "x1": 6.0, "y1": -3.0}],
-    "crash_site": [{"name": "crash-site-spaceship", "x": 0, "y": 20,
-                    "x0": -8.7, "y0": 16.7, "x1": 6.9, "y1": 24.5}],
+    "rocks": [
+        {"name": "big-rock", "x": 5.0, "y": -4.0, "x0": 4.0, "y0": -4.9, "x1": 6.0, "y1": -3.0}
+    ],
+    "crash_site": [
+        {
+            "name": "crash-site-spaceship",
+            "x": 0,
+            "y": 20,
+            "x0": -8.7,
+            "y0": 16.7,
+            "x1": 6.9,
+            "y1": 24.5,
+        }
+    ],
     "cliffs": [{"x": -15.5, "y": -15.5, "x0": -16.5, "y0": -16.0, "x1": -14.5, "y1": -15.0}],
     "nests": [{"name": "biter-spawner", "x": 40, "y": 40}],
 }
@@ -286,8 +296,6 @@ def test_stepmodel_scaled():
 def test_tickmover_tick_budget_hook():
     mover = TickMover(xi=None, tick=None, pose=None)  # sensors unused by tick_budget
     pts = [(0.5, 0.5), (12.5, 8.5)]
-    assert mover.tick_budget(pts) == pytest.approx(
-        ticks_lower_bound(12, 8, mover.model)
-    )
+    assert mover.tick_budget(pts) == pytest.approx(ticks_lower_bound(12, 8, mover.model))
     mover.tile_mult = lambda cx, cy: 1.5
     assert mover.tick_budget(pts) == pytest.approx(ticks_lower_bound(12, 8, mover.model) / 1.5)

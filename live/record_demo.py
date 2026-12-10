@@ -62,11 +62,31 @@ class FrameRecorder:
         h, w = self.fb.fmt.height, self.fb.fmt.width
         self.proc = subprocess.Popen(
             [
-                ffmpeg_path(), "-loglevel", "error", "-y",
-                "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}",
-                "-framerate", str(self.fps), "-i", "-",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-                "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(self.out),
+                ffmpeg_path(),
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "bgr24",
+                "-s",
+                f"{w}x{h}",
+                "-framerate",
+                str(self.fps),
+                "-i",
+                "-",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "20",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                str(self.out),
             ],
             stdin=subprocess.PIPE,
             stderr=(self.out.with_suffix(".ffmpeg.log")).open("wb"),
@@ -150,8 +170,18 @@ def main() -> None:
 
         p = pose.read()
         offsets = [
-            (18, 0), (0, -14), (-12, -12), (-6, 9), (16, 13), (10, -17),
-            (-20, 4), (5, 15), (-9, -6), (22, 0), (0, 11), (-18, -11),
+            (18, 0),
+            (0, -14),
+            (-12, -12),
+            (-6, 9),
+            (16, 13),
+            (10, -17),
+            (-20, 4),
+            (5, 15),
+            (-9, -6),
+            (22, 0),
+            (0, 11),
+            (-18, -11),
         ]
         pos = p
         worst = 0.0
@@ -183,8 +213,21 @@ def main() -> None:
         webm = out_dir / "tickmover-demo.webm"
         subprocess.run(
             [
-                ffmpeg_path(), "-loglevel", "error", "-y", "-i", str(mp4),
-                "-c:v", "libvpx-vp9", "-crf", "34", "-b:v", "0", "-row-mt", "1", str(webm),
+                ffmpeg_path(),
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                str(mp4),
+                "-c:v",
+                "libvpx-vp9",
+                "-crf",
+                "34",
+                "-b:v",
+                "0",
+                "-row-mt",
+                "1",
+                str(webm),
             ],
             check=False,
         )
