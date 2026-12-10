@@ -333,10 +333,10 @@ def test_smeltery_is_sized_for_the_whole_plan_not_per_pack():
     mission = comp.compile(through="M6")
     iron = [m for m in mission.meta["modules"] if m["name"].startswith("smelting-iron-plate")]
     assert len(iron) == 1, "more than one iron smeltery was built"
-    # The research plan needs about 4.9 iron ore/s; the smeltery carries it
-    # with the compiler's margin, and the installed rate is tracked so a later
-    # consumer only adds the shortfall.
-    assert 5.0 < comp.smelter_rate["iron-plate"] < 6.0
-    assert 2.5 < comp.smelter_rate["copper-plate"] < 3.2
+    # The research plan needs about 4.9 iron ore/s; the smeltery carries that
+    # plus a hand-crafting allowance, and the installed rate is tracked so a
+    # later consumer only adds the shortfall.
+    assert 6.0 < comp.smelter_rate["iron-plate"] < 7.5
+    assert 3.5 < comp.smelter_rate["copper-plate"] < 4.5
     note = next(n for n in mission.meta["notes"] if "of iron-plate" in n)
     assert "smeltery: +" in note

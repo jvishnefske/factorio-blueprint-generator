@@ -902,6 +902,19 @@ class Compiler:
             raise CompileError(f"{plate} is not smelted from a mined resource")
         return self.gd.drills[drill]["mining_speed"] / minable.mining_time
 
+    def base_materials(self, recipe: str, count: int) -> tuple[dict[str, int], dict[str, int]]:
+        """(plates, raws) one hand craft needs, down to the base materials.
+
+        The crafting GUI makes the intermediates, so what has to be in the
+        inventory is the base of the tree - and resolving it from scratch
+        (ignoring whatever intermediates the projection thinks it has) is what
+        keeps a long run from stranding on a craft.
+        """
+        tech = techstate.TechState(gd=self.gd, researched=frozenset(self.researched))
+        base = {k: v for k, v in self.stock.items() if k in SMELTED or k in HAND_MINED}
+        plan = handcraft(self.gd, tech, {recipe: count}, stock=base)
+        return plan.smelt, plan.mine
+
     def ensure_item(self, item: str, count: int) -> None:
         """Top the inventory up to `count` of an item, however it has to come.
 
@@ -914,6 +927,12 @@ class Compiler:
         long it drifts. A wait-then-take against the chest is checked at
         runtime, so a drifted projection cannot strand a craft.
         """
+        if self._bus_chest is not None and self.smelter_built.get(item):
+            # Not "top up to count" but "fetch count": the projection is never
+            # trusted for plates, because the take is verified at runtime and
+            # a spare plate in the pocket costs nothing.
+            self.obtain(item, count, timeout=1800.0)
+            return
         short = count - self.stock.get(item, 0)
         if short <= 0:
             return
@@ -921,8 +940,6 @@ class Compiler:
             self.chop_wood(short)
         elif item in self.gd.minables and self.gd.minables[item].section == "resource":
             self.mine_resource(item, short)
-        elif self._bus_chest is not None and self.smelter_built.get(item):
-            self.obtain(item, short, timeout=1800.0)
         else:
             # "short more than I have": the existing stock is already spoken
             # for, so supply must not count it as covering the request.
@@ -963,6 +980,10 @@ class Compiler:
     # measured offline, the mall's five-deep processing-unit line ran at about
     # a third of plan. One-off hardware is cheap, so build it oversized.
     MALL_OVERSIZE = 3.0
+    # Plates per second the smeltery makes *beyond* what the modules consume,
+    # so there is a surplus on the bus for hand crafting. Sized exactly, the
+    # factory eats every plate it makes and the run cannot pick one up.
+    HAND_ALLOWANCE = 1.0
 
     def supply(
         self, targets: dict[str, int], ignore_stock: frozenset[str] = frozenset()
@@ -1023,8 +1044,11 @@ class Compiler:
             # Top up this craft's own ingredients first: the projected stock
             # can drift (a shared plate went to another module), and a craft
             # that runs short strands the whole mission.
-            for ing in rec.ingredients:
-                self.ensure_item(ing.name, int(math.ceil(ing.amount * times)))
+            plates, raws = self.base_materials(recipe, int(per * times))
+            for item, need in sorted(raws.items()):
+                self.ensure_item(item, need)
+            for item, need in sorted(plates.items()):
+                self.ensure_item(item, need)
             self.craft(recipe, int(per * times))
         self.notes.append(f"supply {sorted(targets.items())}")
         return plan
@@ -1063,11 +1087,20 @@ class Compiler:
             self.supply({item: count}, ignore_stock=frozenset({item}))
             return
         chest = self.bus_chest()
-        self.notes.append(f"{item} x{count} comes from the factory (no hand route)")
-        self.wait_for(
-            [m.entity_contains(chest[0], chest[1], item, count)], timeout=timeout, poll=30.0
-        )
-        self.take(chest, item, count)
+        self.notes.append(f"{item} x{count} comes from the factory")
+        # The monitor chest shows one stack of each item, so a big order is
+        # taken in stack-sized rounds.
+        stack = int(self.gd.items.get(item, {}).get("stack_size", 50))
+        left = count
+        while left > 0:
+            batch = min(stack, left)
+            self.wait_for(
+                [m.entity_contains(chest[0], chest[1], item, batch)],
+                timeout=timeout,
+                poll=30.0,
+            )
+            self.take(chest, item, batch)
+            left -= batch
 
     def spare_furnaces(self, plate: str, count: int = 1) -> list[tuple[float, float]]:
         """Hand-fed furnaces dedicated to one plate (a furnace never switches).
@@ -1669,7 +1702,8 @@ class Compiler:
             if plate not in tech.unlocked_recipes:
                 self.notes.append(f"smeltery: {plate} deferred, its recipe is not unlocked yet")
                 continue
-            short = (rate - have) * (1.0 + self.MARGIN)
+            allowance = self.HAND_ALLOWANCE if plate != "steel-plate" else 0.0
+            short = (rate + allowance - have) * (1.0 + self.MARGIN)
             if plate == "steel-plate":
                 mod = self.module_from_target(
                     f"smelting-{plate}-{len(self.modules)}",
