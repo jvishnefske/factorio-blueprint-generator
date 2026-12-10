@@ -273,10 +273,9 @@ class SimWorld:
                 taken[tile] = ent
         return taken
 
-    def container_capacity(self, name: str) -> float:
+    def container_slots(self, name: str) -> int:
         info = self.gd.entities.get(name)
-        slots = (info.inventory_size if info else 0) or CONTAINER_STACKS_DEFAULT
-        return slots * 50.0  # average stack; the bus window only needs a cap
+        return (info.inventory_size if info else 0) or CONTAINER_STACKS_DEFAULT
 
     def is_container(self, name: str) -> bool:
         return name in self.gd.chests
@@ -517,12 +516,19 @@ class SimWorld:
             if ratio <= 1e-9:
                 ent.status = NO_POWER
                 return
-        cycles = (drill["mining_speed"] / minable.mining_time) * dt * ratio
         if not ent.connected and sum(ent.outputs.values()) > 200:
             ent.status = OUTPUT_FULL
             return
-        for res in minable.results:
-            self._deliver_drill_output(ent, res.name, cycles * res.amount)
+        ent.progress += (drill["mining_speed"] / minable.mining_time) * dt * ratio
+        cycles = math.floor(ent.progress)
+        if cycles:
+            ent.progress -= cycles
+            for res in minable.results:
+                amount = cycles * res.amount
+                if res.type == "fluid" or float(amount).is_integer():
+                    self._deliver_drill_output(ent, res.name, amount)
+                else:
+                    self._deliver_drill_output(ent, res.name, math.floor(amount))
         self.mined.add(resource)
         ent.status = WORKING
 
@@ -579,8 +585,21 @@ class SimWorld:
             ent.status = OUTPUT_FULL
             return
         ratio = 1.0
+        # Crafting is discrete: a machine consumes whole ingredients and
+        # produces whole items, so a read-back never sees 49.98 plates.
+        affordable = math.inf
+        for ing in recipe.ingredients:
+            affordable = min(affordable, math.floor(self._available(ent, ing.name) / ing.amount))
+        if affordable < 1 and ent.progress < 1:
+            ent.status = NO_INGREDIENTS
+            return
+        wanted = speed / recipe.energy * dt
+        allowed = max(0.0, min(wanted, affordable - ent.progress))
+        if allowed <= 1e-12:
+            ent.status = OUTPUT_FULL if affordable >= 1 else NO_INGREDIENTS
+            return
         if energy_kind == "burner":
-            ratio = self._burn(ent, energy_usage * dt)
+            ratio = self._burn(ent, energy_usage * dt * (allowed / wanted))
             if ratio <= 1e-9:
                 ent.status = NO_FUEL
                 return
@@ -589,25 +608,22 @@ class SimWorld:
             if ratio <= 1e-9:
                 ent.status = NO_POWER
                 return
-        crafts = speed / recipe.energy * dt * ratio
-        for ing in recipe.ingredients:
-            have = self._available(ent, ing.name)
-            crafts = min(crafts, have / ing.amount)
-        if crafts <= 1e-9:
-            ent.status = NO_INGREDIENTS
-            return
-        for ing in recipe.ingredients:
-            self._consume(ent, ing.name, crafts * ing.amount)
-        if silo:
-            ent.progress += crafts
-            whole = math.floor(ent.progress)
-            if whole:
-                ent.progress -= whole
-                ent.rocket_parts = min(silo["rocket_parts_required"], ent.rocket_parts + int(whole))
-                self.production["rocket-part"] = self.production.get("rocket-part", 0.0) + whole
-        else:
-            for res in recipe.results:
-                self._produce(ent, res.name, crafts * res.amount)
+        ent.progress += allowed * ratio
+        while ent.progress >= 1.0:
+            for ing in recipe.ingredients:
+                if self._available(ent, ing.name) < ing.amount:
+                    ent.progress = 0.0
+                    ent.status = NO_INGREDIENTS
+                    return
+            for ing in recipe.ingredients:
+                self._consume(ent, ing.name, ing.amount)
+            ent.progress -= 1.0
+            if silo:
+                ent.rocket_parts = min(silo["rocket_parts_required"], ent.rocket_parts + 1)
+                self.production["rocket-part"] = self.production.get("rocket-part", 0.0) + 1
+            else:
+                for res in recipe.results:
+                    self._produce(ent, res.name, res.amount)
         ent.status = WORKING
 
     def _run_lab(self, ent: SimEntity, dt: float) -> None:
@@ -691,8 +707,7 @@ class SimWorld:
                 )
                 continue
             if ent.connected and self.is_container(ent.name):
-                cap = self.container_capacity(ent.name)
-                contents = self._bus_window(cap)
+                contents = self._bus_window(self.container_slots(ent.name))
             else:
                 contents = {
                     k: int(v)
@@ -723,17 +738,21 @@ class SimWorld:
             production=dict(self.production),
         )
 
-    def _bus_window(self, cap: float) -> dict[str, int]:
-        """What a connected chest shows of the shared pool, within its capacity."""
+    def _bus_window(self, slots: int) -> dict[str, int]:
+        """What a connected chest shows of the shared pool.
+
+        One slot per item kind, one stack deep, like a chest an inserter keeps
+        topped up: a chest next to the bus sees a little of everything rather
+        than being filled to the brim by whatever is most plentiful.
+        """
         out: dict[str, int] = {}
-        left = cap
-        for item, amount in sorted(self.bus.items(), key=lambda kv: (-kv[1], kv[0])):
-            if left <= 0:
+        for item, amount in sorted(self.bus.items()):
+            if len(out) >= slots:
                 break
-            take = min(amount, left)
-            if int(take) > 0:
-                out[item] = int(take)
-            left -= take
+            stack = self.gd.items.get(item, {}).get("stack_size", 50)
+            held = int(min(amount, stack))
+            if held > 0:
+                out[item] = held
         return out
 
     # -- actions (the backend protocol) ------------------------------------
@@ -778,7 +797,12 @@ class SimWorld:
 
     def do_mine_resource(self, step: Step) -> str:
         name, count = step.params["resource"], int(step.params["count"])
-        tile = self.map.nearest(name, self.x, self.y)
+        if "x" in step.params:
+            tile = (int(math.floor(step.params["x"])), int(math.floor(step.params["y"])))
+            if self.map.resource_at(tile) != name:
+                tile = self.map.nearest(name, self.x, self.y)
+        else:
+            tile = self.map.nearest(name, self.x, self.y)
         if tile is None:
             raise BackendError(f"no {name} on this map")
         reach = self.gd.character.resource_reach_distance + 1.0

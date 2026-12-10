@@ -22,10 +22,12 @@ from live.state import (  # noqa: E402
     VTableIndex,
     aggregate_inventory,
     chunk_range,
+    decode_slots,
     decode_stacks,
     fixed_to_tiles,
     load_offsets,
     parse_direction_getter,
+    scan_inventory_offsets,
     vtable_class,
 )
 
@@ -199,4 +201,37 @@ def test_snapshot_as_dict():
         "y": 4.0,
         "direction": None,
         "recipe": None,
+        "contents": None,
+        "fuel": None,
     }
+
+
+def test_decode_slots_keeps_the_grid_index():
+    raw = bytearray(5 * SLOT_BYTES)
+    struct.pack_into("<IHB", raw, 0, 7, 11, 1)  # slot 0: 7x item 11
+    struct.pack_into("<IHB", raw, 3 * SLOT_BYTES, 50, 22, 1)  # slot 3: 50x item 22
+    slots = decode_slots(bytes(raw))
+    assert slots == [(0, 11, 7, 1), (3, 22, 50, 1)]
+
+
+def test_decode_slots_ignores_a_trailing_partial_stack():
+    raw = bytearray(SLOT_BYTES + 7)
+    struct.pack_into("<IHB", raw, 0, 1, 5, 1)
+    assert decode_slots(bytes(raw)) == [(0, 5, 1, 1)]
+
+
+def test_scan_inventory_offsets_finds_embedded_inventories():
+    base = 0x5000_0000
+    vtables = {0x1000: "Furnace", 0x2000: "Inventory", 0x3000: "InventoryWithFilters"}
+
+    def class_of(rel):
+        return vtables.get(rel)
+
+    blob = bytearray(0x40)
+    struct.pack_into("<Q", blob, 0x00, base + 0x1000)  # the entity's own vptr
+    struct.pack_into("<Q", blob, 0x10, base + 0x2000)  # an Inventory at +0x10
+    struct.pack_into("<Q", blob, 0x20, 0x41)  # not a pointer
+    struct.pack_into("<Q", blob, 0x28, base + 0x3000)  # another at +0x28
+    struct.pack_into("<Q", blob, 0x30, 1 << 50)  # non-canonical, rejected
+    assert scan_inventory_offsets(bytes(blob), class_of, base) == [0x10, 0x28]
+    assert scan_inventory_offsets(b"", class_of, base) == []

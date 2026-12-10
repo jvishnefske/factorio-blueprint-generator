@@ -73,6 +73,15 @@ RECIPE_ID_OFF = 0x216  # CraftingMachine+0x216 = u16 recipe id (0 = none)
 # Only these two are validated against the oracle (live/STATE.md R2).
 RECIPE_CLASSES = frozenset({"Furnace", "AssemblingMachine"})
 
+# Entity inventories are embedded Inventory objects, found by their vtable:
+# every one of them has a vptr into a _ZTV...Inventory... table, the heap
+# ItemStack array at +8 with its u64 slot count at array-8, exactly like the
+# character's main inventory (R1). Scanning the first ENT_SCAN_BYTES of an
+# entity for those vptrs locates them without knowing each class's layout.
+ENT_SCAN_BYTES = 0x400
+INVENTORY_VTABLE_HINT = "Inventory"
+FUEL_SLOTS_MAX = 3  # a burner's fuel inventory is one or two slots
+
 FIXED_SCALE = 256.0  # MapPosition fixed-point: tiles x 256
 PTR_MAX = 1 << 47  # canonical user-space pointers; anything above is garbage
 
@@ -97,6 +106,40 @@ def decode_stacks(raw: bytes) -> list[tuple[int, int, int]]:
         if item_id:
             out.append((item_id, count, quality))
     return out
+
+
+def decode_slots(raw: bytes) -> list[tuple[int, int, int, int]]:
+    """Raw ItemStack array bytes -> [(slot index, item id, count, quality)].
+
+    Keeping the slot index is what lets the bot click a *known* item in the
+    inventory GUI: the index is the slot's position in the grid, so a decoded
+    index maps straight to a pixel (DESIGN.md lesson 4 - crafted items merge
+    into existing stacks, so slot bookkeeping by hand is a lie).
+    """
+    out = []
+    for index, off in enumerate(range(0, len(raw) - SLOT_BYTES + 1, SLOT_BYTES)):
+        count, item_id, quality = struct.unpack_from("<IHB", raw, off)
+        if item_id:
+            out.append((index, item_id, count, quality))
+    return out
+
+
+def scan_inventory_offsets(blob: bytes, class_of, base: int) -> list[int]:
+    """Byte offsets in an entity that hold an embedded Inventory object.
+
+    `class_of` maps a file-relative vtable address to a class name (the
+    VTableIndex lookup); anything whose class name contains "Inventory"
+    counts. Pure, so it is unit-testable without a game.
+    """
+    offsets = []
+    for off in range(0, max(0, len(blob) - 8), 8):
+        (vptr,) = struct.unpack_from("<Q", blob, off)
+        if not _plausible_ptr(vptr):
+            continue
+        name = class_of(vptr - base)
+        if name and INVENTORY_VTABLE_HINT in name:
+            offsets.append(off)
+    return offsets
 
 
 def aggregate_inventory(stacks: list[tuple[int, int, int]], name_of) -> dict[str, int]:
@@ -257,6 +300,10 @@ class EntityView:
     y: float
     direction: int | None = None
     recipe: str | None = None
+    # name -> count across the entity's own inventories; None when they were
+    # not read (snapshot(contents=False)) or could not be decoded.
+    contents: dict[str, int] | None = None
+    fuel: dict[str, int] | None = None
 
     def as_dict(self) -> dict:
         return {
@@ -266,6 +313,8 @@ class EntityView:
             "y": self.y,
             "direction": self.direction,
             "recipe": self.recipe,
+            "contents": self.contents,
+            "fuel": self.fuel,
         }
 
 
@@ -330,6 +379,8 @@ class State:
         self._proto_name_cache: dict[int, str | None] = {}
         # class vptr -> (class name, direction byte offset | None, unknown-getter flag)
         self._class_cache: dict[int, tuple[str, int | None, bool]] = {}
+        self._inv_offsets: dict[int, list[int]] = {}
+        self._fuels: frozenset[str] | None = None
 
     # -- construction ----------------------------------------------------------
 
@@ -507,6 +558,103 @@ class State:
         """Main inventory as name -> total count."""
         return aggregate_inventory(self.read_inventory_raw(), self.item_name)
 
+    def read_slots(self) -> dict[int, tuple[str, int]]:
+        """Occupied main-inventory slots as index -> (item name, count).
+
+        The index is the slot's place in the GUI grid, which is how an action
+        can pick a *known* item instead of guessing which slot it landed in.
+        """
+        char = self._read_u64(self.controller + CONTROLLER_CHARACTER_OFF)
+        if not char:
+            raise RuntimeError("no character (controller holds a null Character*)")
+        arr = self._read_u64(char + CHARACTER_MAIN_INV_OFF + INV_SLOTS_OFF)
+        if not arr:
+            return {}
+        n = self._read_u64(arr - 8)
+        if not 0 < n <= MAX_SLOTS:
+            raise RuntimeError(f"implausible inventory slot count {n}")
+        slots = decode_slots(self._read(arr, n * SLOT_BYTES))
+        out: dict[int, tuple[str, int]] = {}
+        for index, item_id, count, _quality in slots:
+            name = self.item_name(item_id) or f"item#{item_id}"
+            out[index] = (name, count)
+        return out
+
+    def slot_of(self, item: str) -> int | None:
+        """Lowest main-inventory slot index holding `item` (None if absent)."""
+        for index, (name, count) in sorted(self.read_slots().items()):
+            if name == item and count > 0:
+                return index
+        return None
+
+    # -- entity inventories (insert/take/fuel read-back) ----------------------
+
+    def inventory_offsets(self, ptr: int, vptr: int) -> list[int]:
+        """Embedded-Inventory offsets for this entity's class, cached per class."""
+        cached = self._inv_offsets.get(vptr)
+        if cached is not None:
+            return cached
+        try:
+            blob = self._read(ptr, ENT_SCAN_BYTES)
+        except OSError:
+            return []
+        offsets = scan_inventory_offsets(blob, self.vtables.lookup, self.base)
+        self._inv_offsets[vptr] = offsets
+        return offsets
+
+    def read_entity_inventories(self, ptr: int, vptr: int) -> list[tuple[int, dict[str, int]]]:
+        """[(offset, name -> count)] for every inventory this entity holds."""
+        out: list[tuple[int, dict[str, int]]] = []
+        for off in self.inventory_offsets(ptr, vptr):
+            try:
+                arr = self._read_u64(ptr + off + INV_SLOTS_OFF)
+                if not arr:
+                    out.append((off, {}))
+                    continue
+                n = self._read_u64(arr - 8)
+                if not 0 < n <= MAX_SLOTS:
+                    continue
+                stacks = decode_stacks(self._read(arr, n * SLOT_BYTES))
+            except OSError:
+                continue
+            out.append((off, aggregate_inventory(stacks, self.item_name)))
+        return out
+
+    def entity_contents(self, ptr: int, vptr: int) -> tuple[dict[str, int], dict[str, int]]:
+        """(everything the entity holds, just its fuel).
+
+        The fuel inventory is not labelled in memory, so it is identified the
+        way the game's own layout implies: a one- or two-slot inventory whose
+        items have a fuel value.
+        """
+        contents: dict[str, int] = {}
+        fuel: dict[str, int] = {}
+        for off in self.inventory_offsets(ptr, vptr):
+            try:
+                arr = self._read_u64(ptr + off + INV_SLOTS_OFF)
+                if not arr:
+                    continue
+                n = self._read_u64(arr - 8)
+                if not 0 < n <= MAX_SLOTS:
+                    continue
+                stacks = decode_stacks(self._read(arr, n * SLOT_BYTES))
+            except OSError:
+                continue
+            items = aggregate_inventory(stacks, self.item_name)
+            for name, count in items.items():
+                contents[name] = contents.get(name, 0) + count
+            if n <= FUEL_SLOTS_MAX and items and all(self.is_fuel(i) for i in items):
+                for name, count in items.items():
+                    fuel[name] = fuel.get(name, 0) + count
+        return contents, fuel
+
+    def is_fuel(self, item: str) -> bool:
+        if self._fuels is None:
+            from factorio_bot import gamedata
+
+            self._fuels = frozenset(gamedata.load().fuels)
+        return item in self._fuels
+
     # -- R2: entities ------------------------------------------------------------
 
     def _class_of(self, vptr: int) -> tuple[str, int | None, bool]:
@@ -526,7 +674,7 @@ class State:
         self._class_cache[vptr] = entry
         return entry
 
-    def decode_entity(self, ptr: int) -> EntityView | None:
+    def decode_entity(self, ptr: int, contents_too: bool = False) -> EntityView | None:
         """Decode one entity; None when the read smells like a stale pointer."""
         try:
             head = self._read(ptr, ENT_HEAD_BYTES)
@@ -555,6 +703,9 @@ class State:
                 return None
             if rid:
                 recipe = self.recipe_name(rid)
+        contents = fuel = None
+        if contents_too:
+            contents, fuel = self.entity_contents(ptr, vptr)
         return EntityView(
             ptr=ptr,
             cls=cls_name,
@@ -563,6 +714,8 @@ class State:
             y=fixed_to_tiles(ry),
             direction=direction,
             recipe=recipe,
+            contents=contents,
+            fuel=fuel,
         )
 
     def _read_many(self, reqs: list[tuple[int, int]]) -> list[bytes | None]:
@@ -630,8 +783,14 @@ class State:
             frontier = nxt
         return entities
 
-    def entities_near(self, x: float, y: float, radius: float) -> list[EntityView]:
-        """Entities whose center lies within `radius` tiles of (x, y)."""
+    def entities_near(
+        self, x: float, y: float, radius: float, contents: bool = False
+    ) -> list[EntityView]:
+        """Entities whose center lies within `radius` tiles of (x, y).
+
+        With `contents`, each entity's own inventories are decoded too, which
+        is what makes an insert/take/fuel action verifiable by read-back.
+        """
         xs, ys = chunk_range(x, y, radius)
         ptrs = sorted(self._collect_entity_ptrs(xs, ys))
         heads = self._read_many([(p, ENT_HEAD_BYTES) for p in ptrs])
@@ -677,16 +836,32 @@ class State:
                     rid = 0
                 if rid:
                     recipe = self.recipe_name(rid)
+            held = held_fuel = None
+            if contents:
+                held, held_fuel = self.entity_contents(ptr, vptr)
             out.append(
                 EntityView(
-                    ptr=ptr, cls=cls_name, name=name, x=ex, y=ey, direction=direction, recipe=recipe
+                    ptr=ptr,
+                    cls=cls_name,
+                    name=name,
+                    x=ex,
+                    y=ey,
+                    direction=direction,
+                    recipe=recipe,
+                    contents=held,
+                    fuel=held_fuel,
                 )
             )
         return out
 
     # -- the M0 call -------------------------------------------------------------
 
-    def snapshot(self, radius: float = 32.0, center: tuple[float, float] | None = None):
+    def snapshot(
+        self,
+        radius: float = 32.0,
+        center: tuple[float, float] | None = None,
+        contents: bool = False,
+    ):
         """Inventory + entities within `radius` + position + tick, in one call."""
         tick = self.tick.read() if self.tick is not None else None
         if center is None:
@@ -700,5 +875,5 @@ class State:
             x=x,
             y=y,
             inventory=self.read_inventory(),
-            entities=self.entities_near(x, y, radius),
+            entities=self.entities_near(x, y, radius, contents=contents),
         )
