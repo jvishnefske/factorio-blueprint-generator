@@ -1,9 +1,12 @@
 # Roadmap: from first plates to rocket launch (achievements on)
 
-Status: analysis, written 2026-12-09 on branch `tick-mover`. Nothing here is a claim that
-the bot can do these things today. "Verified" means checked live or by test, "assumed"
-means not yet checked. Companion docs: `live/DESIGN.md` (what exists), `live/MOVER.md`,
-`live/WALKMEM.md`, top-level `DESIGN.md` (planner).
+Status: written 2026-12-09, updated 2026-12-10 after the mission compiler, the execution
+engine and the offline model landed (branch `speedrun-executor`). Nothing here is a claim
+that the bot can do these things today. "Verified" means checked live or by test;
+"offline" means executed against the model in `live/simworld.py`, which idealises
+logistics; "assumed" means not yet checked. Companion docs: `live/SPEEDRUN.md` (the
+engine), `live/DESIGN.md` (what exists), `live/MOVER.md`, `live/WALKMEM.md`, top-level
+`DESIGN.md` (planner).
 
 ## 1. Goal and constraints
 
@@ -25,7 +28,8 @@ on a rocket; in Space Age the launch also carries cargo to a platform. Assumed: 
 | Layer | State |
 |---|---|
 | Planner (`factorio_bot`): tech state, LP/solver, belt layout, blueprint string, research plan to `rocket-silo` | Exists, unit-tested, headless e2e verifier (`verify/e2e.py`) exists. The LP handles oil, cracking and fluids; with per-planet resources (added 2026-12-10) a Nauvis plan makes its own sulfuric acid instead of importing Vulcanus'. The *layout* engine still cannot route pipes. |
-| Mission compiler + execution engine (`live/mission.py`, `live/engine.py`, `live/compiler.py`) | **New (2026-12-10).** A plan compiles to an ordered mission of individually verified steps; the engine observes, acts, observes again and verifies, with bounded retries, a journal and resume. The full run (M1..M10) compiles to 4974 steps. See `live/SPEEDRUN.md`. |
+| Mission compiler + execution engine (`live/mission.py`, `live/engine.py`, `live/compiler.py`) | **New (2026-12-10).** A plan compiles to an ordered mission of individually verified steps; the engine observes, acts, observes again and verifies, with bounded retries, a journal and resume. The full run (M1..M10) compiles to ~8900 steps, of which 8753 execute verified offline.
+See `live/SPEEDRUN.md`. |
 | Offline model (`live/simworld.py`) | **New.** The same mission executed against a model built from the prototype data, in minutes instead of hours. Idealises logistics (one item pool, one pool per fluid, bounded machine input buffers); everything else - fuel in joules, craft times, research costs, trigger techs, the silo's 50 parts - comes from the data. |
 | Boot, input, vision (`driver`, `fastinput`) | Verified: boot, intro dismissal, XTEST input, pixel-verified GUI states. |
 | Sensing (`ticksensor`, `poselock`, `walkmem`) | Verified: tick, position, tiles and collision at about 1 us/tile. |
@@ -34,10 +38,12 @@ on a rocket; in Space Age the launch also carries cargo to a platform. Assumed: 
 | Knowledge of world state | Inventory (with slot indices) and entities come from the M0 memory reader (`live/state.py`): a full snapshot in under 5 ms, validated 988/988 against the oracle. Entity *inventories* are now decoded too (embedded `Inventory` objects, found by their vtable), which is what makes insert/take/fuel verifiable - live-unvalidated so far. Research state, entity status and blueprint *ghosts* are still oracle-only (autosave copy, about 2 min latency). |
 
 Summary: movement, low-level sensing, read-only world state and single-entity placement are
-good. The missing executor is built and proven offline end to end; what is unproven is the
-live GUI choreography for entity configuration (recipes, research, blueprint import) and
-everything blueprint-scale still waits for `construction-robotics` - which, newly measured,
-costs chemical science, so it cannot happen before M8.
+good. The missing executor is built: the whole run compiles, and everything through M8 plus
+the blueprint milestone executes verified against the model. What is unproven is the live
+GUI choreography for entity configuration (recipes, research, blueprint import), the last
+stretch of the end game offline (the hand-craft plate budget), and the reliability of the
+sensor locks over hours. Everything blueprint-scale still waits for `construction-robotics`
+- which, newly measured, costs chemical science, so it cannot happen before M8.
 
 ## 3. Analysis: what a full run needs that we do not have
 

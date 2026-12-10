@@ -379,7 +379,6 @@ class Compiler:
         # own, so later milestones only have to fuel them and take the output.
         self.pairs: list[tuple[tuple[float, float], tuple[float, float], str]] = []
         self.furnace_pool: dict[str, list[tuple[float, float]]] = {}
-        self.lab_sites: list[tuple[float, float]] = []
         self.rocket_modules: list[Module] = []
         self.has_roboport = False
         # Mining capacity already installed, per resource, so a later
@@ -1194,7 +1193,6 @@ class Compiler:
             "m3-first-research",
             [m.researched("automation"), m.researched("electric-mining-drill")],
         )
-        self.lab_sites = [lab]
 
     def _shore_site(self) -> tuple[int, int]:
         """A land tile touching water with room beside it for a steam plant."""
@@ -1557,11 +1555,6 @@ class Compiler:
             self._bus_chest = self.place(chest, tile, connected=True, tag="bus")
         return self._bus_chest
 
-    def lab_farm(self, labs: int) -> None:
-        mod = self.module_from_lines("labs", [(None, "lab", labs)])
-        self.build_module(mod, near=self.pos)
-        self.notes.append(f"lab farm: {labs} labs")
-
     # -- research driving -------------------------------------------------
 
     def research_available(self, plan, packs: set[str]) -> list[str]:
@@ -1680,7 +1673,6 @@ class Compiler:
             self.build_module(mod, near=(chest[0] + 10, chest[1] - 30))
         self.build_module(red, near=(chest[0] + 10, chest[1]))
         self.build_module(labs, near=(chest[0] + 10, chest[1] + 30))
-        self.lab_sites = [(e.x + labs.origin[0], e.y + labs.origin[1]) for e in labs.entities]
         self.wait_for(
             [m.entity_contains(chest[0], chest[1], "automation-science-pack", 20)],
             timeout=3600.0,
