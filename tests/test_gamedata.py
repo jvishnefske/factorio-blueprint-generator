@@ -52,3 +52,79 @@ def test_kit_tables_present():
     assert gd.poles["medium-electric-pole"]["supply_area"] == 3.5
     assert gd.chests["requester-chest"]["logistic_mode"] == "requester"
     assert gd.pipes["pipe_to_ground"]["pipe-to-ground"]["max_distance"] == 10
+
+
+def test_character_capabilities():
+    gd = gamedata.load()
+    char = gd.character
+    assert char.mining_speed == 0.5
+    assert char.inventory_size == 80
+    assert char.build_distance == 10
+    assert "crafting" in char.crafting_categories
+    assert "electronics" in char.crafting_categories
+    # Smelting and chemistry are machine-only: the character cannot hand-craft them.
+    assert "smelting" not in char.crafting_categories
+    assert gd.hand_craftable("stone-furnace")
+    assert gd.hand_craftable("electronic-circuit")
+    assert not gd.hand_craftable("iron-plate")
+    assert not gd.hand_craftable("plastic-bar")
+    assert not gd.hand_craftable("nope-not-a-recipe")
+
+
+def test_fuels_and_fluid_thermodynamics():
+    gd = gamedata.load()
+    assert gd.fuel_value("coal") == 4e6
+    assert gd.fuel_value("wood") == 2e6
+    assert gd.fuel_value("rocket-fuel") == 100e6
+    assert gd.fuel_value("iron-plate") == 0
+    assert gd.fuel_category("coal") == "chemical"
+    assert gd.fuel_category("iron-plate") is None
+    # Derived from prototypes alone, these must reproduce the known vanilla values.
+    assert gd.generator_power("steam-engine") == 900_000
+    assert gd.boiler_output_per_sec("boiler") == 60
+    assert gd.generator_power("not-a-generator") == 0.0
+    assert gd.boiler_output_per_sec("not-a-boiler") == 0.0
+
+
+def test_minables_cover_resources_trees_and_rocks():
+    gd = gamedata.load()
+    ore = gd.minables["iron-ore"]
+    assert ore.section == "resource" and ore.category == "basic-solid"
+    assert ore.mining_time == 1 and ore.amount("iron-ore") == 1
+    assert gd.minables["crude-oil"].category == "basic-fluid"
+    assert gd.mining_yield("tree-01", "wood") == 4
+    assert gd.mining_yield("big-rock", "stone") == 20
+    # huge-rock yields a min/max range, averaged by the extractor
+    assert gd.mining_yield("huge-rock", "coal") == 37
+    assert gd.mining_yield("iron-ore", "copper-ore") == 0
+    assert gd.mining_yield("not-an-entity", "stone") == 0
+
+
+def test_entity_table_has_footprints_and_placing_items():
+    gd = gamedata.load()
+    silo = gd.entities["rocket-silo"]
+    assert (silo.width, silo.height) == (9, 9)
+    assert silo.item == "rocket-silo" and silo.section == "rocket-silo"
+    assert gd.entity_size("boiler") == (3, 2)
+    assert gd.entity_size("steam-engine") == (3, 5)
+    assert gd.entity_size("lab") == (3, 3)
+    assert gd.entity_size("transport-belt") == (1, 1)
+    assert gd.entity_size("character") == (1, 1)  # not placeable: default
+    chest = gd.entities["wooden-chest"]
+    assert chest.inventory_size == 16
+    drill = gd.entities["burner-mining-drill"]
+    assert drill.energy == "burner" and "chemical" in drill.fuel_categories
+
+
+def test_power_and_silo_tables():
+    gd = gamedata.load()
+    assert gd.drills["burner-mining-drill"]["mining_speed"] == 0.25
+    assert gd.drills["electric-mining-drill"]["mining_speed"] == 0.5
+    assert gd.drills["electric-mining-drill"]["resource_categories"] == ["basic-solid"]
+    assert gd.boilers["boiler"]["output_fluid"] == "steam"
+    assert gd.generators["steam-engine"]["fluid"] == "steam"
+    assert gd.offshore_pumps["offshore-pump"]["pumping_speed"] == 20
+    assert gd.solar_panels["solar-panel"]["production"] == 60_000
+    silo = gd.silos["rocket-silo"]
+    assert silo["rocket_parts_required"] == 50
+    assert silo["fixed_recipe"] == "rocket-part"

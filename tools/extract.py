@@ -56,6 +56,37 @@ def _watts(energy_str):
     return float(s)
 
 
+_ENERGY_UNITS = {"j": 1, "kj": 1e3, "mj": 1e6, "gj": 1e9, "tj": 1e12}
+
+
+def _joules(energy_str):
+    """ "4MJ" / "0.2kJ" / "1.21GJ" -> joules."""
+    if not energy_str:
+        return 0.0
+    s = str(energy_str).strip().lower()
+    for unit, mult in sorted(_ENERGY_UNITS.items(), key=lambda kv: -len(kv[0])):
+        if s.endswith(unit):
+            return float(s[: -len(unit)]) * mult
+    return float(s)
+
+
+def _minable(proto):
+    """Normalized minable spec, or None when the entity cannot be mined."""
+    minable = proto.get("minable")
+    if not minable:
+        return None
+    results = minable.get("results") or []
+    if minable.get("result"):
+        results = [
+            *results,
+            {"name": minable["result"], "amount": minable.get("count", 1)},
+        ]
+    return {
+        "mining_time": minable.get("mining_time", 0.5),
+        "results": _norm_results(results),
+    }
+
+
 def _fluid_ports(proto):
     """[{flow, x, y, dir}] in tile offsets from entity center, direction 0/4/8/12."""
     ports = []
@@ -266,6 +297,170 @@ def extract(raw):
             "height": _tiles(proto["collision_box"], 1),
         }
     out["labs"] = labs
+
+    # ---- the character: what it can hand-craft, mine and reach ----
+    char = raw.get("character", {}).get("character", {})
+    out["character"] = {
+        "crafting_categories": char.get("crafting_categories", ["crafting"]),
+        "mining_categories": char.get("mining_categories", ["basic-solid"]),
+        "mining_speed": char.get("mining_speed", 0.5),
+        "inventory_size": char.get("inventory_size", 80),
+        "build_distance": char.get("build_distance", 10),
+        "reach_distance": char.get("reach_distance", 10),
+        "resource_reach_distance": char.get("resource_reach_distance", 2.75),
+        "running_speed": char.get("running_speed", 0.15),
+    }
+
+    # ---- fuels: joules per item, by fuel category ----
+    fuels = {}
+    for name, item in items.items():
+        if item.get("fuel_value"):
+            fuels[name] = {
+                "value": _joules(item["fuel_value"]),
+                "category": item.get("fuel_category", "chemical"),
+            }
+    out["fuels"] = fuels
+
+    # ---- fluid thermodynamics (boiler/generator math) ----
+    out["fluid_props"] = {
+        name: {
+            "heat_capacity": _joules(proto.get("heat_capacity", 0)),
+            "default_temperature": proto.get("default_temperature", 15),
+            "max_temperature": proto.get("max_temperature", proto.get("default_temperature", 15)),
+            "fuel_value": _joules(proto.get("fuel_value", 0)),
+        }
+        for name, proto in raw.get("fluid", {}).items()
+    }
+
+    # ---- what the map hands out when mined (resources, trees, rocks) ----
+    minables = {}
+    for section in ("resource", "tree", "simple-entity", "plant", "fish"):
+        for name, proto in raw.get(section, {}).items():
+            spec = _minable(proto)
+            if not spec:
+                continue
+            spec["section"] = section
+            if section == "resource":
+                spec["category"] = proto.get("category", "basic-solid")
+                spec["infinite"] = proto.get("infinite", False)
+            minables[name] = spec
+    out["minables"] = minables
+
+    # ---- every entity an item can place: footprint, placing item, minable ----
+    place_result_items = {
+        entry["place_result"]: name for name, entry in items.items() if "place_result" in entry
+    }
+    entities = {}
+    for section, protos in raw.items():
+        if not isinstance(protos, dict):
+            continue
+        for name, proto in protos.items():
+            if not isinstance(proto, dict) or "collision_box" not in proto:
+                continue
+            if name not in place_result_items:
+                continue
+            entry = {
+                "section": section,
+                "item": place_result_items[name],
+                "width": _tiles(proto["collision_box"], 0),
+                "height": _tiles(proto["collision_box"], 1),
+            }
+            spec = _minable(proto)
+            if spec:
+                entry["mining_time"] = spec["mining_time"]
+            if proto.get("inventory_size"):
+                entry["inventory_size"] = proto["inventory_size"]
+            energy = proto.get("energy_source", {})
+            if energy.get("type"):
+                entry["energy"] = energy["type"]
+                if energy.get("fuel_categories"):
+                    entry["fuel_categories"] = energy["fuel_categories"]
+            if proto.get("energy_usage"):
+                entry["energy_usage"] = _watts(proto["energy_usage"])
+            entities[name] = entry
+    out["entities"] = entities
+
+    # ---- mining drills ----
+    drills = {}
+    for name, proto in raw.get("mining-drill", {}).items():
+        source = proto.get("energy_source", {})
+        drills[name] = {
+            "mining_speed": proto.get("mining_speed", 0.5),
+            "resource_categories": proto.get("resource_categories", []),
+            "energy": source.get("type", "electric"),
+            "energy_usage": _watts(proto.get("energy_usage")),
+            "fuel_categories": source.get("fuel_categories", []),
+            "module_slots": proto.get("module_slots", 0) or 0,
+            "width": _tiles(proto["collision_box"], 0),
+            "height": _tiles(proto["collision_box"], 1),
+            "output_offset": proto.get("vector_to_place_result", [0, 0]),
+        }
+    out["drills"] = drills
+
+    # ---- steam power chain ----
+    boilers = {}
+    for name, proto in raw.get("boiler", {}).items():
+        source = proto.get("energy_source", {})
+        boilers[name] = {
+            "energy_consumption": _watts(proto.get("energy_consumption")),
+            "target_temperature": proto.get("target_temperature", 165),
+            "energy": source.get("type", "burner"),
+            "fuel_categories": source.get("fuel_categories", []),
+            "input_fluid": (proto.get("fluid_box") or {}).get("filter"),
+            "output_fluid": (proto.get("output_fluid_box") or {}).get("filter"),
+            "width": _tiles(proto["collision_box"], 0),
+            "height": _tiles(proto["collision_box"], 1),
+        }
+    out["boilers"] = boilers
+
+    generators = {}
+    for name, proto in raw.get("generator", {}).items():
+        box = proto.get("fluid_box") or {}
+        generators[name] = {
+            "fluid": box.get("filter"),
+            "fluid_usage_per_tick": proto.get("fluid_usage_per_tick", 0),
+            "effectivity": proto.get("effectivity", 1),
+            "maximum_temperature": proto.get("maximum_temperature", 165),
+            "minimum_temperature": box.get("minimum_temperature", 0),
+            "width": _tiles(proto["collision_box"], 0),
+            "height": _tiles(proto["collision_box"], 1),
+        }
+    out["generators"] = generators
+
+    out["offshore_pumps"] = {
+        name: {
+            "pumping_speed": proto.get("pumping_speed", 0),
+            "fluid": (proto.get("fluid_box") or {}).get("filter", "water"),
+            "width": _tiles(proto["collision_box"], 0),
+            "height": _tiles(proto["collision_box"], 1),
+        }
+        for name, proto in raw.get("offshore-pump", {}).items()
+    }
+
+    out["solar_panels"] = {
+        name: {
+            "production": _watts(proto.get("production")),
+            "width": _tiles(proto["collision_box"], 0),
+            "height": _tiles(proto["collision_box"], 1),
+        }
+        for name, proto in raw.get("solar-panel", {}).items()
+    }
+
+    # ---- rocket silos (the finish line) ----
+    out["silos"] = {
+        name: {
+            "rocket_parts_required": proto.get("rocket_parts_required", 50),
+            "fixed_recipe": proto.get("fixed_recipe"),
+            "categories": proto.get("crafting_categories", []),
+            "speed": proto.get("crafting_speed", 1),
+            "energy_usage": _watts(proto.get("energy_usage")),
+            "active_energy_usage": _watts(proto.get("active_energy_usage")),
+            "module_slots": proto.get("module_slots", 0) or 0,
+            "width": _tiles(proto["collision_box"], 0),
+            "height": _tiles(proto["collision_box"], 1),
+        }
+        for name, proto in raw.get("rocket-silo", {}).items()
+    }
 
     # ---- technologies ----
     techs = {}
