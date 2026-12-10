@@ -174,11 +174,15 @@ class SimMap:
                     if dx * dx + dy * dy <= radius * radius:
                         resources[(cx + dx, cy + dy)] = name
 
-        blob("iron-ore", 28, -4, 9)
-        blob("copper-ore", -30, 8, 8)
-        blob("coal", 4, 30, 8)
-        blob("stone", 16, -26, 6)
-        blob("crude-oil", 62, 54, 4)
+        # Generous patches on purpose: a real Nauvis start has several of each
+        # within a few hundred tiles, and mining *outposts* (belts or rail from
+        # a far patch) are a roadmap gap - so the model map should not be the
+        # binding constraint when the real map would not be.
+        blob("iron-ore", 28, -4, 15)
+        blob("copper-ore", -34, 8, 13)
+        blob("coal", 4, 34, 14)
+        blob("stone", 20, -30, 10)
+        blob("crude-oil", 70, 60, 6)
         water = {(x, y) for x in range(-70, -54) for y in range(-10, 12)}
         trees = {(rng.randrange(-40, 40), rng.randrange(-40, 40)): "tree-01" for _ in range(300)}
         rocks = {(rng.randrange(-30, 30), rng.randrange(-30, 30)): "big-rock" for _ in range(20)}

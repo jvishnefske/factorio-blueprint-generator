@@ -1291,6 +1291,7 @@ class Compiler:
         self.clear_block(origin[0], origin[1], w, h)
         self.acquire(self.module_items(mod))
         self.modules.append(mod)
+        self.extra_watts += self.module_watts(mod)
         if mod.smelt_recipe:
             self.smelter_built[mod.smelt_recipe] = self.smelter_rate.get(mod.smelt_recipe, 1.0)
         # Stamping a blueprint only helps once there are bots to build the
@@ -1597,16 +1598,26 @@ class Compiler:
 
     POWER_HEADROOM = 1.5  # measured: 1.3 left the factory at 96% satisfaction
 
+    def module_watts(self, mod: Module) -> float:
+        """Electric draw of one module's entities."""
+        watts = 0.0
+        for ent in mod.entities:
+            info = self.gd.entities.get(ent.name)
+            if info is not None and info.energy == "electric":
+                watts += info.energy_usage
+            elif ent.name in self.gd.labs:
+                watts += self.gd.labs[ent.name]["energy_usage"]
+        return watts
+
     def power_for(self, modules: list[Module], extra_watts: float = 0.0) -> float:
-        """Electric draw of these modules plus everything already placed."""
-        watts = extra_watts + self.extra_watts
-        for mod in modules:
-            for ent in mod.entities:
-                info = self.gd.entities.get(ent.name)
-                if info is not None and info.energy == "electric":
-                    watts += info.energy_usage
-                elif ent.name in self.gd.labs:
-                    watts += self.gd.labs[ent.name]["energy_usage"]
+        """Electric draw of these modules *plus everything already built*.
+
+        The accumulated draw is the point: a plant sized only for the module
+        being added now leaves the whole factory brown-out, and in this model
+        inserters are electric too - so a power shortfall starves machines of
+        their ingredients rather than merely slowing them.
+        """
+        watts = extra_watts + self.extra_watts + sum(self.module_watts(m) for m in modules)
         return watts * self.POWER_HEADROOM
 
     # -- M5: red science automated ----------------------------------------
