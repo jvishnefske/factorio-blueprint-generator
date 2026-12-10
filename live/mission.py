@@ -230,6 +230,16 @@ def produced(item: str, at_least: float) -> Condition:
     return Condition("produced", {"item": item, "at_least": at_least})
 
 
+def production_delta(item: str, at_least: float) -> Condition:
+    """How much of `item` was produced since the step started.
+
+    Paired with a ``wait`` step this is a *rate* check: "did the factory make
+    N of these within the step's timeout", which is how the roadmap's
+    "within 15% of plan" exit tests are expressed.
+    """
+    return Condition("production_delta", {"item": item, "at_least": at_least})
+
+
 # -- the evaluator -------------------------------------------------------------
 
 
@@ -345,6 +355,18 @@ def _check_rockets_launched(cond: Condition, after: WorldView, _before) -> Check
     return _no(f"{after.rockets_launched} launched < {want}")
 
 
+def _check_production_delta(cond: Condition, after: WorldView, before: WorldView | None) -> Check:
+    item, want = cond.args["item"], cond.args["at_least"]
+    if after.production is None:
+        return _dunno(f"production stats not observable ({item})")
+    if before is None or before.production is None:
+        return _dunno(f"no baseline production for {item}")
+    delta = after.production.get(item, 0.0) - before.production.get(item, 0.0)
+    if delta >= want:
+        return _ok(f"made {delta:g} {item} (wanted {want:g})")
+    return _no(f"made {delta:g} {item} < {want:g}")
+
+
 def _check_produced(cond: Condition, after: WorldView, _before) -> Check:
     item, want = cond.args["item"], cond.args["at_least"]
     if after.production is None:
@@ -367,6 +389,7 @@ CONDITION_CHECKS = {
     "near": _check_near,
     "rockets_launched": _check_rockets_launched,
     "produced": _check_produced,
+    "production_delta": _check_production_delta,
 }
 
 CONDITION_REQUIRED_ARGS = {
@@ -381,6 +404,7 @@ CONDITION_REQUIRED_ARGS = {
     "near": ("x", "y"),
     "rockets_launched": (),
     "produced": ("item", "at_least"),
+    "production_delta": ("item", "at_least"),
 }
 
 

@@ -291,3 +291,15 @@ def test_worldview_as_dict_round_trips_observability():
     assert data["rockets_launched"] is None
     assert data["entities"][0]["name"] == "lab"
     assert m.WorldView().as_dict()["researched"] is None
+
+
+def test_production_delta_is_a_rate_check():
+    before = view(production={"automation-science-pack": 100.0})
+    after = view(production={"automation-science-pack": 280.0})
+    cond = m.production_delta("automation-science-pack", 150)
+    assert m.evaluate(cond, after, before)
+    assert not m.evaluate(cond, view(production={"automation-science-pack": 200.0}), before)
+    # Unobservable production, or no baseline, is unknown - never a pass.
+    assert m.evaluate(cond, after, view()).verdict is m.Verdict.UNKNOWN
+    assert m.evaluate(cond, view(), before).verdict is m.Verdict.UNKNOWN
+    assert m.evaluate(cond, after).verdict is m.Verdict.UNKNOWN
