@@ -99,7 +99,7 @@ builds every module as individual verified placements until
 ## Where the run actually gets to
 
 Offline, executing the compiled mission against the model (every step
-verified by read-back, `pytest -m slow`):
+verified by read-back, `pytest -m slow` - 2 passed, 1 xfailed in 32 min):
 
 | through | steps | modelled time | result |
 |---|---|---|---|
@@ -112,10 +112,17 @@ verified by read-back, `pytest -m slow`):
 | M4 | +~40 | — | all verified: a blueprint stamped and built by construction bots |
 | M10 | ~8900 | — | **strands in M9** (see below) |
 
-Live, through the same engine: boot, tick lock, pose lock, the M0 reader,
-then **walk, tree mining and crafting verified against memory**; the first
-placement failed with a diagnosis only read-back could give ("found character
-instead" — the compiler had walked onto its own build site), now fixed.
+Live, through the same engine (eight runs, `live/runs/m1/m1-live-runs.json`):
+boot, the tick lock, the pose lock and the M0 attach come up, and **walk, tree
+mining, crafting and placement on the exact target tile verify against
+memory**. Five bugs came out of those runs that no offline run could have
+shown - the character standing on its own build site, a click registering at
+the cursor's previous position, an unverifiable direction assertion on a
+chest, a click mapped from a drifting pose, and right-click inserts doing
+nothing - all fixed, each written up in `live/ROADMAP.md` and DESIGN.md's
+lessons. insert, take, rotate and the furnace recipe read-back have not yet
+run live; the sensor locks are flaky enough (3 of 8 runs lost one) that a
+multi-hour attempt needs them hardened first.
 
 ### The open failure, precisely
 
