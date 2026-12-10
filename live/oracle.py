@@ -61,15 +61,17 @@ local has_character = false
 if p and p.valid and p.character then
   has_character = true
   pos = {x = p.position.x, y = p.position.y}
-  local main = p.character.get_main_inventory()
+else
+  local sp = f.get_spawn_position(s)
+  pos = {x = sp.x, y = sp.y}
+end
+if p and p.valid then
+  local main = p.get_main_inventory()
   if main then
     for _, item in pairs(main.get_contents()) do
       inv[item.name] = (inv[item.name] or 0) + item.count
     end
   end
-else
-  local sp = f.get_spawn_position(s)
-  pos = {x = sp.x, y = sp.y}
 end
 local researched = {}
 for name, tech in pairs(f.technologies) do
@@ -132,11 +134,25 @@ for _, e in pairs(s.find_entities_filtered{area = area, force = "enemy"}) do
     table.insert(nests, {name = e.name, x = e.position.x, y = e.position.y})
   end
 end
+local chars = {}
+for _, e in pairs(s.find_entities_filtered{area = area, type = "character"}) do
+  local cinv = {}
+  local main = e.get_main_inventory()
+  if main then
+    for _, item in pairs(main.get_contents()) do
+      table.insert(cinv, {name = item.name, count = item.count, quality = item.quality})
+    end
+  end
+  table.insert(chars, {x = e.position.x, y = e.position.y, inventory = cinv})
+end
 local built = {}
 for _, e in pairs(s.find_entities_filtered{area = area, force = "player"}) do
   if e.type ~= "character" and e.type ~= "entity-ghost" then
-    local entry = {name = e.name, type = e.type, x = e.position.x, y = e.position.y}
+    local entry = {name = e.name, type = e.type, x = e.position.x, y = e.position.y,
+      direction = e.direction, status = e.status}
     if e.type == "furnace" or e.type == "assembling-machine" then
+      local rec = e.get_recipe()
+      entry.recipe = rec and rec.name or nil
       local out = e.get_output_inventory()
       if out then
         entry.output = {}
@@ -159,6 +175,7 @@ end
 local data = {
   player = {position = pos, inventory = inv, researched = researched,
     has_character = has_character},
+  characters = chars,
   built = built,
   resources = resources,
   trees = trees_out,
@@ -291,6 +308,10 @@ def dump_map(
         "rocks": _as_list(raw.get("rocks")),
         "water": _as_list(raw.get("water")),
         "water_total": int(raw.get("water_total", 0)),
+        "characters": [
+            {**c, "inventory": _as_list(c.get("inventory"))}
+            for c in _as_list(raw.get("characters"))
+        ],
         "crash_site": _as_list(raw.get("crash_site")),
         "cliffs": _as_list(raw.get("cliffs")),
         "nests": _as_list(raw.get("nests")),

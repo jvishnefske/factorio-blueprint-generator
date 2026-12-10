@@ -1,0 +1,449 @@
+{
+  "rounds": [
+    {
+      "round": "r0-baseline",
+      "inv": {
+        "burner-mining-drill": 1,
+        "stone-furnace": 1,
+        "wood": 1,
+        "iron-ore": 25
+      },
+      "mem_occ": [
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_occ": [
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_match": true,
+      "countsensor_iron": 25,
+      "cs_match": true
+    },
+    {
+      "round": "r1-mine",
+      "inv": {
+        "burner-mining-drill": 1,
+        "stone-furnace": 1,
+        "wood": 1,
+        "iron-ore": 27
+      },
+      "mem_occ": [
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_occ": [
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_match": true,
+      "countsensor_iron": 27,
+      "cs_match": true
+    },
+    {
+      "round": "r2-mine",
+      "inv": {
+        "burner-mining-drill": 1,
+        "stone-furnace": 1,
+        "wood": 1,
+        "iron-ore": 30
+      },
+      "mem_occ": [
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_occ": [
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_match": true,
+      "countsensor_iron": 30,
+      "cs_match": true
+    },
+    {
+      "round": "r3-chop",
+      "inv": {
+        "burner-mining-drill": 1,
+        "stone-furnace": 1,
+        "wood": 5,
+        "iron-ore": 30
+      },
+      "mem_occ": [
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_occ": [
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_match": true,
+      "countsensor_iron": 30,
+      "cs_match": true
+    },
+    {
+      "round": "r4-craft-chest",
+      "inv": {
+        "wooden-chest": 1,
+        "burner-mining-drill": 1,
+        "stone-furnace": 1,
+        "wood": 3,
+        "iron-ore": 30
+      },
+      "mem_occ": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_occ": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_match": true,
+      "countsensor_iron": 881754224,
+      "cs_match": false
+    },
+    {
+      "round": "r5-place-chest",
+      "inv": {
+        "burner-mining-drill": 1,
+        "stone-furnace": 1,
+        "wood": 3,
+        "iron-ore": 30
+      },
+      "mem_occ": [
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_occ": [
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_match": true,
+      "countsensor_iron": 893560960,
+      "cs_match": false
+    },
+    {
+      "round": "r6-drop-into-chest",
+      "inv": {
+        "burner-mining-drill": 1,
+        "stone-furnace": 1,
+        "wood": 3
+      },
+      "mem_occ": [
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_occ": [
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_match": true,
+      "countsensor_iron": 882803264,
+      "cs_match": false
+    },
+    {
+      "round": "r7-pickup-chest",
+      "inv": {
+        "wooden-chest": 1,
+        "burner-mining-drill": 1,
+        "stone-furnace": 1,
+        "wood": 3,
+        "iron-ore": 30
+      },
+      "mem_occ": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_occ": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_match": true,
+      "countsensor_iron": 872474016,
+      "cs_match": false
+    },
+    {
+      "round": "r8-chop",
+      "inv": {
+        "wooden-chest": 1,
+        "burner-mining-drill": 1,
+        "stone-furnace": 1,
+        "wood": 7,
+        "iron-ore": 30
+      },
+      "mem_occ": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_occ": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_match": true,
+      "countsensor_iron": 893828032,
+      "cs_match": false
+    },
+    {
+      "round": "r9-craft",
+      "inv": {
+        "wooden-chest": 2,
+        "burner-mining-drill": 1,
+        "stone-furnace": 1,
+        "wood": 5,
+        "iron-ore": 30
+      },
+      "mem_occ": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_occ": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_match": true,
+      "countsensor_iron": 882035952,
+      "cs_match": false
+    },
+    {
+      "round": "r10-mine",
+      "inv": {
+        "wooden-chest": 2,
+        "burner-mining-drill": 1,
+        "stone-furnace": 1,
+        "wood": 5,
+        "iron-ore": 32
+      },
+      "mem_occ": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_occ": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "gui_match": true,
+      "countsensor_iron": 901316864,
+      "cs_match": false
+    }
+  ],
+  "checkpoints": [
+    {
+      "tag": "A-after-mining",
+      "inv": {
+        "burner-mining-drill": 1,
+        "stone-furnace": 1,
+        "wood": 1,
+        "iron-ore": 30
+      },
+      "save": "/tmp/fbot-m0/ckpt/A-after-mining.zip"
+    },
+    {
+      "tag": "B-after-chest-cycle",
+      "inv": {
+        "wooden-chest": 1,
+        "burner-mining-drill": 1,
+        "stone-furnace": 1,
+        "wood": 3,
+        "iron-ore": 30
+      },
+      "save": "/tmp/fbot-m0/ckpt/B-after-chest-cycle.zip"
+    },
+    {
+      "tag": "C-final",
+      "inv": {
+        "wooden-chest": 2,
+        "burner-mining-drill": 1,
+        "stone-furnace": 1,
+        "wood": 5,
+        "iron-ore": 32
+      },
+      "save": "/tmp/fbot-m0/ckpt/C-final.zip"
+    }
+  ],
+  "latency": {
+    "raw_3preads": {
+      "p50_us": 4.81,
+      "p95_us": 11.62,
+      "p99_us": 13.43
+    },
+    "decoded_name_counts": {
+      "p50_us": 19.85,
+      "p95_us": 27.49
+    }
+  }
+}
