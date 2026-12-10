@@ -168,6 +168,17 @@ hit. The original save file's bytes are asserted untouched by oracle runs.
     science never flowed. Inserters topping up four recipes' worth per
     machine - and only while powered - reproduce the real behaviour.
 
+23. **Close the inventory, then let the cursor settle before clicking.**
+    A placement click issued right after the inventory closes registers at
+    the slot the pointer was on, not the target: the item is consumed and
+    the building appears next to the character. Park the cursor on the
+    target, wait ~0.8 s (several llvmpipe frames), *then* press.
+24. **Do not assert a direction on an entity that has none.** A wooden
+    chest's class stores no direction, so the reader returns None and the
+    engine reports the step *unverified* rather than passing it - correct
+    behaviour that shows up as a false alarm if the mission asks for
+    `direction=0` on everything.
+
 ## Next
 
 - **Symbol-based addressing**: the ELF ships a full `.symtab` (191 k symbols,
