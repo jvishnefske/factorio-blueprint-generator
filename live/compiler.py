@@ -1011,9 +1011,19 @@ class Compiler:
             per = rec.result_amount(recipe) or 1
             # Top up this craft's own ingredients first: the projected stock
             # can drift (a shared plate went to another module), and a craft
-            # that runs short strands the whole mission.
+            # that runs short strands the whole mission. For a hand-crafted
+            # intermediate the projection is not trusted at all - crafting a
+            # few spare cables is cheaper than a stranded run.
             for ing in rec.ingredients:
-                self.ensure_item(ing.name, int(math.ceil(ing.amount * times)))
+                need = int(math.ceil(ing.amount * times))
+                if (
+                    ing.name not in SMELTED
+                    and ing.name not in HAND_MINED
+                    and self.gd.hand_craftable(ing.name)
+                ):
+                    self.supply({ing.name: need}, ignore_stock=frozenset({ing.name}))
+                else:
+                    self.ensure_item(ing.name, need)
             self.craft(recipe, int(per * times))
         self.notes.append(f"supply {sorted(targets.items())}")
         return plan
@@ -1162,11 +1172,18 @@ class Compiler:
     # -- modules: a blueprint's worth of entities with a home on the map ---
 
     def module_from_target(
-        self, name: str, target: str, rate: float, inputs: frozenset[str] = frozenset()
+        self,
+        name: str,
+        target: str,
+        rate: float,
+        inputs: frozenset[str] = frozenset(),
+        machine_overrides: dict[str, str] | None = None,
     ) -> Module:
         """A belted block for one product, from the solver and the layout engine."""
         tech = techstate.TechState(gd=self.gd, researched=frozenset(self.researched))
-        plan = solver.solve(self.gd, tech, target, rate, inputs=inputs)
+        plan = solver.solve(
+            self.gd, tech, target, rate, inputs=inputs, machine_overrides=machine_overrides
+        )
         try:
             entities = layout.layout_belts(self.gd, plan)
         except layout.LayoutError as exc:
@@ -1375,7 +1392,15 @@ class Compiler:
     def plate_module(self, plate: str, rate: float, suffix: str = "") -> Module:
         """A dedicated smelting column for one plate, so every furnace in it
         smelts the same thing (and can be configured by feeding it ore)."""
-        mod = self.module_from_target(f"smelting-{plate}{suffix}", plate, rate)
+        # Stone furnaces, not electric ones: an electric furnace needs
+        # advanced circuits (so plastic), which would make the smeltery
+        # depend on the factory it is supposed to feed.
+        mod = self.module_from_target(
+            f"smelting-{plate}{suffix}",
+            plate,
+            rate,
+            machine_overrides=self.smelter_overrides(),
+        )
         mod.smelt_recipe = plate
         return mod
 
@@ -1465,6 +1490,10 @@ class Compiler:
             x = max(x, tile[0]) + 4
         self.power_plant["next_x"] = x
         self.power_capacity = have + engines * per_engine
+        # Boilers burn 0.45 coal/s per 1.8 MW; burner furnaces burn more, so
+        # keep the coal drills ahead of the plant with a margin.
+        if self.mining_rate.get(FUEL):
+            self.mining_module(FUEL, self.power_capacity / 1.8e6 * 0.45 * 2.0 + 1.0)
         self.layout_gaps.append("power")
         self.notes.append(
             f"power +{boilers} boilers +{engines} steam engines "
@@ -1643,6 +1672,7 @@ class Compiler:
                     plate,
                     short,
                     inputs=frozenset({"iron-plate"}),
+                    machine_overrides=self.smelter_overrides(),
                 )
                 mod.smelt_recipe = plate
             else:
