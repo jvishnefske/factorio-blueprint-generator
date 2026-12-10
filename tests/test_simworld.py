@@ -360,12 +360,15 @@ def test_power_is_shared_pro_rata_when_demand_exceeds_supply():
             )
         )
     world.bus["iron-plate"] = 1000
-    world._step(1.0)
+    world.advance(60)
     # One 60 kW panel against ten 75 kW machines.
     assert world.power_capacity == 60_000
     assert world.power_demand == 750_000
     assert world.power_ratio == pytest.approx(0.08)
     assert all(e.status == sw.WORKING for e in world.entities[1:])
+    # Every machine runs, at 8% of its speed: 10 machines x 0.5 crafts/s x 0.08
+    # over a minute is about 24 gears.
+    assert world.bus["iron-gear-wheel"] == pytest.approx(24, rel=0.3)
 
 
 def test_electric_machines_stall_without_power():
@@ -470,7 +473,10 @@ def test_labs_consume_packs_and_finish_research():
     world.entities.append(sw.SimEntity(name="solar-panel", x=-20.5, y=-20.5))
     world.advance(120)  # automation: 10 units x 10 s
     assert "automation" in world.researched
-    assert world.bus["automation-science-pack"] == pytest.approx(40, abs=0.5)
+    # 10 packs went into the research; the rest is on the bus or buffered in
+    # the lab (its inserters keep a few recipes' worth in front of it).
+    buffered = lab.inputs.get("automation-science-pack", 0)
+    assert world.bus["automation-science-pack"] + buffered == pytest.approx(40, abs=0.6)
     assert any("researched automation" in e for e in world.events)
 
 
@@ -628,3 +634,25 @@ def test_observe_reports_natural_entities_until_they_are_mined():
     world.x, world.y = tree[0] + 0.5, tree[1] + 0.5
     act(world, "mine", x=tree[0] + 0.5, y=tree[1] + 0.5)
     assert m.evaluate(m.no_entity_at(tree[0] + 0.5, tree[1] + 0.5, tol=0.4), world.observe())
+
+
+def test_clearest_direction_avoids_obstacles():
+    world_map = sw.SimMap(
+        trees={(x, 1): "tree-01" for x in range(-2, 3)},
+        rocks={(1, y): "big-rock" for y in range(1, 6)},
+    )
+    key, count = world_map.clearest_direction(0, 0, length=10, width=2)
+    # South and east are cluttered; north and west are clear.
+    assert key in ("w", "a")
+    assert count == 0
+    empty = sw.SimMap()
+    assert empty.clearest_direction()[1] == 0
+
+
+def test_from_oracle_treats_crash_site_wrecks_as_blocking():
+    db = {
+        "resources": [],
+        "crash_site": [{"name": "crash-site-spaceship", "x": -5.5, "y": -6.5}],
+    }
+    world_map = sw.SimMap.from_oracle(db)
+    assert world_map.rocks[(-6, -7)] == "crash-site-spaceship"

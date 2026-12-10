@@ -262,3 +262,79 @@ def test_mission_meta_records_the_plan_and_the_gaps():
     assert "rocket-silo" in meta["research_techs"]
     assert isinstance(meta["layout_gaps"], list)
     assert any("research plan" in note for note in meta["notes"])
+
+
+def test_m10_compiles_all_the_way_to_a_launch():
+    """The whole run compiles: every milestone builder, ending in a launch."""
+    mission = co.compile_mission(terrain=SimMap.nauvis_like(), gd=GD, through="M10")
+    mission.validate()
+    assert mission.meta["milestones"] == [
+        "M1",
+        "M2",
+        "M3",
+        "M5",
+        "M6",
+        "M7",
+        "M8",
+        "M4",
+        "M9",
+        "M10",
+    ]
+    kinds = {s.kind for s in mission.steps}
+    assert {"place", "set_recipe", "research", "wait", "launch", "stamp"} <= kinds
+    # The finish line: a silo, its recipe, the 50 parts and the launch.
+    launches = [s for s in mission.steps if s.kind == "launch"]
+    assert len(launches) == 1
+    assert launches[0].params["cargo"] == co.LAUNCH_CARGO
+    assert any(c.kind == "rockets_launched" for c in launches[0].expect)
+    parts = GD.silos["rocket-silo"]["rocket_parts_required"]
+    assert any(
+        c.kind == "entity_contains"
+        and c.args["item"] == "rocket-part"
+        and c.args["at_least"] == parts
+        for s in mission.steps
+        for c in s.expect
+    )
+    assert any(s.params.get("recipe") == "rocket-part" for s in mission.steps)
+    # Oil and chemistry are built, and flagged as logistics the layout engine
+    # cannot route.
+    assert "oil-and-chemistry" in mission.meta["layout_gaps"]
+    assert any(m["name"] == "oil-and-chemistry" for m in mission.meta["modules"])
+    # Research runs through the LP's order and reaches the silo technology.
+    researched = {s.params["tech"] for s in mission.steps if s.kind == "research"}
+    assert "rocket-silo" in researched
+    assert "construction-robotics" in researched
+    # Every step still carries a read-back.
+    assert all(s.expect for s in mission.steps)
+    assert len(mission.steps) > 1000
+
+
+def test_m10_blueprint_pipeline_comes_after_blue_science():
+    """R4's gate: no blueprint stamp before construction-robotics is researched."""
+    mission = co.compile_mission(terrain=SimMap.nauvis_like(), gd=GD, through="M10")
+    ids = [s.id for s in mission.steps]
+    stamp = next(i for i, s in enumerate(mission.steps) if s.kind == "stamp")
+    robotics = next(
+        i
+        for i, s in enumerate(mission.steps)
+        if s.kind == "research" and s.params["tech"] == "construction-robotics"
+    )
+    assert robotics < stamp, f"stamp at {ids[stamp]} precedes construction-robotics"
+
+
+def test_smeltery_is_sized_for_the_whole_plan_not_per_pack():
+    """One smelting column, sized from the LP's ore intake.
+
+    A per-pack smeltery starves: all modules draw from the same pool, so the
+    first consumer takes the plates and the later science never flows (that is
+    exactly what an earlier simulator run showed).
+    """
+    comp = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD)
+    mission = comp.compile(through="M6")
+    iron = [m for m in mission.meta["modules"] if m["name"] == "smelting-iron-plate"]
+    assert len(iron) == 1, "more than one iron smeltery was built"
+    note = next(n for n in mission.meta["notes"] if n.startswith("smeltery: iron-plate"))
+    rate = float(note.split("at ")[1].split("/s")[0])
+    # The research plan needs about 4.9 iron ore/s; the smeltery carries it
+    # with the compiler's margin.
+    assert 5.0 < rate < 6.0
