@@ -382,6 +382,7 @@ class Compiler:
         self.smelteries: dict[str, Module] = {}
         self.lab_sites: list[tuple[float, float]] = []
         self.rocket_modules: list[Module] = []
+        self.has_roboport = False
         self.modules: list[Module] = []
         # One steam plant, extended as the factory's draw grows.
         self.power_plant: dict | None = None
@@ -1223,7 +1224,14 @@ class Compiler:
         self.clear_block(origin[0], origin[1], w, h)
         self.acquire(self.module_items(mod))
         self.modules.append(mod)
-        if self.cfg.use_blueprints and "construction-robotics" in self.researched:
+        # Stamping a blueprint only helps once there are bots to build the
+        # ghosts: before the first roboport, a stamped module stays a field of
+        # ghosts forever (seen offline). Hand-placing always works.
+        if (
+            self.cfg.use_blueprints
+            and self.has_roboport
+            and "construction-robotics" in self.researched
+        ):
             self._stamp_module(mod)
         else:
             self._place_module(mod)
@@ -1729,6 +1737,7 @@ class Compiler:
         tile = self.sites.reserve(4, 4, near=(chest[0] + 6, chest[1] + 6))
         self.clear_block(tile[0], tile[1], 4, 4)
         self.place("roboport", tile, connected=True, tag="roboport")
+        self.has_roboport = True
         self.layout_gaps.append("roboport-coverage")
         return mall
 
