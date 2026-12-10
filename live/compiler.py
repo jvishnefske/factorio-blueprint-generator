@@ -379,13 +379,14 @@ class Compiler:
         # own, so later milestones only have to fuel them and take the output.
         self.pairs: list[tuple[tuple[float, float], tuple[float, float], str]] = []
         self.furnace_pool: dict[str, list[tuple[float, float]]] = {}
-        self.smelteries: dict[str, Module] = {}
         self.lab_sites: list[tuple[float, float]] = []
         self.rocket_modules: list[Module] = []
         self.has_roboport = False
         # Mining capacity already installed, per resource, so a later
         # milestone only adds what it is actually short of.
         self.mining_rate: dict[str, float] = {}
+        # Smelting capacity installed, per plate, for the same reason.
+        self.smelter_rate: dict[str, float] = {}
         self.modules: list[Module] = []
         # One steam plant, extended as the factory's draw grows.
         self.power_plant: dict | None = None
@@ -1006,7 +1007,13 @@ class Compiler:
                     )
                     self.smelt(furnaces, plate, want)
         for recipe, times in plan.crafts:
-            per = self.gd.recipes[recipe].result_amount(recipe) or 1
+            rec = self.gd.recipes[recipe]
+            per = rec.result_amount(recipe) or 1
+            # Top up this craft's own ingredients first: the projected stock
+            # can drift (a shared plate went to another module), and a craft
+            # that runs short strands the whole mission.
+            for ing in rec.ingredients:
+                self.ensure_item(ing.name, int(math.ceil(ing.amount * times)))
             self.craft(recipe, int(per * times))
         self.notes.append(f"supply {sorted(targets.items())}")
         return plan
@@ -1365,10 +1372,10 @@ class Compiler:
         mod.note = f"{mod.note}; {', '.join(sorted(r for r, _, _ in lines))}"
         return mod
 
-    def plate_module(self, plate: str, rate: float) -> Module:
+    def plate_module(self, plate: str, rate: float, suffix: str = "") -> Module:
         """A dedicated smelting column for one plate, so every furnace in it
         smelts the same thing (and can be configured by feeding it ore)."""
-        mod = self.module_from_target(f"smelting-{plate}", plate, rate)
+        mod = self.module_from_target(f"smelting-{plate}{suffix}", plate, rate)
         mod.smelt_recipe = plate
         return mod
 
@@ -1505,6 +1512,14 @@ class Compiler:
             done.append(entry.tech)
         return done
 
+    def module_inputs(self, modules: list[Module]) -> dict[str, float]:
+        """Every external input these modules consume, per second, summed."""
+        need: dict[str, float] = {}
+        for mod in modules:
+            for item, rate in mod.inputs.items():
+                need[item] = need.get(item, 0.0) + rate
+        return need
+
     def ore_needs(self, modules: list[Module]) -> dict[str, float]:
         """Raw mined inputs these modules consume, per second, summed."""
         need: dict[str, float] = {}
@@ -1587,38 +1602,54 @@ class Compiler:
 
         The LP's raw inputs are the honest totals: one iron ore is one iron
         plate, and the steel line's own iron draw is already inside that ore
-        figure. Steel takes plates as an input so its furnaces smelt steel and
-        nothing else (a furnace keeps the first recipe it is fed), and it is
-        only built once `steel-processing` is in - calling this again after a
-        research round picks up whatever has become possible.
+        figure.
         """
         raw = plan.factory.raw_inputs
-        margin = 1.0 + self.MARGIN
+        return self.extend_smeltery(
+            {
+                "iron-plate": raw.get("iron-ore", 0.0),
+                "copper-plate": raw.get("copper-ore", 0.0),
+                "steel-plate": sum(
+                    line.crafts_per_sec
+                    for line in plan.factory.lines
+                    if line.recipe == "steel-plate"
+                ),
+            }
+        )
+
+    def extend_smeltery(self, needs: dict[str, float]) -> list[Module]:
+        """Add smelting capacity for any plate the base is short of.
+
+        Called again whenever a new consumer appears (the mall wants plates
+        too), and it only builds the shortfall. Steel takes plates as an input
+        so its furnaces smelt steel and nothing else - a furnace keeps the
+        first recipe it is fed - and it waits for `steel-processing`.
+        """
         tech = techstate.TechState(gd=self.gd, researched=frozenset(self.researched))
-        wanted = {
-            "iron-plate": raw.get("iron-ore", 0.0),
-            "copper-plate": raw.get("copper-ore", 0.0),
-            "steel-plate": sum(
-                line.crafts_per_sec for line in plan.factory.lines if line.recipe == "steel-plate"
-            ),
-        }
         mods: list[Module] = []
-        for plate, rate in wanted.items():
-            if plate in self.smelteries or rate <= 0:
+        for plate, rate in sorted(needs.items()):
+            if plate not in PLATES or rate <= 0:
+                continue
+            have = self.smelter_rate.get(plate, 0.0)
+            if have >= rate - 1e-9:
                 continue
             if plate not in tech.unlocked_recipes:
                 self.notes.append(f"smeltery: {plate} deferred, its recipe is not unlocked yet")
                 continue
+            short = (rate - have) * (1.0 + self.MARGIN)
             if plate == "steel-plate":
                 mod = self.module_from_target(
-                    f"smelting-{plate}", plate, rate * margin, inputs=frozenset({"iron-plate"})
+                    f"smelting-{plate}-{len(self.modules)}",
+                    plate,
+                    short,
+                    inputs=frozenset({"iron-plate"}),
                 )
                 mod.smelt_recipe = plate
             else:
-                mod = self.plate_module(plate, rate * margin)
-            self.smelteries[plate] = mod
+                mod = self.plate_module(plate, short, suffix=f"-{len(self.modules)}")
+            self.smelter_rate[plate] = have + short
             mods.append(mod)
-            self.notes.append(f"smeltery: {plate} at {rate * margin:.2f}/s")
+            self.notes.append(f"smeltery: +{short:.2f}/s of {plate} (now {have + short:.2f}/s)")
         return mods
 
     # -- M6: green science -------------------------------------------------
@@ -1753,12 +1784,20 @@ class Compiler:
             inputs=frozenset({*PLATES, "iron-ore", "copper-ore", "coal", "stone", "water"}),
             machine_overrides=self.smelter_overrides(),
         )
-        # The mall is the first thing to need stone (concrete for the silo), so
-        # its raw inputs get their own drills - nothing before it mined any.
-        for ore, ore_rate in sorted(self.ore_needs([mall]).items()):
+        # The mall draws plates like any other consumer, and it is the first
+        # thing to need stone (concrete for the silo): extend the smeltery and
+        # the drills for both, or it starves everything else.
+        extra = self.extend_smeltery(
+            {p: r for p, r in mall.inputs.items() if p in PLATES}
+        ) + self.extend_smeltery(
+            {p: r for p, r in self.module_inputs(self.rocket_modules).items() if p in PLATES}
+        )
+        for ore, ore_rate in sorted(self.ore_needs([mall, *extra]).items()):
             if ore != FUEL:
                 self.mining_module(ore, ore_rate)
-        self.power_module(self.power_for([mall, *self.rocket_modules]))
+        self.power_module(self.power_for([mall, *extra, *self.rocket_modules]))
+        for mod in extra:
+            self.build_module(mod, near=(chest[0] + 20, chest[1] - 40))
         self.build_module(mall, near=(chest[0] - 60, chest[1] + 40))
         # A roboport has to exist before any module is stamped rather than
         # hand-placed, and its *coverage* is not modelled offline: a live run
