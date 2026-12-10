@@ -382,7 +382,12 @@ class LiveBackend:
         return detail
 
     def do_take(self, step: Step) -> str:
-        """Empty-hand ctrl+click on an entity pulls its contents to the player."""
+        """Empty-hand ctrl+click on an entity pulls its contents to the player.
+
+        Fast transfer takes *everything* the entity holds of every type, not
+        the step's count: the count is a floor the engine checks against the
+        inventory delta, not an amount this can control.
+        """
         center = (float(step.params["x"]), float(step.params["y"]))
         self.clear_hand()
         sx, sy = self.screen(center)
