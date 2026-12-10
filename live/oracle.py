@@ -172,11 +172,17 @@ for _, e in pairs(s.find_entities_filtered{area = area, force = "player"}) do
     table.insert(built, entry)
   end
 end
+local ghosts = {}
+for _, e in pairs(s.find_entities_filtered{area = area, type = "entity-ghost"}) do
+  table.insert(ghosts, {name = e.ghost_name, type = e.ghost_type,
+    x = e.position.x, y = e.position.y, direction = e.direction})
+end
 local data = {
   player = {position = pos, inventory = inv, researched = researched,
     has_character = has_character},
   characters = chars,
   built = built,
+  ghosts = ghosts,
   resources = resources,
   trees = trees_out,
   rocks = rocks,
@@ -222,11 +228,10 @@ def _as_list(value: object) -> list:
     return value if isinstance(value, list) else []
 
 
-def _run_dump(save_path: Path, workdir: Path, command: str, result_name: str) -> dict:
+def _run_server_command(save_path: Path, workdir: Path, command: str, result_path: Path) -> None:
     """Boot a headless server on a COPY of the save, inject one /c command
-    (twice: the first is refused with an achievements warning), return the
-    parsed JSON written by helpers.write_file. The original save is never
-    modified."""
+    (twice: the first is refused with an achievements warning) and wait for
+    `result_path` to appear. The original save is never modified."""
     save_path = Path(save_path).resolve()
     workdir = Path(workdir).resolve()
     (workdir / "saves").mkdir(parents=True, exist_ok=True)
@@ -237,7 +242,6 @@ def _run_dump(save_path: Path, workdir: Path, command: str, result_name: str) ->
         f"[path]\nread-data={FACTORIO_DATA}\nwrite-data={workdir}\n"
     )
     (workdir / "server-settings.json").write_text(json.dumps(_server_settings(), indent=2))
-    result_path = workdir / "script-output" / result_name
     result_path.unlink(missing_ok=True)
     stdout_log = workdir / "server-stdout.log"
 
@@ -275,7 +279,31 @@ def _run_dump(save_path: Path, workdir: Path, command: str, result_name: str) ->
                 proc.kill()
                 proc.wait(timeout=15)
 
+
+def _run_dump(save_path: Path, workdir: Path, command: str, result_name: str) -> dict:
+    """`_run_server_command` for a dump: returns the parsed JSON the command
+    wrote with helpers.write_file."""
+    result_path = Path(workdir).resolve() / "script-output" / result_name
+    _run_server_command(save_path, workdir, command, result_path)
     return json.loads(result_path.read_text())
+
+
+def unlock_techs(save_path: Path, workdir: Path, techs: list[str]) -> Path:
+    """FIXTURE BUILDER: a COPY of `save_path` with `techs` already researched.
+
+    Only for lab experiments that need a mid-game unlock (R4 needs
+    `construction-robotics`, which gates every blueprint shortcut). The copy
+    is console-tainted by construction — achievements are disabled on it — so
+    it must never be used for a real bot run, only to measure a GUI path.
+    """
+    lua = (
+        "local f = game.forces.player "
+        + " ".join(f'f.technologies["{t}"].researched = true' for t in techs)
+        + ' game.server_save("unlocked")'
+    )
+    out = Path(workdir).resolve() / "saves" / "unlocked.zip"
+    _run_server_command(save_path, workdir, "/c " + lua + "\n", out)
+    return out
 
 
 def dump_map(
@@ -319,6 +347,8 @@ def dump_map(
             {**e, "output": dict(e.get("output") or {}), "input": dict(e.get("input") or {})}
             for e in _as_list(raw.get("built"))
         ],
+        # Blueprint ghosts (R4): name is the ghost_name, i.e. what will be built.
+        "ghosts": _as_list(raw.get("ghosts")),
         "ticks": int(raw.get("ticks", 0)),
     }
 
