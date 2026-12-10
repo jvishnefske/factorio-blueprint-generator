@@ -1,3 +1,5 @@
+import pytest
+
 from factorio_bot import gamedata
 
 
@@ -128,3 +130,16 @@ def test_power_and_silo_tables():
     silo = gd.silos["rocket-silo"]
     assert silo["rocket_parts_required"] == 50
     assert silo["fixed_recipe"] == "rocket-part"
+
+
+def test_planet_resources():
+    gd = gamedata.load()
+    nauvis = gd.planet_resources("nauvis")
+    assert nauvis == frozenset(
+        {"iron-ore", "copper-ore", "coal", "stone", "crude-oil", "uranium-ore"}
+    )
+    # Resources that only exist on other planets must not leak into Nauvis.
+    assert "calcite" not in nauvis and "scrap" not in nauvis
+    assert gd.planet_resources("vulcanus") == frozenset({"calcite"})
+    with pytest.raises(ValueError, match="unknown planet"):
+        gd.planet_resources("mars")
