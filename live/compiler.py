@@ -1467,6 +1467,8 @@ class Compiler:
                     need[item] = need.get(item, 0.0) + rate
         return need
 
+    POWER_HEADROOM = 1.5  # measured: 1.3 left the factory at 96% satisfaction
+
     def power_for(self, modules: list[Module], extra_watts: float = 0.0) -> float:
         """Electric draw of these modules plus everything already placed."""
         watts = extra_watts + self.extra_watts
@@ -1477,7 +1479,7 @@ class Compiler:
                     watts += info.energy_usage
                 elif ent.name in self.gd.labs:
                     watts += self.gd.labs[ent.name]["energy_usage"]
-        return watts * 1.3
+        return watts * self.POWER_HEADROOM
 
     # -- M5: red science automated ----------------------------------------
 

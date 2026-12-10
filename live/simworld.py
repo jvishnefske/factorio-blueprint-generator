@@ -75,6 +75,12 @@ CONTAINER_STACKS_DEFAULT = 16
 # a run reached blue science with 24 000 spare circuits and one iron plate.
 INSERTER_ITEMS_PER_SEC = 2.3
 INPUT_BUFFER_RECIPES = 4
+# Belts and chests are finite, so a product nobody consumes backs its machine
+# up and stops it. Without that, an oversized module makes items forever and
+# drains the shared plates the rest of the factory needs - measured: 13 000
+# spare transport belts while blue science ran at a third of plan.
+BUS_CAP_STACKS = 10
+FLUID_CAP = 25_000.0
 # How much steam the boilers keep ahead of the engines' draw.
 STEAM_BUFFER_SECONDS = 5.0
 
@@ -341,6 +347,22 @@ class SimWorld:
         else:
             pool[item] = left
 
+    def bus_cap(self, item: str) -> float:
+        """How much of an item the belts and chests hold before backing up."""
+        if self.gd.is_fluid(item):
+            return FLUID_CAP
+        return self.gd.items.get(item, {}).get("stack_size", 50) * BUS_CAP_STACKS
+
+    def _backed_up(self, ent: SimEntity, results) -> bool:
+        """True when every product of a wired machine has nowhere left to go."""
+        if not ent.connected or not results:
+            return False
+        return all(
+            (self.fluids if self.gd.is_fluid(res.name) else self.bus).get(res.name, 0.0)
+            >= self.bus_cap(res.name)
+            for res in results
+        )
+
     def _produce(self, ent: SimEntity, item: str, amount: float) -> None:
         if self.gd.is_fluid(item):
             pool = self.fluids if ent.connected else ent.outputs
@@ -563,6 +585,9 @@ class SimWorld:
         if not ent.connected and sum(ent.outputs.values()) > 200:
             ent.status = OUTPUT_FULL
             return
+        if self._backed_up(ent, minable.results):
+            ent.status = OUTPUT_FULL
+            return
         ent.progress += (drill["mining_speed"] / minable.mining_time) * dt * ratio
         cycles = math.floor(ent.progress)
         if cycles:
@@ -672,6 +697,9 @@ class SimWorld:
             affordable = min(affordable, math.floor(self._available(ent, ing.name) / ing.amount))
         if affordable < 1 and ent.progress < 1:
             ent.status = NO_INGREDIENTS
+            return
+        if self._backed_up(ent, recipe.results):
+            ent.status = OUTPUT_FULL
             return
         wanted = speed / recipe.energy * dt
         allowed = max(0.0, min(wanted, affordable - ent.progress))
