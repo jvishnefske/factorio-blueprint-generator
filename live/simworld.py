@@ -67,6 +67,8 @@ OUTPUT_FULL = "output-full"
 IDLE = "idle"
 
 CHARACTER_CRAFTING_SPEED = 1.0
+# How deep the crafting GUI will chase missing intermediates for us.
+HAND_CRAFT_DEPTH = 6
 GHOSTS_PER_SECOND_PER_ROBOPORT = 0.5  # construction-bot build rate, modelled
 CONTAINER_STACKS_DEFAULT = 16
 # One inserter's throughput, and how many recipe-fulls of each ingredient it
@@ -890,19 +892,51 @@ class SimWorld:
         if per_craft <= 0:
             raise BackendError(f"recipe {recipe_name!r} does not produce {item!r}")
         crafts = int(math.ceil(count / per_craft))
+        missing = self._hand_craft(recipe_name, crafts)
+        if missing is not None:
+            return f"short of {missing}"
+        self.check_triggers()
+        return f"crafted {crafts}x {recipe_name}"
+
+    def _hand_craft(self, recipe_name: str, crafts: int, depth: int = 0) -> str | None:
+        """Hand-craft `crafts` of a recipe, making missing intermediates first.
+
+        This is what the game's own crafting GUI does: clicking a recipe queues
+        the sub-recipes the player is short of, as long as the base materials
+        are there. Modelling it matters - without it a mission has to predict
+        every intermediate exactly, and a static prediction cannot track a
+        shared factory.
+
+        Returns None on success, or the name of the item it could not make.
+        """
+        recipe = self.gd.recipes[recipe_name]
+        if depth > HAND_CRAFT_DEPTH:
+            return f"{recipe_name} (intermediate chain too deep)"
         for ing in recipe.ingredients:
+            need = int(math.ceil(ing.amount * crafts))
             have = self.inventory.get(ing.name, 0)
-            if have < ing.amount * crafts:
-                return f"short of {ing.name}: {have} < {ing.amount * crafts}"
+            if have >= need:
+                continue
+            short = need - have
+            sub = self.gd.recipes.get(ing.name)
+            if (
+                sub is None
+                or not self.gd.hand_craftable(ing.name)
+                or ing.name not in self._unlocked_recipes()
+            ):
+                return f"{ing.name}: {have} < {need}"
+            per = sub.result_amount(ing.name) or 1
+            failed = self._hand_craft(ing.name, int(math.ceil(short / per)), depth + 1)
+            if failed is not None:
+                return failed
         for ing in recipe.ingredients:
-            self._spend(ing.name, int(ing.amount * crafts))
+            self._spend(ing.name, int(math.ceil(ing.amount * crafts)))
         for res in recipe.results:
             got = int(res.amount * crafts)
             self.inventory[res.name] = self.inventory.get(res.name, 0) + got
             self.production[res.name] = self.production.get(res.name, 0.0) + got
         self.advance(crafts * recipe.energy / CHARACTER_CRAFTING_SPEED)
-        self.check_triggers()
-        return f"crafted {crafts}x {recipe_name}"
+        return None
 
     def do_mine_resource(self, step: Step) -> str:
         name, count = step.params["resource"], int(step.params["count"])

@@ -656,3 +656,24 @@ def test_from_oracle_treats_crash_site_wrecks_as_blocking():
     }
     world_map = sw.SimMap.from_oracle(db)
     assert world_map.rocks[(-6, -7)] == "crash-site-spaceship"
+
+
+def test_hand_craft_queues_missing_intermediates():
+    """The crafting GUI makes the sub-recipes you are short of."""
+    world = sw.SimWorld(
+        inventory={"iron-plate": 10, "copper-plate": 10},
+        researched={"steam-power", "electronics"},
+    )
+    # An inserter needs a circuit and a gear; neither is in the inventory, but
+    # both are hand-craftable from the plates that are.
+    detail = act(world, "craft", item="inserter", count=1)
+    assert "crafted 1x inserter" in detail
+    assert world.inventory["inserter"] == 1
+    assert world.inventory["iron-plate"] < 10 and world.inventory["copper-plate"] < 10
+
+
+def test_hand_craft_reports_the_base_material_it_lacks():
+    world = sw.SimWorld(inventory={"iron-plate": 1}, researched={"steam-power", "electronics"})
+    detail = act(world, "craft", item="inserter", count=5)
+    assert "short of" in detail and "plate" in detail
+    assert "inserter" not in world.inventory
