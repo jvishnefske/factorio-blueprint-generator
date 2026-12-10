@@ -25,10 +25,21 @@ factorio_bot = ["data/*.json"]
 testpaths = ["tests"]
 
 [tool.coverage.run]
-source = ["factorio_bot"]
+# The planner, plus the live modules that run without a game. The rest of
+# live/ drives a real Factorio (X11 input, /proc/<pid>/mem, a headless server)
+# and cannot run in CI at all; those are covered by the -m game tests.
+source = [
+    "factorio_bot",
+    "live.mission",
+    "live.engine",
+    "live.compiler",
+    "live.simworld",
+    "live.actions",
+    "live.bpimport",
+]
 
 [tool.coverage.report]
-fail_under = 90
+fail_under = 92
 show_missing = true
 
 [tool.ruff]

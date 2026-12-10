@@ -187,7 +187,7 @@ def cmd_live(args) -> int:
         if args.mover:
             from live.tickmover import TickMover
 
-            mover = TickMover(session, xi, pose, tick, log=log)
+            mover = TickMover(xi, tick, pose, log=log)
         research = AutosaveResearch(session.workdir, log=log) if args.research else None
         backend = LiveBackend(session, state, mover=mover, research=research, log=log)
         engine = Engine(backend, journal=workdir / "journal.jsonl", log=log)

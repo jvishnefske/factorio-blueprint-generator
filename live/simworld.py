@@ -69,6 +69,12 @@ IDLE = "idle"
 CHARACTER_CRAFTING_SPEED = 1.0
 GHOSTS_PER_SECOND_PER_ROBOPORT = 0.5  # construction-bot build rate, modelled
 CONTAINER_STACKS_DEFAULT = 16
+# One inserter's throughput, and how many recipe-fulls of each ingredient it
+# keeps in a machine. Without a bound on what a machine may hold, a fast
+# consumer drains the shared pool and starves every other module - measured:
+# a run reached blue science with 24 000 spare circuits and one iron plate.
+INSERTER_ITEMS_PER_SEC = 2.3
+INPUT_BUFFER_RECIPES = 4
 # How much steam the boilers keep ahead of the engines' draw.
 STEAM_BUFFER_SECONDS = 5.0
 
@@ -117,6 +123,30 @@ class SimMap:
         if not tiles:
             return None
         return min(tiles, key=lambda t: (t[0] + 0.5 - x) ** 2 + (t[1] + 0.5 - y) ** 2)
+
+    def clearest_direction(
+        self, x: float = 0.0, y: float = 0.0, length: int = 40, width: int = 4
+    ) -> tuple[str, int]:
+        """The WASD key whose corridor from (x, y) has the fewest obstacles.
+
+        The pose lock walks the character in each direction and demands exact
+        tick-for-tick displacement, so it has to start on open ground: a
+        corridor blocked by a crash-site wreck makes a hold produce no motion
+        and the lock fails outright (seen live). Picking the clearest direction
+        first and walking that way is what ``mission_first_plates`` does.
+        """
+        obstacles = [*self.water, *self.trees, *self.rocks]
+        best, best_count = "d", 10**9
+        for key, (dx, dy) in (("d", (1, 0)), ("a", (-1, 0)), ("s", (0, 1)), ("w", (0, -1))):
+            count = 0
+            for ox, oy in obstacles:
+                along = (ox - x) * dx + (oy - y) * dy
+                across = abs((ox - x) * dy - (oy - y) * dx)
+                if 0 <= along <= length and across <= width:
+                    count += 1
+            if count < best_count:
+                best, best_count = key, count
+        return best, best_count
 
     @classmethod
     def nauvis_like(cls, seed: int = 424242) -> SimMap:
@@ -168,6 +198,13 @@ class SimMap:
             (int(math.floor(t["x"])), int(math.floor(t["y"]))): t.get("name", "big-rock")
             for t in db.get("rocks", [])
         }
+        # The crash site's wrecks block ground exactly like rocks do, and the
+        # oracle lists them separately.
+        for wreck in db.get("crash_site", []):
+            rocks.setdefault(
+                (int(math.floor(wreck["x"])), int(math.floor(wreck["y"]))),
+                wreck.get("name", "crash-site-spaceship-wreck"),
+            )
         return cls(resources=resources, water=water, trees=trees, rocks=rocks)
 
 
@@ -281,10 +318,17 @@ class SimWorld:
         return name in self.gd.chests
 
     def _pool(self, ent: SimEntity, item: str) -> dict[str, float]:
-        """Where this entity's `item` lives: a pool it is wired to, or its own buffer."""
+        """Where this entity's `item` lives.
+
+        Fluids come straight from the shared pool when the entity is wired
+        (pipes), but *items* always come out of the entity's own input buffer:
+        a connected machine's inserters top that buffer up from the bus
+        (:meth:`_refill`), which is what limits a machine's draw to its own
+        crafting rate instead of to however much the bus happens to hold.
+        """
         if self.gd.is_fluid(item):
             return self.fluids if ent.connected else ent.inputs
-        return self.bus if ent.connected else ent.inputs
+        return ent.inputs
 
     def _available(self, ent: SimEntity, item: str) -> float:
         return self._pool(ent, item).get(item, 0.0)
@@ -574,12 +618,48 @@ class SimWorld:
             self._unlocked_cache = (key, state.unlocked_recipes)
         return self._unlocked_cache[1]
 
+    def _refill(self, ent: SimEntity, items: list[tuple[str, float]], dt: float) -> None:
+        """Inserters topping a connected machine's input buffer up from the bus.
+
+        Inserters are electric, so an unpowered module does not even get fed.
+        """
+        if not ent.connected:
+            return
+        budget = INSERTER_ITEMS_PER_SEC * dt * self.power_ratio
+        if budget <= 0:
+            return
+        for name, per_craft in items:
+            if self.gd.is_fluid(name):
+                continue
+            cap = max(1.0, per_craft * INPUT_BUFFER_RECIPES)
+            have = ent.inputs.get(name, 0.0)
+            want = min(cap - have, budget)
+            if want <= 1e-9:
+                continue
+            available = self.bus.get(name, 0.0)
+            take = min(want, available)
+            if take <= 1e-9:
+                continue
+            left = available - take
+            if left <= 1e-9:
+                self.bus.pop(name, None)
+            else:
+                self.bus[name] = left
+            ent.inputs[name] = have + take
+
     def _run_machine(self, ent: SimEntity, dt: float) -> None:
         categories, speed, energy_kind, energy_usage = self._machine(ent.name)
         if not ent.recipe:
             ent.status = NO_RECIPE
             return
         recipe = self.gd.recipes[ent.recipe]
+        if energy_kind == "electric" and self.power_ratio <= 1e-9:
+            # Checked before anything else so the diagnosis is the real cause:
+            # with no power the inserters do not run either, and the machine
+            # would otherwise report an empty input buffer.
+            ent.status = NO_POWER
+            return
+        self._refill(ent, [(ing.name, ing.amount) for ing in recipe.ingredients], dt)
         silo = self.gd.silos.get(ent.name)
         if silo and ent.rocket_parts >= silo["rocket_parts_required"]:
             ent.status = OUTPUT_FULL
@@ -636,6 +716,7 @@ class SimWorld:
             self.research_queue.pop(0)
             return
         lab = self.gd.labs[ent.name]
+        self._refill(ent, [(pack, amount) for pack, amount in tech.unit_ingredients], dt)
         ratio = self.power_ratio
         if ratio <= 1e-9:
             ent.status = NO_POWER
