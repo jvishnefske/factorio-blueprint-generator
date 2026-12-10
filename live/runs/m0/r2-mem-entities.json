@@ -1,0 +1,59 @@
+[
+  {
+    "cls": "MiningDrill",
+    "name": "burner-mining-drill",
+    "x": 35.0,
+    "y": 23.0,
+    "bbox": [
+      34.30078125,
+      22.30078125,
+      35.69921875,
+      23.69921875
+    ],
+    "dir": 4,
+    "dir_off": 280
+  },
+  {
+    "cls": "Furnace",
+    "name": "stone-furnace",
+    "x": 27.0,
+    "y": 21.0,
+    "bbox": [
+      26.30078125,
+      20.30078125,
+      27.69921875,
+      21.69921875
+    ],
+    "dir": 0,
+    "dir_off": 528,
+    "recipe": "iron-plate"
+  },
+  {
+    "cls": "ContainerEntity",
+    "name": "wooden-chest",
+    "x": 31.5,
+    "y": 17.5,
+    "bbox": [
+      31.15234375,
+      17.15234375,
+      31.84765625,
+      17.84765625
+    ],
+    "dir": 0,
+    "dir_off": null
+  },
+  {
+    "cls": "ContainerEntity",
+    "name": "wooden-chest",
+    "x": 27.5,
+    "y": 18.5,
+    "bbox": [
+      27.15234375,
+      18.15234375,
+      27.84765625,
+      18.84765625
+    ],
+    "dir": 0,
+    "dir_off": null
+  }
+]
