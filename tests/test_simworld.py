@@ -1,0 +1,577 @@
+"""Unit tests for the offline world model (live/simworld.py).
+
+These check the model against numbers the game data implies (plate every
+3.2 s in a stone furnace, 900 kW per steam engine, 0.25 ore/s under a burner
+drill, 50 rocket parts per rocket), and against the rules that bit a live run
+(a drill refuses to go down off its resource, blueprint import is locked until
+construction-robotics).
+"""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from factorio_bot import gamedata  # noqa: E402
+from factorio_bot.blueprint import Entity, assemble, encode  # noqa: E402
+from live import mission as m  # noqa: E402
+from live import simworld as sw  # noqa: E402
+from live.engine import BackendError, Engine  # noqa: E402
+
+GD = gamedata.load()
+
+
+def step(kind, **params) -> m.Step:
+    return m.Step(id="s", kind=kind, params=params, expect=[m.has_item("nothing", 1)])
+
+
+def act(world: sw.SimWorld, kind: str, **params) -> str:
+    return getattr(world, f"do_{kind}")(step(kind, **params))
+
+
+def clear(world: sw.SimWorld, x0, y0, x1, y1) -> None:
+    """Mine away the natural clutter in a box, as a mission's clearing steps do."""
+    for tile in [t for t in list(world.map.trees) if x0 <= t[0] <= x1 and y0 <= t[1] <= y1]:
+        del world.map.trees[tile]
+    for tile in [t for t in list(world.map.rocks) if x0 <= t[0] <= x1 and y0 <= t[1] <= y1]:
+        del world.map.rocks[tile]
+
+
+# -- map and geometry ----------------------------------------------------------
+
+
+def test_nauvis_like_map_is_deterministic_and_has_the_five_resources():
+    one, two = sw.SimMap.nauvis_like(), sw.SimMap.nauvis_like()
+    assert one.resources == two.resources and one.trees == two.trees
+    assert sw.SimMap.nauvis_like(seed=7).trees != one.trees
+    kinds = set(one.resources.values())
+    assert {"iron-ore", "copper-ore", "coal", "stone", "crude-oil"} <= kinds
+    assert one.water and one.trees and one.rocks
+    # Natural clutter never sits on a resource tile or in water.
+    assert not set(one.trees) & set(one.resources)
+    assert not set(one.rocks) & one.water
+
+
+def test_map_queries():
+    world_map = sw.SimMap.nauvis_like()
+    assert world_map.resource_at(world_map.patch("iron-ore")[0]) == "iron-ore"
+    assert world_map.resource_at((9999, 9999)) is None
+    near = world_map.nearest("iron-ore", 0, 0)
+    far = world_map.nearest("iron-ore", 100, 0)
+    assert near != far and near is not None
+    assert world_map.nearest("holmium-ore", 0, 0) is None
+
+
+def test_map_from_oracle_dump():
+    db = {
+        "resources": [{"name": "iron-ore", "x": 12.5, "y": -3.5}],
+        "water": [{"x": -5.5, "y": 2.5}],
+        "trees": [{"name": "tree-04", "x": 1.5, "y": 1.5}],
+        "rocks": [{"name": "huge-rock", "x": 4.5, "y": 4.5}],
+    }
+    world_map = sw.SimMap.from_oracle(db)
+    assert world_map.resource_at((12, -4)) == "iron-ore"
+    assert (-6, 2) in world_map.water
+    assert world_map.trees[(1, 1)] == "tree-04"
+    assert world_map.rocks[(4, 4)] == "huge-rock"
+
+
+def test_footprint_and_alignment():
+    assert sw.footprint(GD, "stone-furnace", 12.0, 4.0) == [(11, 3), (11, 4), (12, 3), (12, 4)]
+    assert sw.footprint(GD, "transport-belt", 3.5, 2.5) == [(3, 2)]
+    assert len(sw.footprint(GD, "rocket-silo", 4.5, 4.5)) == 81
+    with pytest.raises(ValueError, match="off its 2x2 grid"):
+        sw.footprint(GD, "stone-furnace", 12.5, 4.0)
+    with pytest.raises(ValueError, match="off its 3x2 grid"):
+        sw.footprint(GD, "boiler", 10.0, 4.0)
+
+
+# -- hand actions --------------------------------------------------------------
+
+
+def test_walk_moves_and_costs_time():
+    world = sw.SimWorld()
+    detail = act(world, "walk", x=9.0, y=0.0)
+    assert (world.x, world.y) == (9.0, 0.0)
+    assert "walked 9.0 tiles" in detail
+    # 9 tiles at the character's 9 tiles/sec running speed.
+    assert world.time == pytest.approx(1.0, abs=0.01)
+
+
+def test_hand_craft_consumes_real_ingredients():
+    world = sw.SimWorld(inventory={"stone": 12})
+    detail = act(world, "craft", item="stone-furnace", count=2)
+    assert "crafted 2x stone-furnace" in detail
+    assert world.inventory["stone-furnace"] == 2
+    assert world.inventory["stone"] == 2  # 5 stone each
+    assert world.time == pytest.approx(1.0, abs=1e-6)  # 0.5 s per craft
+    assert world.production["stone-furnace"] == 2
+
+
+def test_hand_craft_reports_shortage_without_consuming():
+    world = sw.SimWorld(inventory={"stone": 4})
+    detail = act(world, "craft", item="stone-furnace", count=1)
+    assert "short of stone" in detail
+    assert world.inventory == {"stone": 4}
+
+
+def test_hand_craft_refuses_machine_only_and_locked_recipes():
+    world = sw.SimWorld(inventory={"iron-ore": 10})
+    with pytest.raises(BackendError, match="not hand-craftable"):
+        act(world, "craft", item="iron-plate", count=1)
+    world = sw.SimWorld(inventory={"iron-plate": 10, "copper-cable": 10})
+    with pytest.raises(BackendError, match="not unlocked"):
+        act(world, "craft", item="fast-inserter", count=1)
+    with pytest.raises(BackendError, match="does not produce"):
+        act(world, "craft", item="stone", count=1, recipe="iron-gear-wheel")
+
+
+def test_mine_resource_needs_reach_and_yields_the_real_amount():
+    world = sw.SimWorld()
+    tile = world.map.nearest("iron-ore", 0, 0)
+    assert "out of reach" in act(world, "mine_resource", resource="iron-ore", count=5)
+    world.x, world.y = tile[0] + 0.5, tile[1] + 0.5
+    detail = act(world, "mine_resource", resource="iron-ore", count=5)
+    assert world.inventory["iron-ore"] == 5
+    assert "mined 5x iron-ore" in detail
+    # 1 s mining_time at the character's 0.5 mining speed = 2 s per ore.
+    assert world.time == pytest.approx(10.0, abs=1e-6)
+    with pytest.raises(BackendError, match="no holmium-ore on this map"):
+        act(world, "mine_resource", resource="holmium-ore", count=1)
+
+
+def test_mine_tree_and_rock_yield_wood_and_stone():
+    world = sw.SimWorld()
+    tree = next(iter(world.map.trees))
+    world.x, world.y = tree[0] + 0.5, tree[1] + 0.5
+    act(world, "mine", x=tree[0] + 0.5, y=tree[1] + 0.5)
+    assert world.inventory["wood"] == 4
+    rock = next(iter(world.map.rocks))
+    act(world, "mine", x=rock[0] + 0.5, y=rock[1] + 0.5)
+    assert world.inventory["stone"] == 20
+    assert "nothing to mine" in act(world, "mine", x=1000.0, y=1000.0)
+
+
+def test_place_checks_item_range_alignment_and_terrain():
+    world = sw.SimWorld(inventory={"stone-furnace": 1})
+    assert "out of build range" in act(world, "place", entity="stone-furnace", x=60.0, y=60.0)
+    assert "no wooden-chest in the inventory" in act(
+        world, "place", entity="wooden-chest", x=2.0, y=2.0
+    )
+    water = max(sorted(world.map.water))
+    world.x, world.y = water[0], water[1]
+    assert "is water" in act(
+        world, "place", entity="stone-furnace", x=float(water[0]), y=float(water[1])
+    )
+    world.x, world.y = 0.0, 0.0
+    clear(world, -4, -4, 4, 4)
+    assert "placed stone-furnace" in act(world, "place", entity="stone-furnace", x=2.0, y=2.0)
+    world.inventory["wooden-chest"] = 1
+    assert "stone-furnace already occupies" in act(
+        world, "place", entity="wooden-chest", x=1.5, y=1.5
+    )
+
+
+def test_place_is_blocked_by_trees():
+    world = sw.SimWorld(inventory={"stone-furnace": 1})
+    tree = next(t for t in world.map.trees if abs(t[0]) < 20 and abs(t[1]) < 20)
+    world.x, world.y = tree[0], tree[1]
+    detail = act(world, "place", entity="stone-furnace", x=float(tree[0]), y=float(tree[1]))
+    assert "blocked by a tree" in detail
+
+
+def test_drill_cannot_be_placed_off_its_resource():
+    """The 2.0 rule that silently ate a live placement (live/STATE.md R2)."""
+    world = sw.SimWorld(inventory={"burner-mining-drill": 2})
+    clear(world, -6, -6, 6, 6)
+    assert "cannot be placed off a basic-solid resource" in act(
+        world, "place", entity="burner-mining-drill", x=2.0, y=2.0
+    )
+    assert world.inventory["burner-mining-drill"] == 2  # nothing consumed
+    tile = world.map.nearest("iron-ore", 0, 0)
+    center = GD.entity_center("burner-mining-drill", tile[0], tile[1])
+    world.x, world.y = center
+    assert "placed burner-mining-drill" in act(
+        world, "place", entity="burner-mining-drill", x=center[0], y=center[1]
+    )
+
+
+def test_offshore_pump_must_touch_water():
+    world = sw.SimWorld(inventory={"offshore-pump": 2})
+    clear(world, -6, -6, 6, 6)
+    assert "must touch water" in act(world, "place", entity="offshore-pump", x=2.0, y=2.0)
+    shore = max(sorted(world.map.water))
+    center = GD.entity_center("offshore-pump", shore[0] + 1, shore[1])
+    world.x, world.y = center
+    assert "placed offshore-pump" in act(
+        world, "place", entity="offshore-pump", x=center[0], y=center[1]
+    )
+
+
+def test_rotate_mine_back_and_inventory_recovery():
+    world = sw.SimWorld(inventory={"burner-mining-drill": 1, "coal": 5})
+    tile = world.map.nearest("iron-ore", 0, 0)
+    center = GD.entity_center("burner-mining-drill", tile[0], tile[1])
+    world.x, world.y = center
+    act(world, "place", entity="burner-mining-drill", x=center[0], y=center[1])
+    assert "now faces 4" in act(world, "rotate", x=center[0], y=center[1])
+    assert world.entity_at(*center).direction == 4
+    assert "nothing at" in act(world, "rotate", x=500.0, y=500.0)
+    act(world, "insert", x=center[0], y=center[1], item="coal", count=5)
+    act(world, "mine", x=center[0], y=center[1])
+    assert world.inventory["burner-mining-drill"] == 1
+    assert world.inventory["coal"] >= 4  # the unburned fuel came back with the entity
+    assert world.entity_at(*center) is None
+
+
+def test_insert_take_and_fuel_routing():
+    world = sw.SimWorld(inventory={"stone-furnace": 1, "coal": 10, "iron-ore": 8})
+    clear(world, -6, -6, 6, 6)
+    world.x, world.y = 2.0, 2.0
+    act(world, "place", entity="stone-furnace", x=2.0, y=2.0)
+    act(world, "insert", x=2.0, y=2.0, item="coal", count=4)
+    act(world, "insert", x=2.0, y=2.0, item="iron-ore", count=8)
+    furnace = world.entity_at(2.0, 2.0)
+    assert furnace.fuel["coal"] == pytest.approx(4, abs=0.1)  # fuel goes to the fuel slot
+    assert furnace.inputs["iron-ore"] == pytest.approx(8, abs=0.2)
+    assert furnace.recipe == "iron-plate"  # set by what was inserted (R2)
+    world.advance(30)
+    assert "took" in act(world, "take", x=2.0, y=2.0, item="iron-plate")
+    assert world.inventory["iron-plate"] >= 8
+    assert "nothing at" in act(world, "insert", x=90.0, y=90.0, item="coal")
+    assert "no wood in the inventory" in act(world, "insert", x=2.0, y=2.0, item="wood")
+    assert "holds no uranium-235" in act(world, "take", x=2.0, y=2.0, item="uranium-235")
+
+
+def test_set_recipe_validates_the_machine_and_the_tech():
+    world = sw.SimWorld(inventory={"stone-furnace": 1, "wooden-chest": 1}, researched=set())
+    clear(world, -8, -8, 8, 8)
+    world.x, world.y = 2.0, 2.0
+    act(world, "place", entity="stone-furnace", x=2.0, y=2.0)
+    assert "set to copper-plate" in act(world, "set_recipe", x=2.0, y=2.0, recipe="copper-plate")
+    assert world.entity_at(2.0, 2.0).recipe == "copper-plate"
+    assert "cannot craft" in act(world, "set_recipe", x=2.0, y=2.0, recipe="iron-gear-wheel")
+    act(world, "place", entity="wooden-chest", x=5.5, y=5.5)
+    assert "no recipe to set" in act(world, "set_recipe", x=5.5, y=5.5, recipe="iron-plate")
+    assert "nothing at" in act(world, "set_recipe", x=80.0, y=80.0, recipe="iron-plate")
+    with pytest.raises(BackendError, match="unknown recipe"):
+        act(world, "set_recipe", x=2.0, y=2.0, recipe="unobtainium")
+
+
+def test_set_recipe_refuses_locked_recipes():
+    world = sw.SimWorld(inventory={"assembling-machine-1": 1}, researched={"automation"})
+    clear(world, -8, -8, 8, 8)
+    world.x, world.y = 2.5, 2.5
+    act(world, "place", entity="assembling-machine-1", x=2.5, y=2.5)
+    assert "is not unlocked yet" in act(
+        world, "set_recipe", x=2.5, y=2.5, recipe="logistic-science-pack"
+    )
+
+
+# -- running factory -----------------------------------------------------------
+
+
+def test_burner_drill_mines_at_the_data_rate_and_burns_coal():
+    world = sw.SimWorld(inventory={"burner-mining-drill": 1, "coal": 10})
+    tile = world.map.nearest("iron-ore", 0, 0)
+    center = GD.entity_center("burner-mining-drill", tile[0], tile[1])
+    world.x, world.y = center
+    act(world, "place", entity="burner-mining-drill", x=center[0], y=center[1])
+    drill = world.entity_at(*center)
+    world.advance(40)
+    assert drill.status == sw.NO_FUEL
+    act(world, "insert", x=center[0], y=center[1], item="coal", count=10)
+    world.advance(40)
+    # 0.25 mining speed / 1 s mining time = 0.25 ore/s.
+    assert drill.outputs["iron-ore"] == pytest.approx(10.0, rel=0.02)
+    # 150 kW for 40 s = 6 MJ = 1.5 coal.
+    assert drill.fuel["coal"] == pytest.approx(8.5, rel=0.02)
+    assert drill.status == sw.WORKING
+
+
+def test_unconnected_drill_feeds_the_entity_it_points_at():
+    world = sw.SimWorld(inventory={"burner-mining-drill": 1, "stone-furnace": 1, "coal": 10})
+    tile = world.map.nearest("iron-ore", 0, 0)
+    center = GD.entity_center("burner-mining-drill", tile[0], tile[1])
+    offset = GD.drills["burner-mining-drill"]["output_offset"]
+    world.x, world.y = center
+    act(world, "place", entity="burner-mining-drill", x=center[0], y=center[1])
+    # The drill drops its ore on the tile at its output offset; a 2x2 furnace
+    # whose footprint covers that tile picks it up.
+    out_tile = (int(center[0] + offset[0]), int(center[1] + offset[1] - 1))
+    fx, fy = GD.entity_center("stone-furnace", out_tile[0] - 1, out_tile[1] - 1)
+    act(world, "place", entity="stone-furnace", x=fx, y=fy)
+    act(world, "insert", x=center[0], y=center[1], item="coal", count=5)
+    act(world, "insert", x=fx, y=fy, item="coal", count=5)
+    world.advance(60)
+    furnace = world.entity_at(fx, fy)
+    assert furnace.recipe == "iron-plate"
+    assert furnace.outputs.get("iron-plate", 0) > 5
+    assert world.entity_at(*center).outputs == {}  # everything went into the furnace
+
+
+def test_steam_chain_makes_900kw_per_engine():
+    world = sw.SimWorld(inventory={"offshore-pump": 1, "boiler": 1, "steam-engine": 1, "coal": 50})
+    shore = max(sorted(world.map.water))
+    clear(world, shore[0], shore[1] - 4, shore[0] + 20, shore[1] + 4)
+    for name, tile in (
+        ("offshore-pump", (shore[0] + 1, shore[1])),
+        ("boiler", (shore[0] + 4, shore[1])),
+        ("steam-engine", (shore[0] + 8, shore[1])),
+    ):
+        center = GD.entity_center(name, *tile)
+        world.x, world.y = center
+        assert "placed" in act(world, "place", entity=name, x=center[0], y=center[1])
+    boiler = GD.entity_center("boiler", shore[0] + 4, shore[1])
+    act(world, "insert", x=boiler[0], y=boiler[1], item="coal", count=50)
+    world.advance(10)
+    assert world.power_capacity == pytest.approx(900_000, rel=0.01)
+    assert world.fluids["water"] > 0 and world.fluids["steam"] >= 0
+    assert world.entity_at(*boiler).status == sw.WORKING
+
+
+def test_power_is_shared_pro_rata_when_demand_exceeds_supply():
+    world = sw.SimWorld(researched={"automation"})
+    world.entities.append(sw.SimEntity(name="solar-panel", x=0.5, y=0.5))
+    for i in range(10):
+        world.entities.append(
+            sw.SimEntity(
+                name="assembling-machine-1",
+                x=10.5 + 4 * i,
+                y=10.5,
+                recipe="iron-gear-wheel",
+                connected=True,
+            )
+        )
+    world.bus["iron-plate"] = 1000
+    world._step(1.0)
+    # One 60 kW panel against ten 75 kW machines.
+    assert world.power_capacity == 60_000
+    assert world.power_demand == 750_000
+    assert world.power_ratio == pytest.approx(0.08)
+    assert all(e.status == sw.WORKING for e in world.entities[1:])
+
+
+def test_electric_machines_stall_without_power():
+    world = sw.SimWorld(researched={"automation"})
+    machine = sw.SimEntity(
+        name="assembling-machine-1", x=0.5, y=0.5, recipe="iron-gear-wheel", connected=True
+    )
+    world.entities.append(machine)
+    world.bus["iron-plate"] = 100
+    world.advance(5)
+    assert machine.status == sw.NO_POWER
+    assert world.bus["iron-plate"] == 100
+
+
+def test_connected_machines_use_the_bus_and_a_chest_is_its_window():
+    world = sw.SimWorld(researched={"automation"})
+    world.entities.append(sw.SimEntity(name="solar-panel", x=0.5, y=0.5))
+    world.entities.append(
+        sw.SimEntity(
+            name="assembling-machine-1",
+            x=10.5,
+            y=10.5,
+            recipe="iron-gear-wheel",
+            connected=True,
+        )
+    )
+    chest = sw.SimEntity(name="steel-chest", x=20.5, y=20.5, connected=True)
+    world.entities.append(chest)
+    world.bus["iron-plate"] = 100
+    world.advance(10)
+    assert world.bus["iron-gear-wheel"] > 0
+    view = world.observe()
+    window = view.entity_at(20.5, 20.5)
+    assert window.contents["iron-plate"] < 100
+    assert window.contents["iron-gear-wheel"] >= 1
+    assert m.evaluate(m.entity_contains(20.5, 20.5, "iron-gear-wheel", 1), view)
+
+
+def test_insert_into_a_connected_chest_fills_the_bus():
+    world = sw.SimWorld(inventory={"steel-chest": 1, "coal": 20})
+    clear(world, -6, -6, 6, 6)
+    world.x, world.y = 2.5, 2.5
+    act(world, "place", entity="steel-chest", x=2.5, y=2.5, connected=True)
+    act(world, "insert", x=2.5, y=2.5, item="coal", count=20)
+    assert world.bus["coal"] == 20
+    assert "took 5x coal" in act(world, "take", x=2.5, y=2.5, item="coal", count=5)
+    assert world.bus["coal"] == 15
+
+
+def test_research_requires_prerequisites_and_packs():
+    world = sw.SimWorld(researched=set())
+    assert "missing prerequisites" in act(world, "research", tech="automation")
+    # Trigger techs cost no lab time and complete at once.
+    assert "trigger tech" in act(world, "research", tech="steam-power")
+    act(world, "research", tech="electronics")
+    assert "trigger tech" in act(world, "research", tech="automation-science-pack")
+    assert {"steam-power", "electronics", "automation-science-pack"} <= world.researched
+    assert "already researched" in act(world, "research", tech="steam-power")
+    with pytest.raises(BackendError, match="unknown technology"):
+        act(world, "research", tech="warp-drive")
+
+
+def test_labs_consume_packs_and_finish_research():
+    world = sw.SimWorld(researched={"steam-power", "electronics", "automation-science-pack"})
+    world.entities.append(sw.SimEntity(name="solar-panel", x=-10.5, y=-10.5))
+    lab = sw.SimEntity(name="lab", x=0.5, y=0.5, connected=True)
+    world.entities.append(lab)
+    world.bus["automation-science-pack"] = 50
+    assert "queued research automation" in act(world, "research", tech="automation")
+    world.advance(5)
+    assert lab.status == sw.NO_POWER or lab.status == sw.WORKING
+    world.entities.append(sw.SimEntity(name="solar-panel", x=-20.5, y=-20.5))
+    world.advance(120)  # automation: 10 units x 10 s
+    assert "automation" in world.researched
+    assert world.bus["automation-science-pack"] == pytest.approx(40, abs=0.5)
+    assert any("researched automation" in e for e in world.events)
+
+
+def test_lab_stalls_without_packs():
+    world = sw.SimWorld(researched={"steam-power", "electronics", "automation-science-pack"})
+    world.entities.append(sw.SimEntity(name="solar-panel", x=-10.5, y=-10.5))
+    lab = sw.SimEntity(name="lab", x=0.5, y=0.5, connected=True)
+    world.entities.append(lab)
+    act(world, "research", tech="automation")
+    world.advance(10)
+    assert lab.status == sw.NO_INGREDIENTS
+    assert "automation" not in world.researched
+
+
+def test_silo_builds_fifty_parts_then_launches():
+    world = sw.SimWorld(researched={"rocket-silo"})
+    silo = sw.SimEntity(name="rocket-silo", x=4.5, y=4.5, recipe="rocket-part", connected=True)
+    world.entities.append(silo)
+    for i in range(80):  # 80 panels x 60 kW ~ the silo's 3.99 MW active draw
+        world.entities.append(sw.SimEntity(name="solar-panel", x=100.5 + 3 * i, y=100.5))
+    world.bus.update({"processing-unit": 100, "low-density-structure": 100, "rocket-fuel": 100})
+    world.inventory["space-platform-starter-pack"] = 1
+    world.x, world.y = 4.5, 4.5
+    assert "rocket has 0/50 parts" in act(world, "launch", x=4.5, y=4.5)
+    world.advance(300)
+    assert silo.rocket_parts == 50
+    assert silo.status == sw.OUTPUT_FULL  # a full rocket stops building parts
+    detail = act(world, "launch", x=4.5, y=4.5, cargo="space-platform-starter-pack")
+    assert "rocket launched" in detail
+    assert world.rockets_launched == 1
+    assert silo.rocket_parts == 0
+    assert world.inventory.get("space-platform-starter-pack", 0) == 0
+    assert world.observe().rockets_launched == 1
+    assert m.evaluate(m.rockets_launched(1), world.observe())
+
+
+def test_launch_needs_a_silo_and_its_cargo():
+    world = sw.SimWorld(researched={"rocket-silo"})
+    assert "no rocket silo" in act(world, "launch", x=0.0, y=0.0)
+    silo = sw.SimEntity(name="rocket-silo", x=4.5, y=4.5, rocket_parts=50)
+    world.entities.append(silo)
+    assert "no space-platform-starter-pack to launch" in act(
+        world, "launch", x=4.5, y=4.5, cargo="space-platform-starter-pack"
+    )
+    silo.inputs["space-platform-starter-pack"] = 1
+    assert "rocket launched" in act(
+        world, "launch", x=4.5, y=4.5, cargo="space-platform-starter-pack"
+    )
+
+
+# -- blueprints ----------------------------------------------------------------
+
+
+def furnace_blueprint() -> str:
+    return encode(
+        assemble(
+            [Entity(name="stone-furnace", x=0, y=0), Entity(name="stone-furnace", x=2, y=0)],
+            label="t",
+            icons=["stone-furnace"],
+        )
+    )
+
+
+def test_stamp_is_locked_until_construction_robotics():
+    world = sw.SimWorld(researched=set())
+    detail = act(world, "stamp", blueprint=furnace_blueprint(), x=0.0, y=0.0)
+    assert "locked until construction-robotics" in detail
+    assert world.entities == []
+
+
+def test_stamped_ghosts_are_built_by_bots_from_stock():
+    world = sw.SimWorld(
+        researched={"construction-robotics"}, inventory={"roboport": 1, "stone-furnace": 2}
+    )
+    clear(world, -10, 40, 20, 60)
+    center = GD.entity_center("roboport", 0, 42)
+    world.x, world.y = center
+    act(world, "place", entity="roboport", x=center[0], y=center[1])
+    assert "stamped 2 ghosts" in act(world, "stamp", blueprint=furnace_blueprint(), x=1.0, y=50.0)
+    view = world.observe()
+    assert view.entity_at(1.0, 50.0).name == "stone-furnace-ghost"
+    assert view.entity_at(1.0, 50.0, name="stone-furnace") is None
+    world.advance(20)
+    built = [e for e in world.entities if e.name == "stone-furnace" and not e.ghost]
+    assert len(built) == 2
+    assert world.inventory.get("stone-furnace", 0) == 0
+    assert all(e.connected for e in built)  # a module blueprint carries its logistics
+
+
+def test_ghosts_stay_ghosts_without_items_or_a_roboport():
+    world = sw.SimWorld(researched={"construction-robotics"}, inventory={})
+    act(world, "stamp", blueprint=furnace_blueprint(), x=1.0, y=50.0)
+    world.advance(30)
+    assert all(e.ghost for e in world.entities)  # no roboport
+    world.entities.append(sw.SimEntity(name="roboport", x=2.0, y=44.0))
+    world.advance(30)
+    assert all(e.ghost for e in world.entities if e.name == "stone-furnace")  # no items
+
+
+# -- integration with the engine ----------------------------------------------
+
+
+def test_engine_drives_the_world_including_wait_steps():
+    world = sw.SimWorld(inventory={"stone-furnace": 1, "coal": 5, "iron-ore": 8})
+    clear(world, -6, -6, 6, 6)
+    steps = [
+        m.Step(id="walk", kind="walk", params={"x": 2.0, "y": 2.0}, expect=[m.near(2.0, 2.0)]),
+        m.Step(
+            id="place",
+            kind="place",
+            params={"entity": "stone-furnace", "x": 2.0, "y": 2.0},
+            expect=[m.entity_at("stone-furnace", 2.0, 2.0)],
+        ),
+        m.Step(
+            id="fuel",
+            kind="insert",
+            params={"x": 2.0, "y": 2.0, "item": "coal", "count": 5},
+            expect=[m.entity_contains(2.0, 2.0, "coal", 5), m.item_delta("coal", at_most=-5)],
+        ),
+        m.Step(
+            id="feed",
+            kind="insert",
+            params={"x": 2.0, "y": 2.0, "item": "iron-ore", "count": 8},
+            expect=[m.entity_recipe(2.0, 2.0, "iron-plate")],
+        ),
+        m.Step(
+            id="smelt",
+            kind="wait",
+            params={"poll": 2.0},
+            expect=[m.entity_contains(2.0, 2.0, "iron-plate", 8)],
+            timeout=120.0,
+        ),
+        m.Step(
+            id="collect",
+            kind="take",
+            params={"x": 2.0, "y": 2.0, "item": "iron-plate", "count": 8},
+            expect=[m.has_item("iron-plate", 8)],
+        ),
+    ]
+    mission = m.Mission(name="first-plates", steps=steps)
+    engine = Engine(world, log=lambda *_: None, clock=lambda: world.time, sleep=world.advance)
+    report = engine.run(mission)
+    assert report.ok, report.summary()
+    assert world.inventory["iron-plate"] == 8
+    # 8 plates at 3.2 s each, plus the hand actions.
+    assert 25 < world.time < 60
+    assert report.results[-1].delta["inventory"]["iron-plate"] == 8

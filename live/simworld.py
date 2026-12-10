@@ -1,0 +1,964 @@
+"""An offline Factorio model: executes a compiled mission without the game.
+
+Why this exists. A run from a fresh map to a rocket launch is hours of real
+time on one machine, so a compiler bug found live costs a whole evening. The
+roadmap's method (live/ROADMAP.md §7) separates two questions — *does the plan
+work* and *can the bot execute it* — and this module answers the first one. It
+implements the same backend protocol the live bot does (live/engine.py), so
+the identical mission, with the identical read-back contracts, runs here first.
+
+What is modelled faithfully (all numbers from factorio_bot/data/game-data.json,
+nothing hardcoded):
+
+- hand crafting, limited to the character's own crafting categories, with the
+  recipe's real ingredients and craft time;
+- hand mining at ``mining_speed / mining_time`` with the real yields;
+- placement: the item must be in the inventory, the footprint must be free and
+  tile-aligned, the player must be in build range, and a mining drill must sit
+  on its resource (a real 2.0 rule that silently ate a placement live);
+- burner fuel accounting in joules, per entity, from the item's fuel value;
+- crafting machines and furnaces at ``speed / recipe.energy`` crafts/sec,
+  including a furnace adopting a smelting recipe when ore is inserted;
+- the steam chain: offshore pump -> water, boiler burns fuel -> steam,
+  steam engine -> watts, with electric machines scaled by supply/demand;
+- labs consuming the real science packs and advancing the real research costs;
+- the rocket silo accumulating its 50 rocket parts and launching with cargo.
+
+What is deliberately idealised, and why it is still useful:
+
+- **Logistics are ideal.** Belts, inserters and pipes are not simulated;
+  entities marked ``connected`` (everything built from a module blueprint)
+  draw ingredients from, and deposit products into, one shared item pool (the
+  "bus") and one pool per fluid. So this checks a plan's *resource and tech
+  coherence and its rates*, never its belt layout. Hand-placed entities are
+  not connected and must be hand-fed, which is exactly what M2/M3 do.
+- **One electric network.** Pole coverage is ignored; an electric machine runs
+  at ``min(1, capacity/demand)``.
+- **Continuous rates.** Machines are integrated over sub-steps rather than
+  per-tick, so timings are plan-accurate, not tick-accurate.
+
+A *connected container* (chest) is the bus's observable window: its contents
+report the shared pool, capped at its own capacity. That keeps the verification
+contracts live-checkable — ``entity_contains`` on a chest is something the
+memory reader can answer, where "the bus" is not.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+from dataclasses import dataclass, field
+
+from factorio_bot import gamedata
+from factorio_bot.gamedata import GameData
+from live.engine import BackendError
+from live.mission import EntitySpec, Step, WorldView
+
+# Status strings a machine reports when it is not working. Memory cannot read
+# the game's own status (live/STATE.md R2), so these are diagnostics for sim
+# runs, never something a mission condition is allowed to depend on.
+WORKING = "working"
+NO_FUEL = "no-fuel"
+NO_POWER = "no-power"
+NO_INGREDIENTS = "no-ingredients"
+NO_RECIPE = "no-recipe"
+NO_RESOURCE = "no-resource"
+OUTPUT_FULL = "output-full"
+IDLE = "idle"
+
+CHARACTER_CRAFTING_SPEED = 1.0
+GHOSTS_PER_SECOND_PER_ROBOPORT = 0.5  # construction-bot build rate, modelled
+CONTAINER_STACKS_DEFAULT = 16
+
+
+@dataclass
+class SimEntity:
+    """One built entity. Unconnected entities only hold what was hand-fed."""
+
+    name: str
+    x: float
+    y: float
+    direction: int = 0
+    recipe: str | None = None
+    inputs: dict[str, float] = field(default_factory=dict)
+    outputs: dict[str, float] = field(default_factory=dict)
+    fuel: dict[str, float] = field(default_factory=dict)
+    progress: float = 0.0
+    connected: bool = False
+    rocket_parts: int = 0
+    cargo: str | None = None
+    status: str = IDLE
+    ghost: bool = False
+
+    @property
+    def pos(self) -> tuple[float, float]:
+        return (self.x, self.y)
+
+
+@dataclass
+class SimMap:
+    """The terrain facts the bot's actions depend on."""
+
+    resources: dict[tuple[int, int], str] = field(default_factory=dict)
+    water: set[tuple[int, int]] = field(default_factory=set)
+    trees: dict[tuple[int, int], str] = field(default_factory=dict)
+    rocks: dict[tuple[int, int], str] = field(default_factory=dict)
+
+    def resource_at(self, tile: tuple[int, int]) -> str | None:
+        return self.resources.get(tile)
+
+    def patch(self, name: str) -> list[tuple[int, int]]:
+        return sorted(t for t, res in self.resources.items() if res == name)
+
+    def nearest(self, name: str, x: float, y: float) -> tuple[int, int] | None:
+        tiles = self.patch(name)
+        if not tiles:
+            return None
+        return min(tiles, key=lambda t: (t[0] + 0.5 - x) ** 2 + (t[1] + 0.5 - y) ** 2)
+
+    @classmethod
+    def nauvis_like(cls, seed: int = 424242) -> SimMap:
+        """A deterministic synthetic start area: five patches, water, trees, rocks.
+
+        Patch sizes are generous (a speedrun's drills sit on them for hours);
+        the point is the *shape* of the problem — ore is somewhere else than
+        the player, water is in one direction — not map-gen fidelity. Use
+        :meth:`from_oracle` to run against a real map instead.
+        """
+        rng = random.Random(seed)
+        resources: dict[tuple[int, int], str] = {}
+
+        def blob(name: str, cx: int, cy: int, radius: int) -> None:
+            for dx in range(-radius, radius + 1):
+                for dy in range(-radius, radius + 1):
+                    if dx * dx + dy * dy <= radius * radius:
+                        resources[(cx + dx, cy + dy)] = name
+
+        blob("iron-ore", 28, -4, 9)
+        blob("copper-ore", -30, 8, 8)
+        blob("coal", 4, 30, 8)
+        blob("stone", 16, -26, 6)
+        blob("crude-oil", 62, 54, 4)
+        water = {(x, y) for x in range(-70, -54) for y in range(-10, 12)}
+        trees = {(rng.randrange(-40, 40), rng.randrange(-40, 40)): "tree-01" for _ in range(300)}
+        rocks = {(rng.randrange(-30, 30), rng.randrange(-30, 30)): "big-rock" for _ in range(20)}
+        for tile in list(trees):
+            if tile in resources or tile in water:
+                del trees[tile]
+        for tile in list(rocks):
+            if tile in resources or tile in water or tile in trees:
+                del rocks[tile]
+        return cls(resources=resources, water=water, trees=trees, rocks=rocks)
+
+    @classmethod
+    def from_oracle(cls, db: dict) -> SimMap:
+        """Build the map from an oracle dump (live/oracle.dump_map output)."""
+        resources = {
+            (int(math.floor(r["x"])), int(math.floor(r["y"]))): r["name"]
+            for r in db.get("resources", [])
+        }
+        water = {(int(math.floor(t["x"])), int(math.floor(t["y"]))) for t in db.get("water", [])}
+        trees = {
+            (int(math.floor(t["x"])), int(math.floor(t["y"]))): t.get("name", "tree-01")
+            for t in db.get("trees", [])
+        }
+        rocks = {
+            (int(math.floor(t["x"])), int(math.floor(t["y"]))): t.get("name", "big-rock")
+            for t in db.get("rocks", [])
+        }
+        return cls(resources=resources, water=water, trees=trees, rocks=rocks)
+
+
+def footprint(gd: GameData, name: str, x: float, y: float) -> list[tuple[int, int]]:
+    """Tiles an entity of this name covers when centered at (x, y).
+
+    Raises when the center does not land on the entity's own grid (an even
+    footprint centers on a tile corner, an odd one on a tile center) — a
+    misaligned center is a compiler bug worth failing loudly on.
+    """
+    w, h = gd.entity_size(name)
+    x0, y0 = x - w / 2, y - h / 2
+    if abs(x0 - round(x0)) > 1e-6 or abs(y0 - round(y0)) > 1e-6:
+        raise ValueError(f"{name} center ({x}, {y}) is off its {w}x{h} grid")
+    x0, y0 = int(round(x0)), int(round(y0))
+    return [(x0 + i, y0 + j) for i in range(w) for j in range(h)]
+
+
+class SimWorld:
+    """A deterministic offline world that executes mission steps.
+
+    Pass it to :class:`live.engine.Engine` as the backend, with the engine's
+    clock and sleep wired to this world, so ``wait`` steps run the factory::
+
+        world = SimWorld(gamedata.load())
+        engine = Engine(world, clock=lambda: world.time, sleep=world.advance)
+    """
+
+    def __init__(
+        self,
+        gd: GameData | None = None,
+        sim_map: SimMap | None = None,
+        inventory: dict[str, int] | None = None,
+        researched: set[str] | None = None,
+        start: tuple[float, float] = (0.0, 0.0),
+        max_substeps: int = 400,
+        min_dt: float = 0.05,
+        log=None,
+    ):
+        self.gd = gd or gamedata.load()
+        self.map = sim_map or SimMap.nauvis_like()
+        # The freeplay start kit, as the real game hands it out.
+        self.inventory: dict[str, int] = dict(
+            inventory
+            if inventory is not None
+            else {"burner-mining-drill": 1, "stone-furnace": 1, "wooden-chest": 1, "pistol": 1}
+        )
+        self.researched: set[str] = set(researched or ())
+        self.research_queue: list[str] = []
+        self.research_units: float = 0.0
+        self.x, self.y = start
+        self.time = 0.0
+        self.entities: list[SimEntity] = []
+        self.bus: dict[str, float] = {}  # ideal shared item pool
+        self.fluids: dict[str, float] = {}
+        self.production: dict[str, float] = {}
+        self.rockets_launched = 0
+        self.max_substeps = max_substeps
+        self.min_dt = min_dt
+        self.log = log or (lambda *_: None)
+        self.power_ratio = 1.0
+        self.power_capacity = 0.0
+        self.power_demand = 0.0
+        self.events: list[str] = []
+        self._ghost_credit = 0.0
+        self._unlocked_cache: tuple[frozenset[str], set[str]] | None = None
+
+    # -- helpers ----------------------------------------------------------
+
+    def _machine(self, name: str):
+        """Crafting-machine data for a name, including the silo."""
+        machine = self.gd.machines.get(name)
+        if machine is not None:
+            return machine.categories, machine.speed, machine.energy, machine.energy_usage
+        silo = self.gd.silos.get(name)
+        if silo is not None:
+            # A silo draws its (much larger) active_energy_usage while it is
+            # building rocket parts, which is what sizing the power plant needs.
+            return (
+                frozenset(silo["categories"]),
+                silo["speed"],
+                "electric",
+                max(silo["energy_usage"], silo["active_energy_usage"]),
+            )
+        return None
+
+    def entity_at(self, x: float, y: float, tol: float = 0.6) -> SimEntity | None:
+        hits = [e for e in self.entities if math.hypot(e.x - x, e.y - y) <= tol]
+        return min(hits, key=lambda e: math.hypot(e.x - x, e.y - y)) if hits else None
+
+    def occupied(self) -> dict[tuple[int, int], SimEntity]:
+        taken: dict[tuple[int, int], SimEntity] = {}
+        for ent in self.entities:
+            if ent.ghost:
+                continue
+            for tile in footprint(self.gd, ent.name, ent.x, ent.y):
+                taken[tile] = ent
+        return taken
+
+    def container_capacity(self, name: str) -> float:
+        info = self.gd.entities.get(name)
+        slots = (info.inventory_size if info else 0) or CONTAINER_STACKS_DEFAULT
+        return slots * 50.0  # average stack; the bus window only needs a cap
+
+    def is_container(self, name: str) -> bool:
+        return name in self.gd.chests
+
+    def _pool(self, ent: SimEntity, item: str) -> dict[str, float]:
+        """Where this entity's `item` lives: a pool it is wired to, or its own buffer."""
+        if self.gd.is_fluid(item):
+            return self.fluids if ent.connected else ent.inputs
+        return self.bus if ent.connected else ent.inputs
+
+    def _available(self, ent: SimEntity, item: str) -> float:
+        return self._pool(ent, item).get(item, 0.0)
+
+    def _consume(self, ent: SimEntity, item: str, amount: float) -> None:
+        pool = self._pool(ent, item)
+        left = pool.get(item, 0.0) - amount
+        if left <= 1e-9:
+            pool.pop(item, None)
+        else:
+            pool[item] = left
+
+    def _produce(self, ent: SimEntity, item: str, amount: float) -> None:
+        if self.gd.is_fluid(item):
+            pool = self.fluids if ent.connected else ent.outputs
+        else:
+            pool = self.bus if ent.connected else ent.outputs
+        pool[item] = pool.get(item, 0.0) + amount
+        self.production[item] = self.production.get(item, 0.0) + amount
+
+    def _spend(self, item: str, count: int) -> None:
+        """Take `count` of an item out of the player's inventory."""
+        left = self.inventory.get(item, 0) - count
+        if left <= 0:
+            self.inventory.pop(item, None)
+        else:
+            self.inventory[item] = left
+
+    def _burn(self, ent: SimEntity, joules: float) -> float:
+        """Burn up to `joules` from the entity's fuel; returns the fraction served."""
+        if joules <= 0:
+            return 1.0
+        served = 0.0
+        for item in sorted(ent.fuel, key=lambda i: -self.gd.fuel_value(i)):
+            value = self.gd.fuel_value(item)
+            if value <= 0:
+                continue
+            want = (joules - served) / value
+            have = ent.fuel[item]
+            used = min(want, have)
+            served += used * value
+            if have - used <= 1e-9:
+                ent.fuel.pop(item)
+            else:
+                ent.fuel[item] = have - used
+            if served >= joules - 1e-9:
+                return 1.0
+        if ent.connected:  # a wired burner pulls fuel off the bus
+            for item in sorted(self.bus, key=lambda i: -self.gd.fuel_value(i)):
+                value = self.gd.fuel_value(item)
+                if value <= 0:
+                    continue
+                want = (joules - served) / value
+                used = min(want, self.bus[item])
+                served += used * value
+                self._consume(ent, item, used)
+                if served >= joules - 1e-9:
+                    return 1.0
+        return served / joules
+
+    # -- the simulation ---------------------------------------------------
+
+    def advance(self, seconds: float) -> None:
+        """Run the factory for `seconds` of game time (used by wait steps)."""
+        if seconds <= 0:
+            return
+        steps = max(1, min(self.max_substeps, int(math.ceil(seconds / self.min_dt))))
+        dt = seconds / steps
+        for _ in range(steps):
+            self._step(dt)
+        self.time += seconds
+
+    def _step(self, dt: float) -> None:
+        self._run_fluids(dt)
+        self._run_power(dt)
+        self._run_ghosts(dt)
+        for ent in self.entities:
+            if ent.ghost:
+                continue
+            if ent.name in self.gd.drills:
+                self._run_drill(ent, dt)
+            elif ent.name in self.gd.labs:
+                self._run_lab(ent, dt)
+            elif self._machine(ent.name) is not None:
+                self._run_machine(ent, dt)
+
+    def _run_fluids(self, dt: float) -> None:
+        for ent in self.entities:
+            if ent.ghost:
+                continue
+            pump = self.gd.offshore_pumps.get(ent.name)
+            if pump:
+                fluid = pump["fluid"]
+                self.fluids[fluid] = self.fluids.get(fluid, 0.0) + pump["pumping_speed"] * 60 * dt
+                ent.status = WORKING
+                continue
+            boiler = self.gd.boilers.get(ent.name)
+            if boiler:
+                self._run_boiler(ent, boiler, dt)
+
+    def _run_boiler(self, ent: SimEntity, boiler: dict, dt: float) -> None:
+        water = self.fluids.get(boiler["input_fluid"], 0.0)
+        rate = self.gd.boiler_output_per_sec(ent.name)
+        want = rate * dt
+        if water <= 1e-9:
+            ent.status = NO_INGREDIENTS
+            return
+        served = self._burn(ent, boiler["energy_consumption"] * dt)
+        if served <= 1e-9:
+            ent.status = NO_FUEL
+            return
+        made = min(want * served, water)
+        self.fluids[boiler["input_fluid"]] = water - made
+        out = boiler["output_fluid"]
+        self.fluids[out] = self.fluids.get(out, 0.0) + made
+        ent.status = WORKING if made > 0 else NO_INGREDIENTS
+
+    def _run_power(self, dt: float) -> None:
+        """Steam engines burn the steam pool; electric load is served pro rata."""
+        capacity = 0.0
+        for ent in self.entities:
+            if ent.ghost:
+                continue
+            if ent.name in self.gd.generators:
+                gen = self.gd.generators[ent.name]
+                steam = self.fluids.get(gen["fluid"], 0.0)
+                wanted_fluid = gen["fluid_usage_per_tick"] * 60 * dt
+                used = min(wanted_fluid, steam)
+                if used > 0:
+                    self.fluids[gen["fluid"]] = steam - used
+                    capacity += self.gd.generator_power(ent.name) * (used / wanted_fluid)
+                    ent.status = WORKING
+                else:
+                    ent.status = NO_INGREDIENTS
+            elif ent.name in self.gd.solar_panels:
+                capacity += self.gd.solar_panels[ent.name]["production"]
+                ent.status = WORKING
+        demand = 0.0
+        for ent in self.entities:
+            if ent.ghost:
+                continue
+            spec = self._machine(ent.name)
+            if spec is not None and spec[2] == "electric" and ent.recipe:
+                demand += spec[3]
+            elif ent.name in self.gd.labs and self.research_queue:
+                demand += self.gd.labs[ent.name]["energy_usage"]
+            elif ent.name in self.gd.drills and self.gd.drills[ent.name]["energy"] == "electric":
+                demand += self.gd.drills[ent.name]["energy_usage"]
+        self.power_capacity = capacity
+        self.power_demand = demand
+        self.power_ratio = 1.0 if demand <= 1e-9 else min(1.0, capacity / demand)
+
+    def _run_ghosts(self, dt: float) -> None:
+        """Construction bots build stamped ghosts from the bus, then the player."""
+        ghosts = [e for e in self.entities if e.ghost]
+        if not ghosts:
+            return
+        roboports = sum(1 for e in self.entities if e.name == "roboport" and not e.ghost)
+        if not roboports or "construction-robotics" not in self.researched:
+            return
+        self._ghost_credit += GHOSTS_PER_SECOND_PER_ROBOPORT * roboports * dt
+        built = 0
+        while self._ghost_credit >= 1.0 and ghosts:
+            ghost = ghosts.pop(0)
+            item = self.gd.entities.get(ghost.name)
+            item_name = item.item if item else ghost.name
+            if self.bus.get(item_name, 0) >= 1:
+                self.bus[item_name] -= 1
+            elif self.inventory.get(item_name, 0) >= 1:
+                self._spend(item_name, 1)
+            else:
+                break  # nothing to build it from; the ghost stays a ghost
+            ghost.ghost = False
+            self._ghost_credit -= 1.0
+            built += 1
+        if built:
+            self.log(f"[sim] construction bots built {built} ghosts")
+
+    def _run_drill(self, ent: SimEntity, dt: float) -> None:
+        drill = self.gd.drills[ent.name]
+        tiles = footprint(self.gd, ent.name, ent.x, ent.y)
+        resource = next((self.map.resource_at(t) for t in tiles if self.map.resource_at(t)), None)
+        if resource is None:
+            ent.status = NO_RESOURCE
+            return
+        minable = self.gd.minables.get(resource)
+        if minable is None:
+            ent.status = NO_RESOURCE
+            return
+        ratio = 1.0
+        if drill["energy"] == "burner":
+            ratio = self._burn(ent, drill["energy_usage"] * dt)
+            if ratio <= 1e-9:
+                ent.status = NO_FUEL
+                return
+        else:
+            ratio = self.power_ratio
+            if ratio <= 1e-9:
+                ent.status = NO_POWER
+                return
+        cycles = (drill["mining_speed"] / minable.mining_time) * dt * ratio
+        if not ent.connected and sum(ent.outputs.values()) > 200:
+            ent.status = OUTPUT_FULL
+            return
+        for res in minable.results:
+            self._deliver_drill_output(ent, res.name, cycles * res.amount)
+        ent.status = WORKING
+
+    def _deliver_drill_output(self, ent: SimEntity, item: str, amount: float) -> None:
+        """Drills feed the bus when wired, else the entity they point at, else a buffer."""
+        if ent.connected:
+            self._produce(ent, item, amount)
+            return
+        drill = self.gd.drills[ent.name]
+        ox, oy = drill["output_offset"]
+        tile = (int(math.floor(ent.x + ox)), int(math.floor(ent.y + oy)))
+        target = self.occupied().get(tile)
+        if target is not None and target is not ent and not target.ghost:
+            target.inputs[item] = target.inputs.get(item, 0.0) + amount
+            self.production[item] = self.production.get(item, 0.0) + amount
+            self._maybe_set_furnace_recipe(target, item)
+            return
+        self._produce(ent, item, amount)
+
+    def _maybe_set_furnace_recipe(self, ent: SimEntity, item: str) -> None:
+        """A furnace adopts the smelting recipe of whatever ore it is fed (R2)."""
+        spec = self._machine(ent.name)
+        if spec is None or ent.recipe:
+            return
+        categories = spec[0]
+        for name, recipe in sorted(self.gd.recipes.items()):
+            if recipe.category not in categories or recipe.hidden:
+                continue
+            if name not in self._unlocked_recipes():
+                continue
+            ings = [i.name for i in recipe.ingredients]
+            if ings == [item]:
+                ent.recipe = name
+                return
+
+    def _unlocked_recipes(self) -> set[str]:
+        from factorio_bot import techstate
+
+        key = frozenset(self.researched)
+        cached = self._unlocked_cache
+        if cached is None or cached[0] != key:
+            state = techstate.TechState(gd=self.gd, researched=key)
+            self._unlocked_cache = (key, state.unlocked_recipes)
+        return self._unlocked_cache[1]
+
+    def _run_machine(self, ent: SimEntity, dt: float) -> None:
+        categories, speed, energy_kind, energy_usage = self._machine(ent.name)
+        if not ent.recipe:
+            ent.status = NO_RECIPE
+            return
+        recipe = self.gd.recipes[ent.recipe]
+        silo = self.gd.silos.get(ent.name)
+        if silo and ent.rocket_parts >= silo["rocket_parts_required"]:
+            ent.status = OUTPUT_FULL
+            return
+        ratio = 1.0
+        if energy_kind == "burner":
+            ratio = self._burn(ent, energy_usage * dt)
+            if ratio <= 1e-9:
+                ent.status = NO_FUEL
+                return
+        elif energy_kind == "electric":
+            ratio = self.power_ratio
+            if ratio <= 1e-9:
+                ent.status = NO_POWER
+                return
+        crafts = speed / recipe.energy * dt * ratio
+        for ing in recipe.ingredients:
+            have = self._available(ent, ing.name)
+            crafts = min(crafts, have / ing.amount)
+        if crafts <= 1e-9:
+            ent.status = NO_INGREDIENTS
+            return
+        for ing in recipe.ingredients:
+            self._consume(ent, ing.name, crafts * ing.amount)
+        if silo:
+            ent.progress += crafts
+            whole = math.floor(ent.progress)
+            if whole:
+                ent.progress -= whole
+                ent.rocket_parts = min(silo["rocket_parts_required"], ent.rocket_parts + int(whole))
+                self.production["rocket-part"] = self.production.get("rocket-part", 0.0) + whole
+        else:
+            for res in recipe.results:
+                self._produce(ent, res.name, crafts * res.amount)
+        ent.status = WORKING
+
+    def _run_lab(self, ent: SimEntity, dt: float) -> None:
+        if not self.research_queue:
+            ent.status = IDLE
+            return
+        tech = self.gd.techs[self.research_queue[0]]
+        if tech.unit_count is None or not tech.unit_ingredients:
+            self._finish_research()
+            return
+        lab = self.gd.labs[ent.name]
+        ratio = self.power_ratio
+        if ratio <= 1e-9:
+            ent.status = NO_POWER
+            return
+        units = lab["speed"] * ratio * dt / tech.unit_time
+        for pack, amount in tech.unit_ingredients:
+            have = self._available(ent, pack)
+            units = min(units, have / amount)
+        if units <= 1e-9:
+            ent.status = NO_INGREDIENTS
+            return
+        for pack, amount in tech.unit_ingredients:
+            self._consume(ent, pack, units * amount)
+        self.research_units += units
+        ent.status = WORKING
+        if self.research_units >= tech.unit_count:
+            self._finish_research()
+
+    def _finish_research(self) -> None:
+        tech = self.research_queue.pop(0)
+        self.researched.add(tech)
+        self.research_units = 0.0
+        self._unlocked_cache = None
+        self.events.append(f"researched {tech}")
+        self.log(f"[sim] researched {tech} at t={self.time:.0f}s")
+
+    # -- observation ------------------------------------------------------
+
+    def observe(self) -> WorldView:
+        entities = []
+        for ent in self.entities:
+            if ent.ghost:
+                entities.append(
+                    EntitySpec(name=f"{ent.name}-ghost", x=ent.x, y=ent.y, status="ghost")
+                )
+                continue
+            if ent.connected and self.is_container(ent.name):
+                cap = self.container_capacity(ent.name)
+                contents = self._bus_window(cap)
+            else:
+                contents = {
+                    k: int(v)
+                    for k, v in {**ent.inputs, **ent.outputs}.items()
+                    if not self.gd.is_fluid(k) and int(v) > 0
+                }
+            entities.append(
+                EntitySpec(
+                    name=ent.name,
+                    x=ent.x,
+                    y=ent.y,
+                    direction=ent.direction,
+                    recipe=ent.recipe,
+                    contents=contents,
+                    fuel={k: int(v) for k, v in ent.fuel.items() if int(v) > 0},
+                    status=ent.status,
+                )
+            )
+        return WorldView(
+            x=self.x,
+            y=self.y,
+            tick=int(self.time * 60),
+            inventory={k: int(v) for k, v in self.inventory.items() if int(v) > 0},
+            entities=entities,
+            researched=frozenset(self.researched),
+            researching=self.research_queue[0] if self.research_queue else None,
+            rockets_launched=self.rockets_launched,
+            production=dict(self.production),
+        )
+
+    def _bus_window(self, cap: float) -> dict[str, int]:
+        """What a connected chest shows of the shared pool, within its capacity."""
+        out: dict[str, int] = {}
+        left = cap
+        for item, amount in sorted(self.bus.items(), key=lambda kv: (-kv[1], kv[0])):
+            if left <= 0:
+                break
+            take = min(amount, left)
+            if int(take) > 0:
+                out[item] = int(take)
+            left -= take
+        return out
+
+    # -- actions (the backend protocol) ------------------------------------
+
+    def settle(self, step: Step) -> None:
+        """Let the factory run briefly after every action, as the real one would."""
+        self.advance(float(step.params.get("settle", 0.2)))
+
+    def do_walk(self, step: Step) -> str:
+        tx, ty = float(step.params["x"]), float(step.params["y"])
+        dist = math.hypot(tx - self.x, ty - self.y)
+        speed = self.gd.character.running_speed * 60  # tiles/sec
+        self.advance(dist / speed if speed else 0.0)
+        self.x, self.y = tx, ty
+        return f"walked {dist:.1f} tiles"
+
+    def do_craft(self, step: Step) -> str:
+        item, count = step.params["item"], int(step.params["count"])
+        recipe_name = step.params.get("recipe") or item
+        if not self.gd.hand_craftable(recipe_name):
+            raise BackendError(f"{recipe_name!r} is not hand-craftable")
+        if recipe_name not in self._unlocked_recipes():
+            raise BackendError(f"{recipe_name!r} is not unlocked")
+        recipe = self.gd.recipes[recipe_name]
+        per_craft = recipe.result_amount(item)
+        if per_craft <= 0:
+            raise BackendError(f"recipe {recipe_name!r} does not produce {item!r}")
+        crafts = int(math.ceil(count / per_craft))
+        for ing in recipe.ingredients:
+            have = self.inventory.get(ing.name, 0)
+            if have < ing.amount * crafts:
+                return f"short of {ing.name}: {have} < {ing.amount * crafts}"
+        for ing in recipe.ingredients:
+            self._spend(ing.name, int(ing.amount * crafts))
+        for res in recipe.results:
+            got = int(res.amount * crafts)
+            self.inventory[res.name] = self.inventory.get(res.name, 0) + got
+            self.production[res.name] = self.production.get(res.name, 0.0) + got
+        self.advance(crafts * recipe.energy / CHARACTER_CRAFTING_SPEED)
+        return f"crafted {crafts}x {recipe_name}"
+
+    def do_mine_resource(self, step: Step) -> str:
+        name, count = step.params["resource"], int(step.params["count"])
+        tile = self.map.nearest(name, self.x, self.y)
+        if tile is None:
+            raise BackendError(f"no {name} on this map")
+        reach = self.gd.character.resource_reach_distance + 1.0
+        if math.hypot(tile[0] + 0.5 - self.x, tile[1] + 0.5 - self.y) > reach:
+            return f"{name} at {tile} is out of reach from ({self.x:.1f}, {self.y:.1f})"
+        minable = self.gd.minables[name]
+        per = minable.amount(name) or 1
+        cycles = math.ceil(count / per)
+        for res in minable.results:
+            got = int(cycles * res.amount)
+            self.inventory[res.name] = self.inventory.get(res.name, 0) + got
+            self.production[res.name] = self.production.get(res.name, 0.0) + got
+        self.advance(cycles * minable.mining_time / self.gd.character.mining_speed)
+        return f"mined {cycles * per}x {name}"
+
+    def do_mine(self, step: Step) -> str:
+        """Mine a built entity (or a tree/rock) at a position back into the hand."""
+        x, y = float(step.params["x"]), float(step.params["y"])
+        ent = self.entity_at(x, y, tol=float(step.params.get("tol", 0.6)))
+        if ent is not None:
+            info = self.gd.entities.get(ent.name)
+            item = info.item if info else ent.name
+            self.entities.remove(ent)
+            self.inventory[item] = self.inventory.get(item, 0) + 1
+            for pool in (ent.inputs, ent.outputs, ent.fuel):
+                for name, amount in pool.items():
+                    if not self.gd.is_fluid(name):
+                        self.inventory[name] = self.inventory.get(name, 0) + int(amount)
+            self.advance((info.mining_time or 0.5) if info is not None else 0.5)
+            return f"mined {ent.name} at ({x}, {y})"
+        tile = (int(math.floor(x)), int(math.floor(y)))
+        natural = self.map.trees.pop(tile, None) or self.map.rocks.pop(tile, None)
+        if natural is None:
+            return f"nothing to mine at ({x}, {y})"
+        minable = self.gd.minables[natural]
+        for res in minable.results:
+            self.inventory[res.name] = self.inventory.get(res.name, 0) + int(res.amount)
+            self.production[res.name] = self.production.get(res.name, 0.0) + int(res.amount)
+        self.advance(minable.mining_time / self.gd.character.mining_speed)
+        return f"mined {natural} at {tile}"
+
+    def do_place(self, step: Step) -> str:
+        name = step.params["entity"]
+        x, y = float(step.params["x"]), float(step.params["y"])
+        direction = int(step.params.get("direction", 0))
+        info = self.gd.entities.get(name)
+        item = info.item if info else name
+        if self.inventory.get(item, 0) < 1:
+            return f"no {item} in the inventory"
+        if math.hypot(x - self.x, y - self.y) > self.gd.character.build_distance + 1.5:
+            return f"({x}, {y}) is out of build range from ({self.x:.1f}, {self.y:.1f})"
+        tiles = footprint(self.gd, name, x, y)
+        taken = self.occupied()
+        for tile in tiles:
+            if tile in taken:
+                return f"{taken[tile].name} already occupies {tile}"
+            if tile in self.map.water:
+                return f"{tile} is water"
+            if tile in self.map.trees or tile in self.map.rocks:
+                return f"{tile} is blocked by a {self.map.trees.get(tile) or self.map.rocks[tile]}"
+        if name in self.gd.drills and self.gd.drills[name]["resource_categories"]:
+            cats = self.gd.drills[name]["resource_categories"]
+            found = None
+            for tile in tiles:
+                res = self.map.resource_at(tile)
+                if res and self.gd.minables[res].category in cats:
+                    found = res
+                    break
+            if found is None:
+                # The 2.0 rule that ate a placement live: drills refuse to go
+                # down off their resource, consuming nothing.
+                return f"{name} cannot be placed off a {'/'.join(cats)} resource"
+        if name in self.gd.offshore_pumps and not any(
+            (tx + dx, ty + dy) in self.map.water
+            for tx, ty in tiles
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (0, 0))
+        ):
+            return f"{name} must touch water"
+        self._spend(item, 1)
+        ent = SimEntity(
+            name=name,
+            x=x,
+            y=y,
+            direction=direction,
+            connected=bool(step.params.get("connected", False)),
+        )
+        if step.params.get("recipe"):
+            ent.recipe = step.params["recipe"]
+        self.entities.append(ent)
+        self.advance(0.2)
+        return f"placed {name} at ({x}, {y}) facing {direction}"
+
+    def do_rotate(self, step: Step) -> str:
+        x, y = float(step.params["x"]), float(step.params["y"])
+        ent = self.entity_at(x, y)
+        if ent is None:
+            return f"nothing at ({x}, {y}) to rotate"
+        steps = int(step.params.get("steps", 1))
+        ent.direction = (ent.direction + 4 * steps) % 16
+        self.advance(0.2)
+        return f"{ent.name} now faces {ent.direction}"
+
+    def do_insert(self, step: Step) -> str:
+        x, y = float(step.params["x"]), float(step.params["y"])
+        item = step.params["item"]
+        ent = self.entity_at(x, y, tol=float(step.params.get("tol", 0.6)))
+        if ent is None:
+            return f"nothing at ({x}, {y}) to insert into"
+        have = self.inventory.get(item, 0)
+        if have < 1:
+            return f"no {item} in the inventory"
+        count = int(step.params.get("count") or have)
+        count = min(count, have)
+        self._spend(item, count)
+        if ent.connected and self.is_container(ent.name):
+            self.bus[item] = self.bus.get(item, 0.0) + count
+        elif self.gd.fuel_value(item) > 0 and self._burns(ent, item):
+            ent.fuel[item] = ent.fuel.get(item, 0.0) + count
+        else:
+            ent.inputs[item] = ent.inputs.get(item, 0.0) + count
+            self._maybe_set_furnace_recipe(ent, item)
+        self.advance(0.3)
+        return f"inserted {count}x {item} into {ent.name}"
+
+    def _burns(self, ent: SimEntity, item: str) -> bool:
+        """True when this entity burns that fuel category (boiler, burner machine)."""
+        category = self.gd.fuel_category(item)
+        if category is None:
+            return False
+        boiler = self.gd.boilers.get(ent.name)
+        if boiler is not None:
+            return category in boiler["fuel_categories"]
+        drill = self.gd.drills.get(ent.name)
+        if drill is not None:
+            return category in drill["fuel_categories"]
+        info = self.gd.entities.get(ent.name)
+        if info is not None and info.energy == "burner":
+            return category in info.fuel_categories or not info.fuel_categories
+        machine = self.gd.machines.get(ent.name)
+        return bool(machine and machine.energy == "burner" and category in machine.fuel_categories)
+
+    def do_take(self, step: Step) -> str:
+        x, y = float(step.params["x"]), float(step.params["y"])
+        item = step.params["item"]
+        ent = self.entity_at(x, y, tol=float(step.params.get("tol", 0.6)))
+        if ent is None:
+            return f"nothing at ({x}, {y}) to take from"
+        if ent.connected and self.is_container(ent.name):
+            pool = self.bus
+        else:
+            pool = ent.outputs if item in ent.outputs else ent.inputs
+        have = pool.get(item, 0.0)
+        count = min(int(step.params.get("count") or have), int(have))
+        if count < 1:
+            return f"{ent.name} holds no {item}"
+        pool[item] = have - count
+        if pool[item] <= 1e-9:
+            pool.pop(item)
+        self.inventory[item] = self.inventory.get(item, 0) + count
+        self.advance(0.3)
+        return f"took {count}x {item} from {ent.name}"
+
+    def do_set_recipe(self, step: Step) -> str:
+        x, y = float(step.params["x"]), float(step.params["y"])
+        recipe = step.params["recipe"]
+        ent = self.entity_at(x, y, tol=float(step.params.get("tol", 0.6)))
+        if ent is None:
+            return f"nothing at ({x}, {y}) to configure"
+        spec = self._machine(ent.name)
+        if spec is None:
+            return f"{ent.name} has no recipe to set"
+        if recipe not in self.gd.recipes:
+            raise BackendError(f"unknown recipe {recipe!r}")
+        if self.gd.recipes[recipe].category not in spec[0]:
+            return f"{ent.name} cannot craft {recipe!r}"
+        if recipe not in self._unlocked_recipes():
+            return f"{recipe!r} is not unlocked yet"
+        ent.recipe = recipe
+        self.advance(0.4)
+        return f"{ent.name} set to {recipe}"
+
+    def do_research(self, step: Step) -> str:
+        tech = step.params["tech"]
+        if tech not in self.gd.techs:
+            raise BackendError(f"unknown technology {tech!r}")
+        if tech in self.researched:
+            return f"{tech} already researched"
+        missing = [p for p in self.gd.techs[tech].prerequisites if p not in self.researched]
+        if missing:
+            return f"{tech} is missing prerequisites {missing}"
+        if tech not in self.research_queue:
+            self.research_queue.append(tech)
+            self.research_units = 0.0
+        trigger = self.gd.techs[tech]
+        if trigger.unit_count is None and not trigger.unit_ingredients:
+            # Trigger techs cost no lab time; the game grants them on the
+            # trigger action, which the mission has already performed.
+            self.research_queue.remove(tech)
+            self.researched.add(tech)
+            self._unlocked_cache = None
+            return f"{tech} granted (trigger tech)"
+        self.advance(0.4)
+        return f"queued research {tech}"
+
+    def do_stamp(self, step: Step) -> str:
+        """Stamp a blueprint string as ghosts at an anchor (the M4 pipeline)."""
+        from factorio_bot.blueprint import decode
+
+        if "construction-robotics" not in self.researched:
+            # Measured live (live/STATE.md R4): every blueprint shortcut,
+            # including "Import string", is locked until that technology.
+            return "blueprint import is locked until construction-robotics"
+        bp = decode(step.params["blueprint"])["blueprint"]
+        ax, ay = float(step.params["x"]), float(step.params["y"])
+        connected = bool(step.params.get("connected", True))
+        made = 0
+        for entity in bp.get("entities", []):
+            name = entity["name"]
+            x = ax + float(entity["position"]["x"])
+            y = ay + float(entity["position"]["y"])
+            ent = SimEntity(
+                name=name,
+                x=x,
+                y=y,
+                direction=int(entity.get("direction", 0)),
+                recipe=entity.get("recipe"),
+                connected=connected,
+                ghost=True,
+            )
+            self.entities.append(ent)
+            made += 1
+        self.advance(0.4)
+        return f"stamped {made} ghosts at ({ax}, {ay})"
+
+    def do_launch(self, step: Step) -> str:
+        """Launch the rocket: 50 parts plus cargo in the silo."""
+        x, y = float(step.params["x"]), float(step.params["y"])
+        ent = self.entity_at(x, y, tol=float(step.params.get("tol", 4.5)))
+        if ent is None or ent.name not in self.gd.silos:
+            return f"no rocket silo at ({x}, {y})"
+        required = self.gd.silos[ent.name]["rocket_parts_required"]
+        if ent.rocket_parts < required:
+            return f"rocket has {ent.rocket_parts}/{required} parts"
+        cargo = step.params.get("cargo")
+        if cargo:
+            if ent.inputs.get(cargo, 0) < 1 and self.inventory.get(cargo, 0) < 1:
+                return f"no {cargo} to launch"
+            if ent.inputs.get(cargo, 0) >= 1:
+                ent.inputs[cargo] -= 1
+            else:
+                self._spend(cargo, 1)
+        ent.rocket_parts = 0
+        self.rockets_launched += 1
+        self.events.append(f"rocket launched at t={self.time:.0f}s")
+        self.advance(1.0)
+        return f"rocket launched (total {self.rockets_launched})"
+
+    def do_checkpoint(self, step: Step) -> str:
+        return f"checkpoint {step.params['name']} at t={self.time:.0f}s"
