@@ -331,10 +331,12 @@ def test_smeltery_is_sized_for_the_whole_plan_not_per_pack():
     """
     comp = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD)
     mission = comp.compile(through="M6")
-    iron = [m for m in mission.meta["modules"] if m["name"] == "smelting-iron-plate"]
+    iron = [m for m in mission.meta["modules"] if m["name"].startswith("smelting-iron-plate")]
     assert len(iron) == 1, "more than one iron smeltery was built"
-    note = next(n for n in mission.meta["notes"] if n.startswith("smeltery: iron-plate"))
-    rate = float(note.split("at ")[1].split("/s")[0])
     # The research plan needs about 4.9 iron ore/s; the smeltery carries it
-    # with the compiler's margin.
-    assert 5.0 < rate < 6.0
+    # with the compiler's margin, and the installed rate is tracked so a later
+    # consumer only adds the shortfall.
+    assert 5.0 < comp.smelter_rate["iron-plate"] < 6.0
+    assert 2.5 < comp.smelter_rate["copper-plate"] < 3.2
+    note = next(n for n in mission.meta["notes"] if "of iron-plate" in n)
+    assert "smeltery: +" in note
