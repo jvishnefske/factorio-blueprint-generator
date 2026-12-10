@@ -176,6 +176,8 @@ def watch_writes(
                 _ptrace(PTRACE_DETACH, tid)
             except OSError:
                 pass
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGCONT)  # lift any residual group stop
     return hits
 
 
@@ -267,6 +269,11 @@ def watch_exec(
                 _ptrace(PTRACE_DETACH, tid)
             except OSError:
                 pass
+        # The per-tid SIGSTOPs are process-directed, so threads that entered
+        # group-stop (rather than signal-delivery-stop) stay frozen after
+        # PTRACE_DETACH — one SIGCONT lifts any residual group stop.
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGCONT)
     return hits
 
 

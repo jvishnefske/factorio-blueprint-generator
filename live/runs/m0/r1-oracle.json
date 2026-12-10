@@ -1,0 +1,54 @@
+[
+  {
+    "tag": "A-after-mining",
+    "oracle": {
+      "burner-mining-drill": 1,
+      "stone-furnace": 1,
+      "wood": 1,
+      "iron-ore": 30
+    },
+    "decoder": {
+      "burner-mining-drill": 1,
+      "stone-furnace": 1,
+      "wood": 1,
+      "iron-ore": 30
+    },
+    "match": true
+  },
+  {
+    "tag": "B-after-chest-cycle",
+    "oracle": {
+      "wooden-chest": 1,
+      "burner-mining-drill": 1,
+      "stone-furnace": 1,
+      "wood": 3,
+      "iron-ore": 30
+    },
+    "decoder": {
+      "wooden-chest": 1,
+      "burner-mining-drill": 1,
+      "stone-furnace": 1,
+      "wood": 3,
+      "iron-ore": 30
+    },
+    "match": true
+  },
+  {
+    "tag": "C-final",
+    "oracle": {
+      "wooden-chest": 2,
+      "burner-mining-drill": 1,
+      "stone-furnace": 1,
+      "wood": 5,
+      "iron-ore": 32
+    },
+    "decoder": {
+      "wooden-chest": 2,
+      "burner-mining-drill": 1,
+      "stone-furnace": 1,
+      "wood": 5,
+      "iron-ore": 32
+    },
+    "match": true
+  }
+]
