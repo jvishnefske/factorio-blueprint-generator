@@ -1,0 +1,190 @@
+"""Unit tests for live/state.py pure parts: stack decoding, inventory
+aggregation, getDirection pattern matching, vtable lookup, offsets cache.
+
+The live reader itself runs in the optional ``-m game`` test
+(tests/test_state_game.py) against a real game.
+"""
+
+import json
+import struct
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from live.state import (  # noqa: E402
+    SLOT_BYTES,
+    EntityView,
+    Snapshot,
+    VTableIndex,
+    aggregate_inventory,
+    chunk_range,
+    decode_stacks,
+    fixed_to_tiles,
+    load_offsets,
+    parse_direction_getter,
+    vtable_class,
+)
+
+
+def slot(count: int, item_id: int, quality: int = 1) -> bytes:
+    """One 24-byte ItemStack: u32 count, u16 item id, u8 quality, padding."""
+    raw = struct.pack("<IHB", count, item_id, quality)
+    return raw + b"\0" * (SLOT_BYTES - len(raw))
+
+
+# -- decode_stacks / aggregate_inventory --------------------------------------
+
+
+def test_decode_stacks_skips_empty_slots():
+    raw = slot(50, 7) + slot(0, 0) + slot(3, 7) + slot(12, 9, quality=2)
+    assert decode_stacks(raw) == [(7, 50, 1), (7, 3, 1), (9, 12, 2)]
+
+
+def test_decode_stacks_empty_inventory():
+    assert decode_stacks(slot(0, 0) * 80) == []
+    assert decode_stacks(b"") == []
+
+
+def test_decode_stacks_ignores_trailing_partial_slot():
+    raw = slot(5, 3) + b"\xff" * 10
+    assert decode_stacks(raw) == [(3, 5, 1)]
+
+
+def test_aggregate_inventory_merges_stacks_of_same_item():
+    names = {7: "iron-ore", 9: "wood"}
+    inv = aggregate_inventory([(7, 50, 1), (7, 3, 1), (9, 12, 1)], names.get)
+    assert inv == {"iron-ore": 53, "wood": 12}
+
+
+def test_aggregate_inventory_never_drops_unknown_ids():
+    inv = aggregate_inventory([(999, 4, 1)], lambda _i: None)
+    assert inv == {"item#999": 4}
+
+
+# -- getDirection prologue patterns (live/STATE.md R2) -------------------------
+
+
+def test_direction_movzx_disp8():
+    # movzx eax, byte [rdi+0x18]; ret
+    assert parse_direction_getter(bytes.fromhex("0fb64718c3") + b"\0" * 11) == 0x18
+
+
+def test_direction_movzx_disp32():
+    # movzx eax, byte [rdi+0x118]; ret  (MiningDrill on this build)
+    assert parse_direction_getter(bytes.fromhex("0fb68718010000c3") + b"\0" * 8) == 0x118
+
+
+def test_direction_movzx_no_disp():
+    assert parse_direction_getter(bytes.fromhex("0fb607c3") + b"\0" * 12) == 0
+
+
+def test_direction_xor_eax_means_no_direction():
+    assert parse_direction_getter(bytes.fromhex("31c0c3") + b"\0" * 13) is None
+
+
+def test_direction_endbr64_prefix_is_skipped():
+    code = bytes.fromhex("f30f1efa0fb64720c3") + b"\0" * 7
+    assert parse_direction_getter(code) == 0x20
+
+
+def test_direction_unknown_prologue_raises():
+    with pytest.raises(ValueError):
+        parse_direction_getter(bytes.fromhex("4889f8c3") + b"\0" * 12)  # mov rax, rdi
+
+
+def test_direction_negative_disp_raises():
+    with pytest.raises(ValueError):
+        parse_direction_getter(bytes.fromhex("0fb647f0c3") + b"\0" * 11)  # [rdi-0x10]
+
+
+# -- vtable symbol -> class name ----------------------------------------------
+
+
+def test_vtable_class_plain_names():
+    assert vtable_class("_ZTV15ContainerEntity") == "ContainerEntity"
+    assert vtable_class("_ZTV7Furnace") == "Furnace"
+    assert vtable_class("_ZTV4Tree") == "Tree"
+
+
+def test_vtable_class_rejects_non_vtable_and_truncated():
+    assert vtable_class("_ZN7Surface7getTileE") is None
+    assert vtable_class("_ZTV99Short") is None  # length prefix beyond the name
+
+
+def test_vtable_class_keeps_mangled_tail_for_nested_names():
+    assert vtable_class("_ZTVN4Util5TimerE") == "N4Util5TimerE"
+
+
+def test_vtable_index_containment_lookup():
+    idx = VTableIndex([(0x1000, 0x100, "Furnace"), (0x2000, 0x80, "Tree")])
+    assert idx.lookup(0x1000 + 16) == "Furnace"  # primary vptr
+    assert idx.lookup(0x1000 + 0xF8) == "Furnace"  # secondary vtable inside range
+    assert idx.lookup(0x1100) is None  # one past the end
+    assert idx.lookup(0x2010) == "Tree"
+    assert idx.lookup(0x500) is None
+
+
+def test_vtable_index_json_round_trip():
+    idx = VTableIndex([(0x1000, 0x100, "Furnace")])
+    again = VTableIndex.from_json(json.loads(json.dumps(idx.to_json())))
+    assert again.lookup(0x1010) == "Furnace"
+
+
+# -- geometry -------------------------------------------------------------------
+
+
+def test_fixed_to_tiles():
+    assert fixed_to_tiles(256) == 1.0
+    assert fixed_to_tiles(-128) == -0.5
+    assert fixed_to_tiles(38) == pytest.approx(0.1484375)
+
+
+def test_chunk_range_covers_the_box():
+    xs, ys = chunk_range(0.0, 0.0, 32.0)
+    assert list(xs) == [-1, 0, 1]  # floor(-32)>>5 == -1 exactly .. floor(32)>>5
+    assert list(ys) == [-1, 0, 1]
+    xs, ys = chunk_range(0.0, 0.0, 32.5)
+    assert list(xs) == [-2, -1, 0, 1]  # floor(-32.5) == -33 -> chunk -2
+    xs, ys = chunk_range(10.0, -40.0, 5.0)
+    assert list(xs) == [0]
+    assert list(ys) == [-2]
+
+
+# -- offsets cache ---------------------------------------------------------------
+
+
+def test_load_offsets_round_trip(tmp_path):
+    cache = tmp_path / "state-offsets.json"
+    data = {"exe": "/nix/store/x/factorio", "min_vaddr": 0, "syms": {}, "vtables": []}
+    cache.write_text(json.dumps(data))
+    assert load_offsets("/nix/store/x/factorio", cache) == data
+    assert load_offsets("/nix/store/OTHER/factorio", cache) is None  # wrong build
+    assert load_offsets("/nix/store/x/factorio", tmp_path / "missing.json") is None
+    assert load_offsets("/nix/store/x/factorio", None) is None
+
+
+# -- snapshot serialization -------------------------------------------------------
+
+
+def test_snapshot_as_dict():
+    snap = Snapshot(
+        tick=1234,
+        x=1.5,
+        y=-2.0,
+        inventory={"wood": 4},
+        entities=[EntityView(ptr=1, cls="Tree", name="tree-04", x=3.0, y=4.0)],
+    )
+    d = snap.as_dict()
+    assert d["tick"] == 1234 and d["inventory"] == {"wood": 4}
+    assert d["entities"][0] == {
+        "cls": "Tree",
+        "name": "tree-04",
+        "x": 3.0,
+        "y": 4.0,
+        "direction": None,
+        "recipe": None,
+    }
