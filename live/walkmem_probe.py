@@ -180,9 +180,11 @@ def main() -> None:
         water_names = {"water", "deepwater"}
         water_truth = np.isin(grid, [i + 1 for i, n in enumerate(names) if n in water_names])
         results["water_tiles_in_region"] = int((water_truth & gen).sum())
-        print(f"[probe] id<->name agreement {results['id_name']['agreement_pct']}% "
-              f"over {total} tiles, {len(id2name)} ids, "
-              f"{results['water_tiles_in_region']} water tiles")
+        print(
+            f"[probe] id<->name agreement {results['id_name']['agreement_pct']}% "
+            f"over {total} tiles, {len(id2name)} ids, "
+            f"{results['water_tiles_in_region']} water tiles"
+        )
 
         # ---- collision layer bit -> name mapping from live memory
         model = WalkModel.load(build="2.0.77")
@@ -229,8 +231,7 @@ def main() -> None:
             tid = next((i for i, n in id2name.items() if n == nm), None)
             if tid is None:
                 continue
-            live_layers = {bits.get(b, f"bit{b}") for b in range(56)
-                           if int(wm.masks[tid]) >> b & 1}
+            live_layers = {bits.get(b, f"bit{b}") for b in range(56) if int(wm.masks[tid]) >> b & 1}
             dump_layers = set(model.tiles[nm]["layers"]) if nm in model.tiles else None
             decode_ok[nm] = {
                 "live": sorted(live_layers),
@@ -267,16 +268,12 @@ def main() -> None:
             "pread_3072_bytes_us": bench(
                 lambda: os.pread(wm.mem_fd, walkmem.CHUNK_TILES_BYTES, chunk_ptr), 5000
             ),
-            "preadv_3072_prealloc_us": bench(
-                lambda: os.preadv(wm.mem_fd, [view], chunk_ptr), 5000
-            ),
+            "preadv_3072_prealloc_us": bench(lambda: os.preadv(wm.mem_fd, [view], chunk_ptr), 5000),
             "process_vm_readv_3072_us": bench(
                 lambda: vm.read_into([(chunk_ptr, walkmem.CHUNK_TILES_BYTES)], buf), 5000
             ),
             "process_vm_readv_32cols_us": bench(
-                lambda: vm.read_into(
-                    [(chunk_ptr + 96 * i, 96) for i in range(32)], buf
-                ),
+                lambda: vm.read_into([(chunk_ptr + 96 * i, 96) for i in range(32)], buf),
                 5000,
             ),
         }
@@ -323,9 +320,7 @@ def main() -> None:
                     m = wm.entity_mask(ent)
                 except OSError:
                     continue
-                mask_sets[
-                    frozenset(bits.get(b, f"bit{b}") for b in range(56) if m >> b & 1)
-                ] += 1
+                mask_sets[frozenset(bits.get(b, f"bit{b}") for b in range(56) if m >> b & 1)] += 1
             ent_res["mask_sets"] = [
                 {"layers": sorted(k), "count": c} for k, c in mask_sets.most_common(8)
             ]

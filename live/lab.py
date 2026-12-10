@@ -104,9 +104,7 @@ def serve(rundir: Path) -> None:
     live_save = rundir / "game-save.zip"
     shutil.copyfile(save, live_save)  # play a copy; the bench master stays pristine
 
-    session = GameSession(
-        workdir=workdir, save=live_save, display=DISPLAY, fbdir=rundir / "fb"
-    )
+    session = GameSession(workdir=workdir, save=live_save, display=DISPLAY, fbdir=rundir / "fb")
     print("[lab] starting Factorio ...", flush=True)
     session.start()
     session.wait_loaded()

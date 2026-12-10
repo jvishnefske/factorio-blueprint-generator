@@ -276,9 +276,7 @@ class WalkMap:
         hit = self._chunks.get(key)
         if hit is not None:
             return hit
-        data, size, off = struct.unpack(
-            "<qii", self._read(self.surface + OUTER_DATA_OFF, 16)
-        )
+        data, size, off = struct.unpack("<qii", self._read(self.surface + OUTER_DATA_OFF, 16))
         ptr = 0
         ix = cx + off
         if data and 0 <= ix < size:
@@ -307,9 +305,7 @@ class WalkMap:
         tid = self.tile_id(x, y)
         return None if tid is None else int(self.masks[tid])
 
-    def window(
-        self, x0: int, y0: int, w: int, h: int, out: np.ndarray | None = None
-    ) -> np.ndarray:
+    def window(self, x0: int, y0: int, w: int, h: int, out: np.ndarray | None = None) -> np.ndarray:
         """(h, w) uint16 tile-id array for tiles [x0, x0+w) x [y0, y0+h).
 
         One pread (into a reused buffer) per intersecting chunk; ungenerated

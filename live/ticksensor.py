@@ -199,9 +199,7 @@ class TickSensor:
             cur = read_values(mem_fd, addrs, TICK_ENC)
             delta = cur - vals
             keep = (
-                np.isfinite(cur)
-                & (delta >= elapsed * RATE_LO_HZ)
-                & (delta <= elapsed * RATE_HI_HZ)
+                np.isfinite(cur) & (delta >= elapsed * RATE_LO_HZ) & (delta <= elapsed * RATE_HI_HZ)
             )
             addrs, vals = addrs[keep], cur[keep]
             log(f"[tick] refine {i + 1}: {len(addrs)} candidates")

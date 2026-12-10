@@ -49,11 +49,38 @@ def _ptrace(req: int, tid: int, addr: int = 0, data: int = 0) -> int:
 
 
 class UserRegs(ctypes.Structure):
-    _fields_ = [(n, ctypes.c_ulonglong) for n in (
-        "r15", "r14", "r13", "r12", "rbp", "rbx", "r11", "r10", "r9", "r8",
-        "rax", "rcx", "rdx", "rsi", "rdi", "orig_rax", "rip", "cs", "eflags",
-        "rsp", "ss", "fs_base", "gs_base", "ds", "es", "fs", "gs",
-    )]
+    _fields_ = [
+        (n, ctypes.c_ulonglong)
+        for n in (
+            "r15",
+            "r14",
+            "r13",
+            "r12",
+            "rbp",
+            "rbx",
+            "r11",
+            "r10",
+            "r9",
+            "r8",
+            "rax",
+            "rcx",
+            "rdx",
+            "rsi",
+            "rdi",
+            "orig_rax",
+            "rip",
+            "cs",
+            "eflags",
+            "rsp",
+            "ss",
+            "fs_base",
+            "gs_base",
+            "ds",
+            "es",
+            "fs",
+            "gs",
+        )
+    ]
 
 
 class _UserArea(ctypes.Structure):
