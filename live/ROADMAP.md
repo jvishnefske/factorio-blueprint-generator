@@ -28,11 +28,12 @@ on a rocket; in Space Age the launch also carries cargo to a platform. Assumed: 
 | Boot, input, vision (`driver`, `fastinput`) | Verified: boot, intro dismissal, XTEST input, pixel-verified GUI states. |
 | Sensing (`ticksensor`, `poselock`, `walkmem`) | Verified: tick, position, tiles and collision at about 1 us/tile. |
 | Movement (`tickmover`, `nav`) | Verified on open ground: 110/110 moves within 0.25 tile. Weak: dense forest (1 of 40 failed), the demo's 2 of 12 moves failed without the obstacle grid, and bursty low UPS needs the closed-loop fallback. |
-| Actions | Mining with memory-verified counts, crafting via search dialog with verified ingredient use. Placement lands with cursor scatter. Feeding unverified. Only one vertical-slice mission (`mission_first_plates`), with its plates-smelted verdict still pending. |
-| Knowledge of world state | Entities and research come from an oracle dump of an autosave copy (about 2 min latency). Inventory comes from per-item count sensors, about 95 s to lock each. |
+| Actions | Mining with memory-verified counts, crafting via search dialog with verified ingredient use. Placement verified: 198/200 on the exact target tile once the screen scale was calibrated (R3). Blueprint import + ghost stamping verified (R4), but locked behind `construction-robotics`. Feeding unverified. Only one vertical-slice mission (`mission_first_plates`), with its plates-smelted verdict still pending. |
+| Knowledge of world state | Inventory and entities come from the M0 memory reader (`live/state.py`): a full snapshot in under 5 ms, validated 988/988 against the oracle. Research state, entity status and blueprint *ghosts* are still oracle-only (autosave copy, about 2 min latency). |
 
-Summary: movement and low-level sensing are good. The bot cannot yet reliably do the second
-thing any factory needs, which is place and configure entities and know that it worked.
+Summary: movement, low-level sensing, read-only world state and single-entity placement are
+good. What is unproven is configuring entities (feeding, recipes, filters) and verifying it,
+and everything blueprint-scale has to wait for `construction-robotics`.
 
 ## 3. Analysis: what a full run needs that we do not have
 
@@ -58,11 +59,13 @@ time of writing").
 ### 3.3 Building at scale: blueprints
 Hand-placing thousands of entities is not plausible. The planner already emits blueprint
 strings. The vanilla route: import the string through the blueprint GUI, place the ghosts,
-and let the character build them from inventory (ghosts build within reach). This needs
-three unverified things: (a) get a string into the game without a console (set the X
-clipboard from our own X client, ctrl+V into the import box); (b) the blueprint item is
-available early; (c) ghost-building by the character is fast enough and works from
-inventory. If (a) fails, the fallback is typing the string, which is slow but possible.
+and let the character build them from inventory (ghosts build within reach). Measured in
+R4 (2026-12-09): (a) **works** — our own X client owns the CLIPBOARD and the game reads it
+on ctrl+V in the import box, 497 chars in 6.7 s, ghosts exact to the tile; (b) **false, and
+it is the real blocker** — the import-string shortcut (and every other blueprint shortcut)
+is locked until `construction-robotics`, so no blueprint pipeline before that tech, even
+though `ALT+B` still yields a blueprint item; (c) still unverified (R5). The typed-string
+fallback also works (58.5 chars/s), so (a) has a backup.
 
 ### 3.4 Planner gaps
 - **Fluids**: the solver treats fluids as external inputs and the layout does not generate
@@ -82,10 +85,14 @@ design.
 
 ## 4. Blockers (ordered)
 
-1. No generic world-state reader (inventory, entities, research). Everything downstream
-   depends on it.
-2. Placement and configuration are not reliable (cursor scatter, unverified feeding).
-3. No blueprint import and ghost-build path, so no scaling beyond hand building.
+1. ~~No generic world-state reader~~ — **done** (M0 `live/state.py`: inventory + entities
+   + pose + tick in one snapshot). Still missing from memory: research state, entity
+   status, and blueprint ghosts (all oracle-only).
+2. ~~Placement is not reliable~~ — **done** (R3: 99.0% on the exact tile, misses detected
+   by read-back). Configuration (feeding, recipes, filters) is still unverified.
+3. Blueprint import works (R4) but needs `construction-robotics`, and ghost-building by
+   the character is still unmeasured (R5), so scaling beyond hand building is blocked
+   until the bot can research that tech — i.e. M4 moves after M3.
 4. Planner cannot produce fluids, oil, steam power or the silo's inputs.
 5. No mission compiler: nothing turns a `Plan` into ordered live actions with checkpoints.
 6. No defence or survival logic.
@@ -110,6 +117,31 @@ Each: what could be wrong, the experiment, pass criterion, and what we do if it 
 | R11 | Multi-hour run reliability (leaks, X, sensor re-lock after reload) | 6 hour soak with a no-op/idle-walk workload and periodic save/restore | No crash, sensors re-lock in under 5 s after a game restart | Supervisor that restarts the game from the latest autosave and re-resolves cached offsets |
 | R12 | Silo needs an unplanned resource quantity | Dry-run the research plan and silo bill of materials in the planner: total plates, time, power | Matches a human-speedrun order of magnitude | Revisit the strategy before building anything |
 
+### Status (measured; details and raw data in `live/STATE.md` + `live/runs/m0/`)
+
+- **R1 inventory — PASS (2026-12-09).** Character main inventory decoded from
+  memory (`Character+0x3c0`), 11/11 GUI matches and 3/3 oracle checkpoints
+  exact; full decode 19.9 µs p50 (criterion <100 µs). Count sensors retired.
+- **R2 entities — PASS (2026-12-09).** Name/position/direction/recipe decoded;
+  **988/988** entities exact against an oracle dump on a built-up map, 0 torn
+  reads in 1e4 double-reads. Entity *status* is computed code, not a field —
+  still oracle-only.
+- **R3 placement — PASS (2026-12-09).** 200 placements, **198/200** on the
+  exact target tile (99.0%), **0** wrong-tile landings; the 2 misses placed
+  nothing at all and were caught by read-back. The old "cursor scatter" was an
+  uncalibrated screen scale (48.13 px/tile, not 32).
+- **R4 blueprint import — PASS with a gate (2026-12-09).** Clipboard ownership
+  on our own Xvfb + `ctrl+V` in the game's "Import string" dialog imports the
+  planner's 497-char string in 6.7 s; stamping it puts **100/100 ghosts** at
+  exactly the blueprint positions with **0.0 tile** anchor error (two blocks:
+  one clipboard-imported, one typed). Typed fallback works and costs 58.5
+  chars/s. **But every blueprint shortcut — including "Import string" — is
+  locked until `construction-robotics` is researched** ("This shortcut
+  requires the Construction robotics technology"), so the blueprint pipeline
+  (M4) cannot start before that tech; `ALT+B` does still hand out a blueprint
+  item pre-tech. Ghosts are invisible to the M0 memory reader, so ghost
+  verification is oracle-only for now.
+
 ## 6. Intermediate goals
 
 Each milestone has a measurable exit test and a saved game as a fixture. Keep an autosave
@@ -123,7 +155,7 @@ replaying hours.
 | M1 | Verified action primitives (place, rotate, pick up, insert, take, craft, set recipe, queue research), each returning the observed delta | 200 mixed actions, 99% verified correct, failures detected, never silent |
 | M2 | First plates, unattended: burner drills on ore feeding furnaces, fuel loop | 100 plates in a furnace stack with no human input, verified by M0 |
 | M3 | Power plus lab: steam power, one lab, hand-fed red science, first tech finishes | Research `automation` completes, verified |
-| M4 | Blueprint pipeline: planner string to ghosts to built entities | R4 and R5 pass; a 50-entity blueprint built at the right tiles |
+| M4 | Blueprint pipeline: planner string to ghosts to built entities (needs `construction-robotics`, see R4) | R4 and R5 pass; a 50-entity blueprint built at the right tiles |
 | M5 | Red science automated at a planned rate | 10 min measured within 15% of plan |
 | M6 | Green science plus expanding mining and smelting; defence v1 | 30 min soak, survives 3 seeds (R7), mining depletion handled |
 | M7 | Oil: crude, refinery, plastic, sulfur, steam/solar power scaling | R9 pass; plastic and sulfur at planned rate |
@@ -148,10 +180,12 @@ the largest unknown for scaling, M7 is the largest planner change.
 
 ## 8. Next three steps
 
-1. R1 and R2 experiments (inventory and entity reads): design the breakpoint targets from
-   `.symtab` names, decode on a save copy first.
-2. R3 placement experiment with oracle ground truth, in parallel with R4 (clipboard import).
-3. Finish `mission_first_plates` to a verified verdict, which also becomes the M2 fixture.
+1. M1 action primitives with observed deltas (insert/take/set recipe/rotate on top of the
+   verified place + mine), since R1–R4 removed the sensing and placement unknowns.
+2. Finish `mission_first_plates` to a verified verdict, which also becomes the M2 fixture.
+3. Re-plan M3/M4 around the R4 gate: `construction-robotics` has to be researched before
+   any blueprint work, so M3 (power + lab + first tech) now carries that tech, and R5
+   (ghost-building speed) can only be measured after it.
 
 ## 9. Decisions needed from the owner
 

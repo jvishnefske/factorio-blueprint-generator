@@ -1,0 +1,51 @@
+{
+  "classes": [
+    [
+      "ResourceEntity",
+      382
+    ],
+    [
+      "Tree",
+      175
+    ],
+    [
+      "SimpleEntity",
+      2
+    ],
+    [
+      "Character",
+      1
+    ]
+  ],
+  "names": [
+    [
+      "coal",
+      382
+    ],
+    [
+      "tree-04",
+      111
+    ],
+    [
+      "tree-07",
+      40
+    ],
+    [
+      "dead-grey-trunk",
+      21
+    ],
+    [
+      "tree-01",
+      3
+    ],
+    [
+      "big-rock",
+      2
+    ],
+    [
+      "character",
+      1
+    ]
+  ],
+  "ghosts": []
+}
