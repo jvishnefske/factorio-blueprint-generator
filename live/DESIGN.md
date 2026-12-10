@@ -23,7 +23,13 @@ forbids mods, console commands, RCON and the editor — and shapes everything:
 | `nav.py` | `Navigator`: A* over the oracle's obstacle grid (water/trees/rocks/debris, padded), waypoint following with memory-read progress, stuck detection → sidestep → replan |
 | `pilot.py` | mid-level primitives: settle, approach-within-reach, mine-at-center, UPS-aware duration scaling (`calibrate_time_scale` from measured walk speed) |
 | `mapvision.py` | resource patches from the in-game map view: color segmentation keyed by the game's own prototype `map_colors`, px/tile self-calibrated by walking a measured distance and FFT-phase-correlating the map shift (numpy/scipy only) |
-| `mission_first_plates.py` | the vertical-slice mission (below) |
+| `mission.py` | the mission IR: steps with their `require`/`expect` conditions as data, tri-state verification (pass / fail / **unknown**), JSON round trip |
+| `engine.py` | the executor: observe, act, observe, verify; observed deltas, bounded retries, a JSONL journal and resume |
+| `compiler.py` | plan -> mission: ground allocation, hand-craft resolution against the real recipe tree, module building from the solver/layout/LP, the milestone sequence M1..M10 |
+| `simworld.py` | the offline model: the same backend protocol, built from the prototype data, so a mission can be executed in minutes instead of hours (logistics idealised - see `SPEEDRUN.md`) |
+| `actions.py` | the live backend: every action primitive as an input sequence plus a memory read-back |
+| `speedrun.py` | the driver: `compile` / `describe` / `sim` / `live`, with `--resume` off the journal |
+| `mission_first_plates.py` | the original hand-written vertical-slice mission (superseded by the compiler, kept as the reference for the GUI flows it proved) |
 | `vncview.py` / `record.py` | spectator VNC (view-only during missions!) and ffmpeg x11grab capture |
 | `fastinput.py` | `XInput`: persistent python-xlib XTEST connection (0.015 ms/event vs 16.8 ms per xdotool subprocess); `FrameBuffer`: mmap frame grabs from Xvfb `-fbdir` (XWD) in ~2 ms |
 | `elfsym.py` | pure-python ELF `.symtab` reader (191k symbols, PIE load-base from maps); finding: no static tick global — game state is heap objects, identifiable by vtable symbols |
@@ -140,6 +146,28 @@ mods = base + official DLC; every input is an X event; memory is only ever
 for the command-refusal/usage markers Factorio emits and fails the run on any
 hit. The original save file's bytes are asserted untouched by oracle runs.
 
+19. **The character has collision, including against its own build site.**
+    Walking exactly to a target tile and then clicking it places nothing:
+    the read-back reported "found character instead" on the first live run
+    of a compiled mission. Every action that hovers a tile now stands off
+    by a couple of tiles plus half the footprint.
+20. **2.0 gates the early game behind trigger technologies, and they cannot
+    be queued.** Producing 50 iron plates unlocks steam power (pipes,
+    boiler, engine, offshore pump); 10 copper plates unlock electronics
+    (circuits, poles, inserters, the lab); crafting a lab unlocks the red
+    science pack; a pumpjack touching crude unlocks oil processing. A
+    mission has to *do the thing* and then wait for the technology, which
+    is now how the compiler emits them.
+21. **`construction-robotics` costs blue science.** The blueprint shortcut
+    gate found in R4 is therefore not an early-game gate at all: nothing
+    blueprint-scale can happen before chemical science, so the whole
+    mid-game is hand-placed (which R3 says is fine at 99%).
+22. **A shared item pool needs bounded buffers or the fastest consumer
+    starves everything.** In the offline model, machines that drew straight
+    from the pool left 24 000 spare circuits and one iron plate, and blue
+    science never flowed. Inserters topping up four recipes' worth per
+    machine - and only while powered - reproduce the real behaviour.
+
 ## Next
 
 - **Symbol-based addressing**: the ELF ships a full `.symtab` (191 k symbols,
@@ -147,8 +175,9 @@ hit. The original save file's bytes are asserted untouched by oracle runs.
   singletons), discover a pointer chain to the already-scanned player/
   inventory structures once, persist the offsets, and re-lock in milliseconds
   per session instead of 32–95 s scans; chains also survive save reloads.
-- Verified feeding (furnace inventory deltas via a second count sensor or the
-  next autosave oracle checkpoint).
-- Scale the mission graph toward the LP research plan: burner drills, power,
-  labs, science — reusing `factorio_bot`'s solver/LP/blueprints for strategy
-  and the autosave-oracle checkpoint pattern for ground truth.
+- Verified feeding: the entity-inventory decode is in (`State.entity_contents`),
+  but it has not been checked against the oracle on a fed furnace yet (R13).
+- ~~Scale the mission graph toward the LP research plan~~ — done by the
+  compiler (`live/SPEEDRUN.md`); what remains is calibrating the four GUI
+  primitives it cannot yet prove live, routing fluids in the layout engine,
+  and a supervisor for multi-hour runs.

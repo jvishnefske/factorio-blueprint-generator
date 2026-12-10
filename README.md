@@ -92,6 +92,30 @@ python tools/extract.py <write-dir>/script-output/data-raw-dump.json \
     factorio_bot/data/game-data.json
 ```
 
+## Playing the game (`live/`)
+
+The planner's output is only half the job: `live/` drives a real,
+achievements-enabled Factorio through synthetic input and reads the world back
+out of the process's own memory. On top of that, the speedrun engine compiles a
+plan into a mission of individually verified actions and executes it — against
+the real game, or against an offline model first:
+
+```sh
+python live/speedrun.py describe --through M3            # what it would do
+python live/speedrun.py sim --through M10                # execute offline
+python live/speedrun.py live --through M1 --workdir /tmp/run --mover
+```
+
+Design and status: `live/SPEEDRUN.md` (the engine), `live/DESIGN.md` (how the
+bot touches the game), `live/ROADMAP.md` (what is measured, what is not),
+`live/STATE.md` (the memory decode). The live parts need the X/numpy
+environment:
+
+```sh
+nix-shell -p "python3.withPackages(p:[p.numpy p.scipy p.xlib p.pytest])" \
+  --run 'python -m pytest -m game -q'
+```
+
 ## Verification
 
 `verify/` runs a generated blueprint inside real headless Factorio: it imports
@@ -101,9 +125,12 @@ lane. `pytest -m game` runs it (needs the Factorio install path).
 
 ## Limitations (v1)
 
-- Fluids are always external inputs (piped in at the blueprint edge); recipes
-  that *produce* fluids are not placed — their outputs become external inputs
-  with a warning (e.g. sulfuric acid for processing units).
+- Fluids are always external inputs *to a laid-out blueprint* (piped in at the
+  edge); recipes that *produce* fluids are not placed — their outputs become
+  external inputs with a warning (e.g. sulfuric acid for processing units).
+  The LP optimizer does handle them, so the speedrun engine builds those
+  stages as machine grids with their recipes set and records the missing pipe
+  routing (`mission.meta["layout_gaps"]`).
 - One fluid ingredient per recipe; up to 3 item ingredient types per recipe
   (2 with a fluid). Rarely-built recipes exceeding that are reported, not placed.
 - No beacons yet; modules only inside machines.
@@ -112,7 +139,8 @@ lane. `pytest -m game` runs it (needs the Factorio install path).
 
 ```sh
 python -m venv .venv && .venv/bin/pip install -e ".[lp]" pytest pytest-cov
-.venv/bin/pytest -m "not game"        # unit tests
+.venv/bin/pytest -m "not game and not slow"   # unit tests
+.venv/bin/pytest -m slow                      # whole missions in the model
 ruff check . && ruff format --check . # lint/format (CI enforces)
 ```
 

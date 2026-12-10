@@ -24,16 +24,20 @@ on a rocket; in Space Age the launch also carries cargo to a platform. Assumed: 
 
 | Layer | State |
 |---|---|
-| Planner (`factorio_bot`): tech state, LP/solver, belt layout, blueprint string, research plan to `rocket-silo` | Exists, unit-tested, headless e2e verifier (`verify/e2e.py`) exists. Outputs a plan and blueprints; nothing executes them. |
+| Planner (`factorio_bot`): tech state, LP/solver, belt layout, blueprint string, research plan to `rocket-silo` | Exists, unit-tested, headless e2e verifier (`verify/e2e.py`) exists. The LP handles oil, cracking and fluids; with per-planet resources (added 2026-12-10) a Nauvis plan makes its own sulfuric acid instead of importing Vulcanus'. The *layout* engine still cannot route pipes. |
+| Mission compiler + execution engine (`live/mission.py`, `live/engine.py`, `live/compiler.py`) | **New (2026-12-10).** A plan compiles to an ordered mission of individually verified steps; the engine observes, acts, observes again and verifies, with bounded retries, a journal and resume. The full run (M1..M10) compiles to 4974 steps. See `live/SPEEDRUN.md`. |
+| Offline model (`live/simworld.py`) | **New.** The same mission executed against a model built from the prototype data, in minutes instead of hours. Idealises logistics (one item pool, one pool per fluid, bounded machine input buffers); everything else - fuel in joules, craft times, research costs, trigger techs, the silo's 50 parts - comes from the data. |
 | Boot, input, vision (`driver`, `fastinput`) | Verified: boot, intro dismissal, XTEST input, pixel-verified GUI states. |
 | Sensing (`ticksensor`, `poselock`, `walkmem`) | Verified: tick, position, tiles and collision at about 1 us/tile. |
 | Movement (`tickmover`, `nav`) | Verified on open ground: 110/110 moves within 0.25 tile. Weak: dense forest (1 of 40 failed), the demo's 2 of 12 moves failed without the obstacle grid, and bursty low UPS needs the closed-loop fallback. |
-| Actions | Mining with memory-verified counts, crafting via search dialog with verified ingredient use. Placement verified: 198/200 on the exact target tile once the screen scale was calibrated (R3). Blueprint import + ghost stamping verified (R4), but locked behind `construction-robotics`. Feeding unverified. Only one vertical-slice mission (`mission_first_plates`), with its plates-smelted verdict still pending. |
-| Knowledge of world state | Inventory and entities come from the M0 memory reader (`live/state.py`): a full snapshot in under 5 ms, validated 988/988 against the oracle. Research state, entity status and blueprint *ghosts* are still oracle-only (autosave copy, about 2 min latency). |
+| Actions | All of them now exist as verified primitives in `live/actions.py` (craft, place, rotate, mine, mine_resource, insert, take, set_recipe, research, stamp, launch), each acting and then being checked against a fresh memory read. Live-exercised: walk, tree mining, crafting through the search dialog (M1 live run, 2026-12-10). Placement verified at 198/200 in R3; the first live run of the compiled mission found the character standing *on* its own build site, now fixed with a stand-off. Blueprint import + ghosts verified (R4) but locked behind `construction-robotics`. `set_recipe`/`research`/`stamp`/`launch` pixel constants are unconfirmed (`actions.NEEDS_CALIBRATION`). |
+| Knowledge of world state | Inventory (with slot indices) and entities come from the M0 memory reader (`live/state.py`): a full snapshot in under 5 ms, validated 988/988 against the oracle. Entity *inventories* are now decoded too (embedded `Inventory` objects, found by their vtable), which is what makes insert/take/fuel verifiable - live-unvalidated so far. Research state, entity status and blueprint *ghosts* are still oracle-only (autosave copy, about 2 min latency). |
 
 Summary: movement, low-level sensing, read-only world state and single-entity placement are
-good. What is unproven is configuring entities (feeding, recipes, filters) and verifying it,
-and everything blueprint-scale has to wait for `construction-robotics`.
+good. The missing executor is built and proven offline end to end; what is unproven is the
+live GUI choreography for entity configuration (recipes, research, blueprint import) and
+everything blueprint-scale still waits for `construction-robotics` - which, newly measured,
+costs chemical science, so it cannot happen before M8.
 
 ## 3. Analysis: what a full run needs that we do not have
 
@@ -90,13 +94,26 @@ design.
    status, and blueprint ghosts (all oracle-only).
 2. ~~Placement is not reliable~~ — **done** (R3: 99.0% on the exact tile, misses detected
    by read-back). Configuration (feeding, recipes, filters) is still unverified.
-3. Blueprint import works (R4) but needs `construction-robotics`, and ghost-building by
-   the character is still unmeasured (R5), so scaling beyond hand building is blocked
-   until the bot can research that tech — i.e. M4 moves after M3.
-4. Planner cannot produce fluids, oil, steam power or the silo's inputs.
-5. No mission compiler: nothing turns a `Plan` into ordered live actions with checkpoints.
-6. No defence or survival logic.
-7. No crash recovery or run supervision for multi-hour runs.
+3. Blueprint import works (R4) but needs `construction-robotics`, and
+   `construction-robotics` costs **chemical science** (prerequisite chain through
+   `robotics`), so the blueprint pipeline cannot run before blue science: M4 moves after
+   **M8**, not after M3. Everything before that is hand-placed, which R3 says is fine
+   (198/200 on the exact tile). Ghost-building speed (R5) is still unmeasured.
+4. ~~Planner cannot produce fluids, oil, steam power or the silo's inputs~~ — **half
+   done**. The LP plans the whole fluid chain (crude -> refining -> cracking -> plastic,
+   sulfur, acid, solid and rocket fuel) and, with `gd.planet_resources("nauvis")`, imports
+   nothing but ore, coal, crude and water. What is still missing is the *layout* half: the
+   layout engine cannot route pipes, so fluid modules are emitted as machine grids with
+   their recipes set and recorded in `mission.meta["layout_gaps"]`.
+5. ~~No mission compiler~~ — **done** (`live/mission.py` + `live/engine.py` +
+   `live/compiler.py`; the whole run compiles to 4974 verified steps, and
+   `live/simworld.py` executes it offline). See `live/SPEEDRUN.md`.
+6. No defence or survival logic. Nothing in a compiled mission fights biters.
+7. No crash recovery or run supervision for multi-hour runs. The engine's journal makes a
+   run *resumable* (`speedrun.py live --resume`), but nothing restarts the game from an
+   autosave or re-locks the sensors on its own.
+8. Research state is not readable from memory, only from an autosave through the oracle
+   (~2 min latency). Without `--research` every research step comes back *unverified*.
 
 ## 5. Risks to experiment on and validate
 
@@ -116,6 +133,8 @@ Each: what could be wrong, the experiment, pass criterion, and what we do if it 
 | R10 | Plan drift compounds | Run M5 and M6 with a measure-and-compare loop and inject a fault (starve an input) | Detects within 2 min, recovers or stops with a diagnosis | Add per-stage throughput sensors, shorter checkpoint cycle |
 | R11 | Multi-hour run reliability (leaks, X, sensor re-lock after reload) | 6 hour soak with a no-op/idle-walk workload and periodic save/restore | No crash, sensors re-lock in under 5 s after a game restart | Supervisor that restarts the game from the latest autosave and re-resolves cached offsets |
 | R12 | Silo needs an unplanned resource quantity | Dry-run the research plan and silo bill of materials in the planner: total plates, time, power | Matches a human-speedrun order of magnitude | Revisit the strategy before building anything |
+| R13 | Entity inventories cannot be decoded, so insert/take/fuel stay unverifiable | Scan an entity for vptrs into `_ZTV...Inventory...` tables, decode with the R1 ItemStack layout, compare against the GUI and the oracle after feeding a furnace | Contents match the oracle on 10 fed entities | Verify feeding indirectly from the furnace's recipe field and the player's inventory delta |
+| R14 | The compiled mission is incoherent (not enough ore/power, wrong tech order) and only a live run would show it | Execute the same mission offline against a data-derived model (`live/simworld.py`) and require every step to verify | M1..M10 all verified offline, rocket launched | Shorter milestones, oracle checkpoints every stage |
 
 ### Status (measured; details and raw data in `live/STATE.md` + `live/runs/m0/`)
 
@@ -155,7 +174,7 @@ replaying hours.
 | M1 | Verified action primitives (place, rotate, pick up, insert, take, craft, set recipe, queue research), each returning the observed delta | 200 mixed actions, 99% verified correct, failures detected, never silent |
 | M2 | First plates, unattended: burner drills on ore feeding furnaces, fuel loop | 100 plates in a furnace stack with no human input, verified by M0 |
 | M3 | Power plus lab: steam power, one lab, hand-fed red science, first tech finishes | Research `automation` completes, verified |
-| M4 | Blueprint pipeline: planner string to ghosts to built entities (needs `construction-robotics`, see R4) | R4 and R5 pass; a 50-entity blueprint built at the right tiles |
+| M4 | Blueprint pipeline: planner string to ghosts to built entities (needs `construction-robotics`, which needs blue science — so this runs *after* M8) | R4 and R5 pass; a 50-entity blueprint built at the right tiles |
 | M5 | Red science automated at a planned rate | 10 min measured within 15% of plan |
 | M6 | Green science plus expanding mining and smelting; defence v1 | 30 min soak, survives 3 seeds (R7), mining depletion handled |
 | M7 | Oil: crude, refinery, plastic, sulfur, steam/solar power scaling | R9 pass; plastic and sulfur at planned rate |
@@ -165,6 +184,42 @@ replaying hours.
 
 Estimated order of difficulty: M0 and M1 are the foundation and are the next work, M4 is
 the largest unknown for scaling, M7 is the largest planner change.
+
+### What the compiler emits, and where it has been executed
+
+The compiler (`live/compiler.py`) emits the milestones in the order the game's own gates
+allow: `M1, M2, M3, M5, M6, M7, M8, M4, M9, M10`. The step counts and modelled game time
+below are from the offline model (`live/simworld.py`), which executes the identical mission
+with the identical read-back contracts. "Offline" is not "live": it idealises belts,
+inserters and pipes (see `live/SPEEDRUN.md`).
+
+| M | steps | offline result |
+|---|---|---|
+| M1 | 31 | all verified, 1.3 min modelled; also **run live** (see below) |
+| M2 | 71 | all verified, 9.5 min modelled, 100 iron plates collected |
+| M3 | 157 | all verified, 38 min modelled, `automation` + `electric-mining-drill` researched |
+| M5 | ~900 | all verified, 2.0 h modelled, red packs on the bus |
+| M6 | ~1950 | all verified, green packs on the bus |
+| M7 | ~2000 | all verified, crude flowing, chemistry built and configured |
+| M8 | ~3900 | blue packs flowing, 29 technologies researched |
+| M4, M9, M10 | 4974 total | see `live/runs/` for the latest full-run report |
+
+The whole run is 4974 steps: 2195 placements, 385 inserts, 320 hand crafts, 219 waits,
+179 takes, 165 resource-mining bursts, 107 clearings, 40 recipe settings, 28 researches,
+5 blueprint stamps, 11 checkpoints and one launch.
+
+### First live run of a compiled mission (2026-12-10)
+
+M1 compiled against the real map (oracle dump of a fresh seed-424242 save) and run through
+the engine on a real game: boot, tick lock (12 s), pose lock (10 s) and the M0 reader all
+came up, then **walk, tree mining (closed loop on the memory reader) and crafting through
+the search dialog verified**, and the first placement *failed* — with a diagnosis that
+could only come from read-back: "no wooden-chest within 0.6 of (4.5, 4.5) (found character
+instead)". The compiler was walking the character onto its own build site, where its
+collision box blocks the placement. Fixed with a stand-off on every action that hovers a
+tile. Two further attempts hit the pose lock's own sensitivity to CPU contention (tick
+bursts while a simulator run shared the host), which is DESIGN.md lesson 14 showing up
+again: the live runs need the host to themselves.
 
 ## 7. Method (how we avoid fooling ourselves)
 
@@ -180,14 +235,25 @@ the largest unknown for scaling, M7 is the largest planner change.
 
 ## 8. Next three steps
 
-1. M1 action primitives with observed deltas (insert/take/set recipe/rotate on top of the
-   verified place + mine), since R1–R4 removed the sensing and placement unknowns.
-2. Finish `mission_first_plates` to a verified verdict, which also becomes the M2 fixture.
-3. Re-plan M3/M4 around the R4 gate: `construction-robotics` has to be researched before
-   any blueprint work, so M3 (power + lab + first tech) now carries that tech, and R5
-   (ghost-building speed) can only be measured after it.
+1. **Finish the M1 live run on an idle host.** Three primitives are verified live; the
+   remaining ones in that mission (insert, take, rotate, and the furnace recipe read-back)
+   have never run against the game. Nothing else should be running while it does, because
+   the pose lock fails under tick bursts.
+2. **Calibrate the four GUI primitives** (`actions.NEEDS_CALIBRATION`: set_recipe,
+   research, stamp, launch) in a lab session, and add entity-inventory validation against
+   the oracle (R13) while a furnace is being fed.
+3. **Route fluids in the layout engine** (blocker 4's remaining half) so the oil and
+   chemistry modules stop being machine grids, and give the run a supervisor that restarts
+   from an autosave (blocker 7).
 
 ## 9. Decisions needed from the owner
+
+- The run researches `construction-robotics` even though the silo does not need it (3000
+  of about 16000 lab-seconds), purely to unlock the blueprint pipeline and the bots that
+  build ghosts. Worth it, or should M4 be dropped from a speedrun?
+- The offline model idealises logistics. Is a green simulator run an acceptable gate for
+  starting a multi-hour live attempt, or should every module get a headless
+  throughput test on a save copy first (R9-style)?
 
 - Definition of "launch" (see section 1) and whether non-achievement runs are acceptable as
   a fallback.
