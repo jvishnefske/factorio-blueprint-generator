@@ -176,6 +176,41 @@ chunk-generation stages while it runs, so it can report naturals in areas the
 live client has generated but not yet entity-populated (compare only the
 intersection of both coverages).
 
+## R3 — placement: PASS (198/200 on target tile = 99.0%)
+
+200 wooden-chest placements on open ground (seed-424242 lab session),
+read back with the M0 entity reader, each chest mined back between trials
+(`live/runs/m0/r3-placements.json`). Screen mapping used the measured
+48.13 px/tile (52.61 zoomed); targets were rings around the standing
+character.
+
+| variant | dwell | path | ring | zoom | hit/n |
+|---|---|---|---|---|---|
+| V1 | 0.30 s | direct | 2-4 | default | 40/40 |
+| V2 | 0.15 s | direct | 2-4 | default | 30/30 |
+| V3 | 0.60 s | direct | 2-4 | default | 25/25 |
+| V4 | 0.30 s | 2-step | 2-4 | default | 25/25 |
+| V5 | 0.30 s | direct | 5-7 | default | 23/25 |
+| V6 | 0.30 s | direct | 2-4 | in (52.6 px/t) | 30/30 |
+| V7 | 0.15 s | direct | 2-4 | in (52.6 px/t) | 25/25 |
+
+- **Zero wrong-tile landings in 200 trials.** Every placement that consumed
+  an item landed on the exact target tile, at every dwell from 0.15 s up,
+  both mouse paths, both zooms. The historical "cursor scatter"
+  (DESIGN.md lessons 1-2) was the uncalibrated PX_PER_TILE=32 (real: 48.1),
+  not frame-sampling jitter — at 32 the first furnace landed 1 tile off,
+  deterministically.
+- The only failure mode (2/200, far ring only): **no placement at all** —
+  the click consumed nothing, both caught by the entity-reader read-back.
+  Not water, not an entity, within build reach; cause not pinned (transient
+  hand/cursor state suspected). A single retry would have recovered: the
+  same tiles accepted chests in other trials.
+- Ops note: right-click mining WITH a building in hand is ~16 s per chest
+  (selection fights the held ghost); with an empty hand it is ~0.9 s.
+  Clear the hand (`q`) before mining back.
+- Pace: ~1.5 s per verified placement in batch mode (place 5, read back
+  each, reclaim 5).
+
 ### Screen calibration (needed for any world-tile click)
 
 px/tile at the 1280x720 llvmpipe window, default zoom, measured by phase
