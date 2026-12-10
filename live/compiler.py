@@ -592,7 +592,21 @@ class Compiler:
         )
         self.stock[item] = target
 
-    def research(self, tech: str, timeout: float = 7200.0) -> None:
+    def research_timeout(self, tech: str) -> float:
+        """How long this technology can take with the planned lab fleet.
+
+        From the technology's own cost and the lab count, times three for
+        starved labs and power dips - a flat timeout either gives up on
+        `rocket-silo` (1000 units at 60 s = 5000 s of lab time even at full
+        speed) or waits uselessly long on a 10-unit one.
+        """
+        spec = self.gd.techs[tech]
+        if spec.unit_count is None:
+            return 900.0
+        speed = self.gd.labs["lab"]["speed"] * max(1, self.cfg.labs)
+        return max(900.0, 3.0 * spec.unit_count * spec.unit_time / speed)
+
+    def research(self, tech: str, timeout: float | None = None) -> None:
         """Queue a technology and wait for it to finish.
 
         A 2.0 trigger tech cannot be queued at all - the run has to do the
@@ -601,6 +615,8 @@ class Compiler:
         the one that calls it.
         """
         spec = self.gd.techs[tech]
+        if timeout is None:
+            timeout = self.research_timeout(tech)
         if spec.trigger:
             what = spec.trigger.get("item") or spec.trigger.get("entity")
             self.notes.append(
@@ -619,6 +635,26 @@ class Compiler:
                 retries=0,
             )
         self.researched.add(tech)
+
+    def rate_check(self, item: str, rate: float, window: float = 600.0, slack: float = 0.85):
+        """The milestone exit test: did the factory make `rate` x `window`?
+
+        A ``wait`` step stops as soon as its expectation passes, so "produced
+        N since this step started, within `window` seconds" is exactly a rate
+        measurement: pass means at or above plan, a timeout means below it.
+        """
+        want = round(rate * window * slack, 2)
+        self.emit(
+            "wait",
+            {"poll": 30.0},
+            [m.production_delta(item, want)],
+            tag=f"rate-{item}",
+            timeout=window,
+            retries=0,
+        )
+        self.notes.append(
+            f"rate check: {item} >= {want:g} in {window:g}s ({slack:.0%} of the planned {rate:g}/s)"
+        )
 
     def wait_for(self, expect: list[m.Condition], timeout: float, poll: float = 5.0) -> None:
         self.emit("wait", {"poll": poll}, expect, tag="wait", timeout=timeout, retries=0)
@@ -1082,8 +1118,8 @@ class Compiler:
         packs = self.cfg.red_packs
         self.supply({"automation-science-pack": packs})
         self.insert(lab, "automation-science-pack", packs)
-        self.research("automation", timeout=3600.0)
-        self.research("electric-mining-drill", timeout=3600.0)
+        self.research("automation")
+        self.research("electric-mining-drill")
         self.checkpoint(
             "m3-first-research",
             [m.researched("automation"), m.researched("electric-mining-drill")],
@@ -1490,6 +1526,7 @@ class Compiler:
             timeout=3600.0,
             poll=30.0,
         )
+        self.rate_check("automation-science-pack", rate)
         self.checkpoint(
             "m5-red-automated",
             [m.entity_contains(chest[0], chest[1], "automation-science-pack", 20)],
@@ -1559,6 +1596,7 @@ class Compiler:
             timeout=3600.0,
             poll=30.0,
         )
+        self.rate_check("logistic-science-pack", rate)
         self.checkpoint(
             "m6-green-automated",
             [m.entity_contains(chest[0], chest[1], "logistic-science-pack", 20)],
@@ -1626,6 +1664,7 @@ class Compiler:
             timeout=7200.0,
             poll=30.0,
         )
+        self.rate_check("chemical-science-pack", rate)
         self.checkpoint(
             "m8-blue-automated",
             [m.entity_contains(chest[0], chest[1], "chemical-science-pack", 10)],

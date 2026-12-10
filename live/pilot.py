@@ -22,8 +22,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from driver import GameSession  # noqa: E402
 
 # -- screen calibration (1280x720 window, UI scale 100%, default zoom) -------
-# tiles -> pixels at default zoom; verified empirically during bring-up.
-PX_PER_TILE = 32.0
+# tiles -> pixels at default zoom. MEASURED, not guessed: 48.13 px/tile by
+# phase correlation against a pose-sensed 3-tile walk (live/STATE.md R3), and
+# re-confirmed by two blueprint stamps landing with zero anchor error (R4).
+# The old nominal 32.0 placed the first furnace a full tile off.
+PX_PER_TILE = 48.13
 # Mining: resource mining_time for ore is 1.0s at mining speed 0.5 => ~2s/ore.
 SECONDS_PER_ORE = 2.2  # with margin
 REACH_TILES = 2.2  # stand this close before pointing at the tile

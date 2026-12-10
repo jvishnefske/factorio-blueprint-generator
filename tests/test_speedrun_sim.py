@@ -54,23 +54,21 @@ def test_m5_automates_red_science():
 
 
 @pytest.mark.slow
-def test_m8_reaches_blue_science_and_its_research():
-    """Oil, chemistry and blue science, with the research that needs them."""
-    mission, world, report, failures = run("M8")
-    assert not failures, failures
-    assert world.bus.get("chemical-science-pack", 0) >= 10
-    assert world.fluids.get("crude-oil", 0) > 0
-    assert {"plastics", "sulfur-processing", "chemical-science-pack"} <= world.researched
-    assert "construction-robotics" in world.researched
-
-
-@pytest.mark.slow
 def test_m10_launches_a_rocket():
-    """The whole run: every milestone, ending with a rocket off the ground."""
+    """The whole run: every milestone, ending with a rocket off the ground.
+
+    This subsumes M6-M9, so there is no separate test for them: a rocket
+    cannot launch without green and blue science, the oil chain, the research
+    order and the mall that builds the silo.
+    """
     mission, world, report, failures = run("M10")
     assert not failures, failures
     assert report.ok, report.summary()
     assert world.rockets_launched >= 1
+    # Everything the launch depended on, asserted where it is visible.
+    assert world.fluids.get("crude-oil", 0) > 0
+    assert {"plastics", "sulfur-processing", "chemical-science-pack"} <= world.researched
+    assert "construction-robotics" in world.researched
     assert any("rocket launched" in event for event in world.events)
     assert "rocket-silo" in world.researched
     silo = next(e for e in world.entities if e.name == "rocket-silo")
