@@ -387,6 +387,9 @@ class Compiler:
         self.mining_rate: dict[str, float] = {}
         # Smelting capacity installed, per plate, for the same reason.
         self.smelter_rate: dict[str, float] = {}
+        # Plates whose smelting column is actually *built* (not just planned),
+        # so the run can take them out of the monitor chest.
+        self.smelter_built: dict[str, float] = {}
         self.modules: list[Module] = []
         # One steam plant, extended as the factory's draw grows.
         self.power_plant: dict | None = None
@@ -902,8 +905,14 @@ class Compiler:
     def ensure_item(self, item: str, count: int) -> None:
         """Top the inventory up to `count` of an item, however it has to come.
 
-        Wood is chopped, a mined resource is mined, and anything else (a plate
-        that itself needs smelting, a crafted part) goes back through supply().
+        Wood is chopped, a mined resource is mined, a plate the smeltery
+        already makes is taken out of the monitor chest, and anything else
+        goes back through supply().
+
+        Taking plates off the bus matters for more than convenience: the
+        compiler's stock is a *projection*, and in a run thousands of steps
+        long it drifts. A wait-then-take against the chest is checked at
+        runtime, so a drifted projection cannot strand a craft.
         """
         short = count - self.stock.get(item, 0)
         if short <= 0:
@@ -912,6 +921,8 @@ class Compiler:
             self.chop_wood(short)
         elif item in self.gd.minables and self.gd.minables[item].section == "resource":
             self.mine_resource(item, short)
+        elif self._bus_chest is not None and self.smelter_built.get(item):
+            self.obtain(item, short, timeout=1800.0)
         else:
             # "short more than I have": the existing stock is already spoken
             # for, so supply must not count it as covering the request.
@@ -1011,19 +1022,9 @@ class Compiler:
             per = rec.result_amount(recipe) or 1
             # Top up this craft's own ingredients first: the projected stock
             # can drift (a shared plate went to another module), and a craft
-            # that runs short strands the whole mission. For a hand-crafted
-            # intermediate the projection is not trusted at all - crafting a
-            # few spare cables is cheaper than a stranded run.
+            # that runs short strands the whole mission.
             for ing in rec.ingredients:
-                need = int(math.ceil(ing.amount * times))
-                if (
-                    ing.name not in SMELTED
-                    and ing.name not in HAND_MINED
-                    and self.gd.hand_craftable(ing.name)
-                ):
-                    self.supply({ing.name: need}, ignore_stock=frozenset({ing.name}))
-                else:
-                    self.ensure_item(ing.name, need)
+                self.ensure_item(ing.name, int(math.ceil(ing.amount * times)))
             self.craft(recipe, int(per * times))
         self.notes.append(f"supply {sorted(targets.items())}")
         return plan
@@ -1057,7 +1058,8 @@ class Compiler:
         """
         tech = techstate.TechState(gd=self.gd, researched=frozenset(self.researched))
         plan = handcraft(self.gd, tech, {item: count}, stock=self._budget(frozenset({item})))
-        if not plan.missing:
+        on_the_bus = self._bus_chest is not None and self.smelter_built.get(item)
+        if not plan.missing and not on_the_bus:
             self.supply({item: count}, ignore_stock=frozenset({item}))
             return
         chest = self.bus_chest()
@@ -1256,6 +1258,8 @@ class Compiler:
         self.clear_block(origin[0], origin[1], w, h)
         self.acquire(self.module_items(mod))
         self.modules.append(mod)
+        if mod.smelt_recipe:
+            self.smelter_built[mod.smelt_recipe] = self.smelter_rate.get(mod.smelt_recipe, 1.0)
         # Stamping a blueprint only helps once there are bots to build the
         # ghosts: before the first roboport, a stamped module stays a field of
         # ghosts forever (seen offline). Hand-placing always works.
