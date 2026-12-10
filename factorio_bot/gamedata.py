@@ -74,6 +74,9 @@ class Tech:
     unit_count: int | None = None  # research units; None for infinite techs
     unit_time: float = 0.0  # seconds per unit at lab speed 1
     unit_ingredients: tuple[tuple[str, float], ...] = ()  # (pack, amount per unit)
+    # 2.0 trigger techs: researched by doing something, not by lab time
+    # ({"type": "craft-item"|"mine-entity"|..., "item"/"entity", "count"}).
+    trigger: dict | None = field(default=None, hash=False)
 
 
 @dataclass(frozen=True)
@@ -180,6 +183,7 @@ class GameData:
                 unit_ingredients=tuple(
                     (pack, amount) for pack, amount in t.get("unit_ingredients", [])
                 ),
+                trigger=t.get("trigger"),
             )
             for name, t in raw["techs"].items()
         }

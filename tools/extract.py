@@ -494,6 +494,10 @@ def extract(raw):
                 bulk_hand_bonus += eff.get("modifier", 0)
         unit = proto.get("unit", {})
         packs = [ing[0] for ing in unit.get("ingredients", [])]
+        # 2.0 gates the early game behind trigger techs: "craft 50 iron plates"
+        # unlocks steam power, "craft a lab" unlocks the first science pack.
+        # A run has to perform the trigger, so keep it.
+        trigger = proto.get("research_trigger")
         techs[name] = {
             "prerequisites": proto.get("prerequisites", []) or [],
             "unlocks": unlocks,
@@ -505,6 +509,16 @@ def extract(raw):
             "unit_count": unit.get("count"),
             "unit_time": unit.get("time", 0),
             "unit_ingredients": [[ing[0], ing[1]] for ing in unit.get("ingredients", [])],
+            "trigger": (
+                {
+                    "type": trigger["type"],
+                    "item": trigger.get("item"),
+                    "entity": trigger.get("entity"),
+                    "count": trigger.get("count", 1),
+                }
+                if trigger
+                else None
+            ),
         }
     out["techs"] = techs
 
