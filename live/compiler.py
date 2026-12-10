@@ -946,6 +946,11 @@ class Compiler:
             raise CompileError(f"not enough trees nearby for {count} wood")
 
     MARGIN = 0.1  # mine a little more than the arithmetic says
+    # The LP's steady state assumes every machine is fed continuously. With
+    # finite inserters and a shared bus the losses multiply down a chain:
+    # measured offline, the mall's five-deep processing-unit line ran at about
+    # a third of plan. One-off hardware is cheap, so build it oversized.
+    MALL_OVERSIZE = 3.0
 
     def supply(
         self, targets: dict[str, int], ignore_stock: frozenset[str] = frozenset()
@@ -1735,9 +1740,12 @@ class Compiler:
         for mod in self.rocket_modules:
             for item, count in self.module_items(mod).items():
                 hardware[item] = hardware.get(item, 0) + count
-        targets = {item: count / 1800.0 for item, count in self.machine_only(hardware).items()}
-        targets["rocket-silo"] = 1 / 3600.0
-        targets[LAUNCH_CARGO] = 1 / 3600.0
+        over = self.MALL_OVERSIZE
+        targets = {
+            item: count * over / 1800.0 for item, count in self.machine_only(hardware).items()
+        }
+        targets["rocket-silo"] = over / 3600.0
+        targets[LAUNCH_CARGO] = over / 3600.0
         self.notes.append(f"mall builds: {sorted(targets)}")
         mall = self.fluid_module(
             "mall",
