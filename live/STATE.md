@@ -217,4 +217,85 @@ px/tile at the 1280x720 llvmpipe window, default zoom, measured by phase
 correlation against a pose-sensed 3-tile walk: **48.13** (pilot.py's nominal
 32.0 is wrong for this setup; MOVER.md's 47.97 was right). First furnace
 placement with scale 32 landed 1 tile off; with 48.127 the next 6 placements
-all landed exactly on target.
+all landed exactly on target. Re-confirmed in R4: two blueprint stamps whose
+click pixels came from this mapping landed on the intended tile with zero
+error.
+
+## R4 — blueprint string import + ghosts: PASS (100/100 ghosts exact), gated by a tech
+
+Blueprint under test: a 10x5 block of 50 stone furnaces built with
+`factorio_bot/blueprint.py` (`live/bpimport.furnace_block`), encoded to a
+**497-character** string. Clipboard owner: `live/xclip.py` (python-xlib,
+owns CLIPBOARD + PRIMARY on the game's own Xvfb). Raw results:
+`live/runs/m0/r4-ghosts.json`, `r4-mem-ghosts.json`.
+
+### The vanilla path (and what blocks it early)
+
+| step | result |
+|---|---|
+| blueprint item in the freeplay start kit | **no** (start kit = 3 items, no blueprint) |
+| blueprint item craftable | no recipe; the game gives blueprints from the shortcut bar |
+| `ALT+B` (give-blueprint custom input) on a **fresh** map | **works** — an empty blueprint tool appears in the cursor even though the shortcut button is locked (the keybinding is not tech-gated) |
+| shortcut bar on a fresh map | only `ALT` (toggle alt-mode); every blueprint shortcut is hidden |
+| shortcut-bar config panel (small button right of the bar) | lists Undo/Redo/Copy/Cut/Paste/**Import string**/Blueprint/... all disabled, tooltip: *"This shortcut requires the Construction robotics technology."* |
+| blueprint library (`B`) on a fresh map | opens, but has **no import button** (2.0 moved import to the shortcut bar) |
+| keybinding for "import blueprint string" | none exists (`base/prototypes/custom-inputs.lua`; the `import-string` shortcut has no `associated_control_input`) |
+| in-world `ctrl+V` with a blueprint string on the clipboard | **does nothing** — and our owner saw **0** selection requests, so in-world paste is the internal copy buffer, not a string import |
+| `ctrl+V` in any text box (library search) | **reads the X clipboard**: 1 SelectionRequest, 497 bytes served, text visibly in the box |
+
+**So blueprint import is gated behind `construction-robotics` in 2.0.** To
+measure the rest of the path, `live/oracle.unlock_techs` built a fixture: a
+console-tainted COPY of the seed-424242 save with that technology researched
+(2.5 s; the live bot save is never touched, and that copy is lab-only because
+its achievements are off).
+
+### With `construction-robotics` researched — full round trip
+
+Shortcut bar → "Import string" (icon: arrow into a dashed square) → dialog with
+a text area, a `Paste` button and an `Import` button.
+
+| phase | measurement |
+|---|---|
+| shortcut click → dialog → `ctrl+V` → Import → blueprint in cursor | **6.7 s** (clipboard served 1 request, 497 B, 0 refused, 0 errors) |
+| same via **typed** string (`xdotool type --delay 30`) | **8.5 s** for 497 chars = **58.5 chars/s**; import succeeded |
+| click → 50 ghosts on the ground | **18.2 s** wall, both times (the game stalls while creating the ghosts) |
+| oracle dump of the autosave copy | 2.3–2.7 s |
+
+### Ghost exactness (oracle dump of an autosave copy)
+
+Two blueprints stamped in one session — the first imported through the
+clipboard, the second by typing the same string — then verified against
+`dump_map`'s new `ghosts` list (`ghost_name`, position, direction):
+
+| block | import | matched | missing | extra | intended tile | landed center | anchor error |
+|---|---|---|---|---|---|---|---|
+| 1 | clipboard | **50/50** | 0 | 0 | (12, 4) | (12.0, 4.0) | **(0.0, 0.0)** |
+| 2 | typed | **50/50** | 0 | 0 | (43, 4) | (43.0, 4.0) | **(0.0, 0.0)** |
+
+100/100 ghosts matched name + exact position under a single translation, all
+direction 0. The click pixel came from the R3 mapping (48.13 px/tile) with a
+pose-sensor position: (933, 482) → tile (12, 4) and (917, 482) → tile (43, 4).
+A blueprint therefore lands **exactly** where the cursor tile says it will —
+no per-entity scatter at all, which is the R3 fallback working as hoped.
+
+### Findings
+
+- **The M0 memory entity reader does not see ghosts.** A `snapshot(radius=40)`
+  taken 10 tiles from 50 ghosts returned 560 entities (382 coal, 175 trees,
+  the character) and **0** ghost-class entities: `EntityGhost` is not in the
+  chunk entity-bucket grid walkmem walks. Ghost verification needs the oracle
+  until that storage is decoded (matters for M4's act→verify loop).
+- `live/xclip.py` as inherited could not even construct: python-xlib has no
+  `X.XA_ATOM`/`X.XA_STRING` (they live in `Xlib.Xatom`), and `close()` called
+  `win.set_selection_owner(X.NONE, ...)`, which is a BadAtom — a selection is
+  disowned by destroying the owning window.
+- Typing scales badly but is usable: 58.5 chars/s ⇒ ~17 s per 1000 chars, so a
+  100 kB blueprint-book string would take ~28 minutes. Clipboard first, typing
+  only as a fallback for small strings.
+- One session **wedged** after a GUI "Save game" followed by a tick/pose scan:
+  no tick advance, no input accepted, byte-identical screenshots, but all 91
+  threads in `S`/`R` (so *not* the ptrace group-stop of the R1 finding) and the
+  process still burning CPU. Recovery was a restart; the final run avoided the
+  menu save and verified from a plain autosave instead.
+- `assert_pristine` clean on all three live workdirs (no console markers in the
+  GUI sessions; the only console use was on the fixture/oracle copies).
