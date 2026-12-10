@@ -69,6 +69,8 @@ IDLE = "idle"
 CHARACTER_CRAFTING_SPEED = 1.0
 GHOSTS_PER_SECOND_PER_ROBOPORT = 0.5  # construction-bot build rate, modelled
 CONTAINER_STACKS_DEFAULT = 16
+# How much steam the boilers keep ahead of the engines' draw.
+STEAM_BUFFER_SECONDS = 5.0
 
 
 @dataclass
@@ -229,7 +231,13 @@ class SimWorld:
         self.power_ratio = 1.0
         self.power_capacity = 0.0
         self.power_demand = 0.0
+        self._steam_demand = 0.0
         self.events: list[str] = []
+        # Trigger techs (2.0) are researched by doing: producing 50 iron plates
+        # unlocks steam power, a pumpjack touching crude oil unlocks oil
+        # processing. These record what has been done.
+        self.mined: set[str] = set()
+        self.built: set[str] = set()
         self._ghost_credit = 0.0
         self._unlocked_cache: tuple[frozenset[str], set[str]] | None = None
 
@@ -349,10 +357,15 @@ class SimWorld:
         for _ in range(steps):
             self._step(dt)
         self.time += seconds
+        self.check_triggers()
 
     def _step(self, dt: float) -> None:
-        self._run_fluids(dt)
+        # Power first: the generators' steam draw at the current load is what
+        # tells the boilers how much to make, and therefore how much fuel to
+        # burn. A boiler that always burned flat out would waste 30x its coal
+        # running one lab.
         self._run_power(dt)
+        self._run_fluids(dt)
         self._run_ghosts(dt)
         for ent in self.entities:
             if ent.ghost:
@@ -379,42 +392,27 @@ class SimWorld:
                 self._run_boiler(ent, boiler, dt)
 
     def _run_boiler(self, ent: SimEntity, boiler: dict, dt: float) -> None:
-        water = self.fluids.get(boiler["input_fluid"], 0.0)
-        rate = self.gd.boiler_output_per_sec(ent.name)
-        want = rate * dt
-        if water <= 1e-9:
-            ent.status = NO_INGREDIENTS
+        """Heat only the steam the engines are actually drawing, plus slack."""
+        out, inp = boiler["output_fluid"], boiler["input_fluid"]
+        water = self.fluids.get(inp, 0.0)
+        target = self._steam_demand * STEAM_BUFFER_SECONDS
+        short = max(0.0, target - self.fluids.get(out, 0.0))
+        want = min(self.gd.boiler_output_per_sec(ent.name) * dt, short, water)
+        if want <= 1e-12:
+            ent.status = IDLE if self._steam_demand <= 1e-12 else NO_INGREDIENTS
             return
-        served = self._burn(ent, boiler["energy_consumption"] * dt)
+        per_unit = boiler["energy_consumption"] / max(1e-9, self.gd.boiler_output_per_sec(ent.name))
+        served = self._burn(ent, want * per_unit)
         if served <= 1e-9:
             ent.status = NO_FUEL
             return
-        made = min(want * served, water)
-        self.fluids[boiler["input_fluid"]] = water - made
-        out = boiler["output_fluid"]
+        made = want * served
+        self.fluids[inp] = water - made
         self.fluids[out] = self.fluids.get(out, 0.0) + made
-        ent.status = WORKING if made > 0 else NO_INGREDIENTS
+        ent.status = WORKING
 
     def _run_power(self, dt: float) -> None:
-        """Steam engines burn the steam pool; electric load is served pro rata."""
-        capacity = 0.0
-        for ent in self.entities:
-            if ent.ghost:
-                continue
-            if ent.name in self.gd.generators:
-                gen = self.gd.generators[ent.name]
-                steam = self.fluids.get(gen["fluid"], 0.0)
-                wanted_fluid = gen["fluid_usage_per_tick"] * 60 * dt
-                used = min(wanted_fluid, steam)
-                if used > 0:
-                    self.fluids[gen["fluid"]] = steam - used
-                    capacity += self.gd.generator_power(ent.name) * (used / wanted_fluid)
-                    ent.status = WORKING
-                else:
-                    ent.status = NO_INGREDIENTS
-            elif ent.name in self.gd.solar_panels:
-                capacity += self.gd.solar_panels[ent.name]["production"]
-                ent.status = WORKING
+        """Serve the electric load: solar first, then as much steam as needed."""
         demand = 0.0
         for ent in self.entities:
             if ent.ghost:
@@ -426,9 +424,50 @@ class SimWorld:
                 demand += self.gd.labs[ent.name]["energy_usage"]
             elif ent.name in self.gd.drills and self.gd.drills[ent.name]["energy"] == "electric":
                 demand += self.gd.drills[ent.name]["energy_usage"]
+
+        free = 0.0  # solar costs nothing to run, so it always runs
+        generators = []
+        for ent in self.entities:
+            if ent.ghost:
+                continue
+            if ent.name in self.gd.solar_panels:
+                free += self.gd.solar_panels[ent.name]["production"]
+                ent.status = WORKING
+            elif ent.name in self.gd.generators:
+                generators.append(ent)
+
+        nominal = sum(self.gd.generator_power(e.name) for e in generators)
+        want = max(0.0, demand - free)
+        capacity = free
+        steam_rate = 0.0
+        for ent in generators:
+            gen = self.gd.generators[ent.name]
+            power = self.gd.generator_power(ent.name)
+            share = power if nominal <= 1e-9 else power / nominal * min(want, nominal)
+            full_fluid = gen["fluid_usage_per_tick"] * 60 * dt
+            wanted_fluid = full_fluid * (share / power if power else 0.0)
+            steam_rate += gen["fluid_usage_per_tick"] * 60 * (share / power if power else 0.0)
+            available = self.fluids.get(gen["fluid"], 0.0)
+            used = min(wanted_fluid, available)
+            if used > 1e-12:
+                self.fluids[gen["fluid"]] = available - used
+                capacity += power * (used / full_fluid)
+                ent.status = WORKING
+            else:
+                ent.status = NO_INGREDIENTS if wanted_fluid > 0 else IDLE
+        # What the boilers should replace, with a few seconds of slack.
+        self._steam_demand = steam_rate
         self.power_capacity = capacity
         self.power_demand = demand
         self.power_ratio = 1.0 if demand <= 1e-9 else min(1.0, capacity / demand)
+
+    def nominal_power(self) -> float:
+        """Watts the built generators and panels could deliver at full load."""
+        return sum(
+            self.gd.generator_power(e.name) or self.gd.solar_panels[e.name]["production"]
+            for e in self.entities
+            if not e.ghost and (e.name in self.gd.generators or e.name in self.gd.solar_panels)
+        )
 
     def _run_ghosts(self, dt: float) -> None:
         """Construction bots build stamped ghosts from the bus, then the player."""
@@ -484,6 +523,7 @@ class SimWorld:
             return
         for res in minable.results:
             self._deliver_drill_output(ent, res.name, cycles * res.amount)
+        self.mined.add(resource)
         ent.status = WORKING
 
     def _deliver_drill_output(self, ent: SimEntity, item: str, amount: float) -> None:
@@ -576,7 +616,8 @@ class SimWorld:
             return
         tech = self.gd.techs[self.research_queue[0]]
         if tech.unit_count is None or not tech.unit_ingredients:
-            self._finish_research()
+            # Nothing a lab can work on (a trigger tech slipped into the queue).
+            self.research_queue.pop(0)
             return
         lab = self.gd.labs[ent.name]
         ratio = self.power_ratio
@@ -597,6 +638,36 @@ class SimWorld:
         if self.research_units >= tech.unit_count:
             self._finish_research()
 
+    def trigger_satisfied(self, tech: str) -> bool:
+        """Has this trigger tech's condition been met by something we did?"""
+        spec = self.gd.techs[tech].trigger
+        if not spec:
+            return False
+        kind = spec["type"]
+        if kind == "craft-item":
+            return self.production.get(spec["item"], 0.0) >= spec.get("count", 1)
+        if kind == "mine-entity":
+            return spec["entity"] in self.mined
+        if kind == "build-entity":
+            return spec["entity"] in self.built
+        return False  # capture-spawner / create-space-platform: not modelled
+
+    def check_triggers(self) -> list[str]:
+        """Grant every trigger tech whose condition and prerequisites are met."""
+        granted = []
+        for name, tech in self.gd.techs.items():
+            if name in self.researched or not tech.trigger:
+                continue
+            if any(p not in self.researched for p in tech.prerequisites):
+                continue
+            if self.trigger_satisfied(name):
+                self.researched.add(name)
+                self._unlocked_cache = None
+                granted.append(name)
+                self.events.append(f"triggered {name}")
+                self.log(f"[sim] trigger tech {name} at t={self.time:.0f}s")
+        return granted
+
     def _finish_research(self) -> None:
         tech = self.research_queue.pop(0)
         self.researched.add(tech)
@@ -608,7 +679,11 @@ class SimWorld:
     # -- observation ------------------------------------------------------
 
     def observe(self) -> WorldView:
-        entities = []
+        entities = [
+            EntitySpec(name=name, x=tile[0] + 0.5, y=tile[1] + 0.5, status="natural")
+            for pool in (self.map.trees, self.map.rocks)
+            for tile, name in pool.items()
+        ]
         for ent in self.entities:
             if ent.ghost:
                 entities.append(
@@ -698,6 +773,7 @@ class SimWorld:
             self.inventory[res.name] = self.inventory.get(res.name, 0) + got
             self.production[res.name] = self.production.get(res.name, 0.0) + got
         self.advance(crafts * recipe.energy / CHARACTER_CRAFTING_SPEED)
+        self.check_triggers()
         return f"crafted {crafts}x {recipe_name}"
 
     def do_mine_resource(self, step: Step) -> str:
@@ -715,6 +791,7 @@ class SimWorld:
             got = int(cycles * res.amount)
             self.inventory[res.name] = self.inventory.get(res.name, 0) + got
             self.production[res.name] = self.production.get(res.name, 0.0) + got
+        self.mined.add(name)
         self.advance(cycles * minable.mining_time / self.gd.character.mining_speed)
         return f"mined {cycles * per}x {name}"
 
@@ -738,6 +815,7 @@ class SimWorld:
         if natural is None:
             return f"nothing to mine at ({x}, {y})"
         minable = self.gd.minables[natural]
+        self.mined.add(natural)
         for res in minable.results:
             self.inventory[res.name] = self.inventory.get(res.name, 0) + int(res.amount)
             self.production[res.name] = self.production.get(res.name, 0.0) + int(res.amount)
@@ -792,6 +870,7 @@ class SimWorld:
         if step.params.get("recipe"):
             ent.recipe = step.params["recipe"]
         self.entities.append(ent)
+        self.built.add(name)
         self.advance(0.2)
         return f"placed {name} at ({x}, {y}) facing {direction}"
 
@@ -896,14 +975,17 @@ class SimWorld:
         if tech not in self.research_queue:
             self.research_queue.append(tech)
             self.research_units = 0.0
-        trigger = self.gd.techs[tech]
-        if trigger.unit_count is None and not trigger.unit_ingredients:
-            # Trigger techs cost no lab time; the game grants them on the
-            # trigger action, which the mission has already performed.
+        spec = self.gd.techs[tech]
+        if spec.trigger:
+            # Trigger techs cannot be queued in a lab at all: the game grants
+            # them when the player does the thing.
             self.research_queue.remove(tech)
-            self.researched.add(tech)
-            self._unlocked_cache = None
-            return f"{tech} granted (trigger tech)"
+            self.check_triggers()
+            if tech in self.researched:
+                return f"{tech} granted by its trigger"
+            want = spec.trigger
+            what = want.get("item") or want.get("entity")
+            return f"{tech} needs its trigger: {want['type']} {what} x{want.get('count', 1)}"
         self.advance(0.4)
         return f"queued research {tech}"
 

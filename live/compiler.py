@@ -1,0 +1,1466 @@
+"""The mission compiler: a map plus a goal in, an executable mission out.
+
+The planner already answers *what* to build (``factorio_bot.solver`` for a
+belted block, ``factorio_bot.lp`` for whole-factory rates and the research
+order, ``factorio_bot.layout`` for where every belt and inserter goes). What
+was missing — roadmap blocker 5 — is the thing that turns those answers into
+ordered, individually verified actions. That is this module.
+
+Design notes worth knowing before reading:
+
+- **Ground is allocated, never guessed.** :class:`SiteBook` reserves tiles for
+  every module and refuses to hand out a block that overlaps water, an earlier
+  module, or a resource patch, and it reports the trees and rocks standing in
+  the way so the mission can clear them first.
+- **Hand crafting is resolved against the real recipe tree.**
+  :func:`handcraft` walks the recipes the *character* can craft and stops at
+  what it cannot (plates, which come out of a furnace; ore, which comes out of
+  the ground), so the bootstrap mission knows exactly how much ore to mine and
+  in which order to craft.
+- **A blueprint is just a list of placements.** Everything the layout engine
+  emits can be built two ways: one verified ``place`` step per entity (which
+  works from the first minute of the game) or a single ``stamp`` step (which
+  needs ``construction-robotics``, measured in R4). The compiler picks per
+  module, so no milestone is blocked on the blueprint gate.
+- **Every machine's configuration is verified separately.** A placed
+  assembler gets its own ``set_recipe`` step whose expectation is the recipe
+  read back out of the machine, which is the one entity-configuration field
+  the memory reader decodes (live/STATE.md R2).
+
+Known gap, reported and not hidden: the layout engine cannot route fluids, so
+modules that run on oil (refinery, chemical plants) are emitted as machines
+with their recipes set but without pipes, and the module is recorded in
+``mission.meta["layout_gaps"]``. Those missions are honest in the simulator
+(which idealises logistics) and need a pipe layout before a live run.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+from factorio_bot import gamedata, layout, lp, solver, techstate
+from factorio_bot.blueprint import Entity, assemble, encode
+from factorio_bot.gamedata import GameData
+from live import mission as m
+from live.simworld import SimMap
+
+# What the character can get out of the ground by hand, and what only a
+# furnace can make. handcraft() stops recursing at both.
+SMELTED = ("iron-plate", "copper-plate", "steel-plate", "stone-brick")
+HAND_MINED = ("iron-ore", "copper-ore", "coal", "stone", "wood")
+
+FUEL = "coal"
+LAUNCH_CARGO = "space-platform-starter-pack"
+
+
+class CompileError(RuntimeError):
+    """The goal cannot be compiled into a mission on this map."""
+
+
+# -- ground allocation ---------------------------------------------------------
+
+
+@dataclass
+class SiteBook:
+    """Hands out rectangles of buildable ground, once each."""
+
+    terrain: SimMap
+    reserved: set[tuple[int, int]] = field(default_factory=set)
+
+    def blocked(self, tile: tuple[int, int], avoid_resources: bool = True) -> bool:
+        if tile in self.reserved or tile in self.terrain.water:
+            return True
+        return avoid_resources and tile in self.terrain.resources
+
+    def is_free(self, x0: int, y0: int, w: int, h: int, avoid_resources: bool = True) -> bool:
+        return all(
+            not self.blocked((x0 + i, y0 + j), avoid_resources) for i in range(w) for j in range(h)
+        )
+
+    def natural_in(self, x0: int, y0: int, w: int, h: int) -> list[tuple[tuple[int, int], str]]:
+        """Trees and rocks standing inside a block, nearest-first."""
+        out = []
+        for i in range(w):
+            for j in range(h):
+                tile = (x0 + i, y0 + j)
+                name = self.terrain.trees.get(tile) or self.terrain.rocks.get(tile)
+                if name:
+                    out.append((tile, name))
+        return sorted(out, key=lambda item: (item[0][1], item[0][0]))
+
+    def reserve(
+        self,
+        w: int,
+        h: int,
+        near: tuple[float, float] = (0.0, 0.0),
+        pad: int = 1,
+        avoid_resources: bool = True,
+        limit: int = 140,
+    ) -> tuple[int, int]:
+        """Reserve a w x h block (plus `pad` margin) as near `near` as possible."""
+        cx, cy = int(round(near[0])), int(round(near[1]))
+        for radius in range(0, limit):
+            for x0, y0 in _ring(cx, cy, radius):
+                if self.is_free(x0 - pad, y0 - pad, w + 2 * pad, h + 2 * pad, avoid_resources):
+                    self.reserve_tiles(
+                        (x0 - pad + i, y0 - pad + j)
+                        for i in range(w + 2 * pad)
+                        for j in range(h + 2 * pad)
+                    )
+                    return (x0, y0)
+        raise CompileError(f"no free {w}x{h} site within {limit} tiles of {near}")
+
+    def reserve_tiles(self, tiles) -> None:
+        self.reserved.update(tiles)
+
+    def drill_sites(
+        self, gd: GameData, resource: str, drill: str, count: int, near: tuple[float, float]
+    ) -> list[tuple[int, int]]:
+        """Top-left tiles where `drill` sits fully on `resource`, nearest first."""
+        w, h = gd.entity_size(drill)
+        patch = self.terrain.patch(resource)
+        if not patch:
+            raise CompileError(f"no {resource} on this map")
+        patch_set = set(patch)
+        candidates = sorted(patch, key=lambda t: (t[0] - near[0]) ** 2 + (t[1] - near[1]) ** 2)
+        out: list[tuple[int, int]] = []
+        for x0, y0 in candidates:
+            tiles = [(x0 + i, y0 + j) for i in range(w) for j in range(h)]
+            if not all(t in patch_set for t in tiles):
+                continue
+            if any(t in self.reserved for t in tiles):
+                continue
+            self.reserve_tiles(tiles)
+            out.append((x0, y0))
+            if len(out) == count:
+                break
+        if len(out) < count:
+            raise CompileError(f"only {len(out)}/{count} {drill} sites fit on the {resource} patch")
+        return out
+
+
+def _ring(cx: int, cy: int, radius: int) -> list[tuple[int, int]]:
+    if radius == 0:
+        return [(cx, cy)]
+    out = []
+    for d in range(-radius, radius + 1):
+        out.extend([(cx + d, cy - radius), (cx + d, cy + radius)])
+        if abs(d) != radius:
+            out.extend([(cx - radius, cy + d), (cx + radius, cy + d)])
+    return sorted(set(out), key=lambda t: (abs(t[0] - cx) + abs(t[1] - cy), t))
+
+
+# -- hand crafting -------------------------------------------------------------
+
+
+@dataclass
+class Bootstrap:
+    """How to get `targets` into the inventory by hand: mine, smelt, then craft."""
+
+    crafts: list[tuple[str, int]]  # (recipe, times), deepest first
+    smelt: dict[str, int]  # plate -> count needed from a furnace
+    mine: dict[str, int]  # raw -> count to mine by hand
+    missing: dict[str, int]  # items with no hand route (reported, never hidden)
+
+
+def handcraft(
+    gd: GameData,
+    tech: techstate.TechState,
+    targets: dict[str, int],
+    stock: dict[str, int] | None = None,
+) -> Bootstrap:
+    """Resolve `targets` into hand crafts plus the raw material they need.
+
+    Recursion stops at what the character cannot craft: smelted plates (a
+    furnace's job) and mined raws. Whatever is in `stock` is spent first.
+    """
+    have = dict(stock or {})
+    crafts: list[tuple[str, int]] = []
+    smelt: dict[str, int] = {}
+    mine: dict[str, int] = {}
+    missing: dict[str, int] = {}
+
+    def take(item: str, count: int) -> int:
+        """Spend from stock; return what is still needed."""
+        used = min(have.get(item, 0), count)
+        if used:
+            have[item] = have.get(item, 0) - used
+        return count - used
+
+    def resolve(item: str, count: int, depth: int = 0) -> None:
+        need = take(item, count)
+        if need <= 0:
+            return
+        if depth > 12:
+            raise CompileError(f"hand-craft recursion too deep at {item!r}")
+        if item in HAND_MINED:
+            mine[item] = mine.get(item, 0) + need
+            return
+        if item in SMELTED:
+            smelt[item] = smelt.get(item, 0) + need
+            return
+        recipe = gd.recipes.get(item)
+        if (
+            recipe is None
+            or not gd.hand_craftable(item)
+            or item not in tech.unlocked_recipes
+            or recipe.result_amount(item) <= 0
+        ):
+            missing[item] = missing.get(item, 0) + need
+            return
+        per = recipe.result_amount(item)
+        times = int(math.ceil(need / per))
+        for ing in recipe.ingredients:
+            resolve(ing.name, int(math.ceil(ing.amount * times)), depth + 1)
+        crafts.append((item, times))
+        extra = int(per * times - need)
+        if extra:
+            have[item] = have.get(item, 0) + extra
+
+    for item, count in sorted(targets.items()):
+        resolve(item, count)
+    return Bootstrap(crafts=crafts, smelt=smelt, mine=mine, missing=missing)
+
+
+def smelting_ore(gd: GameData, smelt: dict[str, int]) -> dict[str, int]:
+    """Ore (and intermediate plates) a set of smelted plates needs, recursively."""
+    need: dict[str, int] = {}
+
+    def add(plate: str, count: int, depth: int = 0) -> None:
+        recipe = gd.recipes.get(plate)
+        if recipe is None or depth > 6:
+            return
+        per = recipe.result_amount(plate) or 1
+        times = int(math.ceil(count / per))
+        for ing in recipe.ingredients:
+            amount = int(math.ceil(ing.amount * times))
+            if ing.name in SMELTED:
+                add(ing.name, amount, depth + 1)
+            else:
+                need[ing.name] = need.get(ing.name, 0) + amount
+
+    for plate, count in sorted(smelt.items()):
+        add(plate, count)
+    return need
+
+
+def _entity_tiles(gd: GameData, ent: Entity) -> list[tuple[int, int]]:
+    """Footprint tiles of a blueprint entity, in its own blueprint coordinates."""
+    w, h = gd.entity_size(ent.name)
+    x0 = int(math.floor(ent.x - w / 2 + 1e-6))
+    y0 = int(math.floor(ent.y - h / 2 + 1e-6))
+    return [(x0 + i, y0 + j) for i in range(w) for j in range(h)]
+
+
+@dataclass
+class Module:
+    """A blueprint's worth of entities, plus where it ended up on the map."""
+
+    name: str
+    entities: list[Entity]
+    origin: tuple[int, int] = (0, 0)  # added to every entity position
+    inputs: dict[str, float] = field(default_factory=dict)
+    outputs: dict[str, float] = field(default_factory=dict)
+    layout_complete: bool = True
+    note: str = ""
+
+    def as_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "entities": len(self.entities),
+            "origin": list(self.origin),
+            "inputs": self.inputs,
+            "outputs": self.outputs,
+            "layout_complete": self.layout_complete,
+            "note": self.note,
+        }
+
+
+# -- the compiler --------------------------------------------------------------
+
+
+@dataclass
+class Config:
+    """Everything a compiled run depends on besides the map."""
+
+    planet: str = "nauvis"
+    labs: int = 12
+    goal_techs: tuple[str, ...] = ("rocket-silo",)
+    start_inventory: dict[str, int] = field(
+        default_factory=lambda: {
+            "burner-mining-drill": 1,
+            "stone-furnace": 1,
+            "wooden-chest": 1,
+            "pistol": 1,
+        }
+    )
+    researched: frozenset[str] = frozenset()
+    plates_target: int = 100  # M2 exit test
+    bootstrap_furnaces: int = 4
+    bootstrap_drills: int = 2
+    red_packs: int = 60  # hand-made red science for the first research
+    use_blueprints: bool = True  # stamp modules once construction-robotics is in
+    monitor_chest: str = "wooden-chest"
+
+
+class Compiler:
+    """Builds the mission for one run. One instance compiles one mission."""
+
+    def __init__(
+        self,
+        terrain: SimMap | None = None,
+        gd: GameData | None = None,
+        config: Config | None = None,
+    ):
+        self.gd = gd or gamedata.load()
+        source = terrain or SimMap.nauvis_like()
+        # The compiler owns a copy: clearing a block or chopping a tree is a
+        # projection of what the run will have done by that point, and the
+        # caller's map must not change underneath it.
+        self.terrain = SimMap(
+            resources=dict(source.resources),
+            water=set(source.water),
+            trees=dict(source.trees),
+            rocks=dict(source.rocks),
+        )
+        self.cfg = config or Config()
+        self.sites = SiteBook(self.terrain)
+        self.stock: dict[str, int] = dict(self.cfg.start_inventory)
+        self.researched: set[str] = set(self.cfg.researched)
+        self.pos: tuple[float, float] = (0.0, 0.0)
+        self.steps: list[m.Step] = []
+        self.layout_gaps: list[str] = []
+        self.notes: list[str] = []
+        self._n = 0
+        self._milestone = "M0"
+        self._bus_chest: tuple[float, float] | None = None
+        # (drill, furnace, plate) pairs from M2: they mine and smelt on their
+        # own, so later milestones only have to fuel them and take the output.
+        self.pairs: list[tuple[tuple[float, float], tuple[float, float], str]] = []
+        self.furnace_pool: dict[str, list[tuple[float, float]]] = {}
+        self.lab_sites: list[tuple[float, float]] = []
+        self.modules: list[Module] = []
+
+    # -- step emission helpers -------------------------------------------
+
+    def _id(self, tag: str) -> str:
+        self._n += 1
+        return f"{self._milestone.lower()}-{self._n:04d}-{tag}"
+
+    def emit(self, kind: str, params: dict, expect: list[m.Condition], **kw) -> m.Step:
+        step = m.Step(
+            id=self._id(kw.pop("tag", kind)),
+            kind=kind,
+            params=params,
+            expect=expect,
+            milestone=self._milestone,
+            **kw,
+        )
+        self.steps.append(step)
+        return step
+
+    def walk_to(self, x: float, y: float, reach: float = 6.0, tol: float = 2.0) -> None:
+        """Emit a walk only when the target is out of comfortable reach."""
+        if math.hypot(self.pos[0] - x, self.pos[1] - y) <= reach:
+            return
+        self.emit(
+            "walk",
+            {"x": round(x, 2), "y": round(y, 2)},
+            [m.near(round(x, 2), round(y, 2), tol)],
+            timeout=240.0,
+        )
+        self.pos = (x, y)
+
+    def checkpoint(self, name: str, expect: list[m.Condition]) -> None:
+        self.emit("checkpoint", {"name": name}, expect, retries=0, tag="checkpoint")
+
+    # -- primitive wrappers (each carries its own read-back) --------------
+
+    def craft(self, item: str, count: int, recipe: str | None = None) -> None:
+        params = {"item": item, "count": count}
+        if recipe:
+            params["recipe"] = recipe
+        target = self.stock.get(item, 0) + count
+        # The delta is the honest check: an absolute count can pass on stock
+        # that was already there, and the projected stock can drift (a cleared
+        # rock hands out stone, a craft rounds up).
+        self.emit(
+            "craft",
+            params,
+            [m.item_delta(item, at_least=count), m.has_item(item, count)],
+            timeout=600.0,
+        )
+        self.stock[item] = target
+        for ing in self.gd.recipes[recipe or item].ingredients:
+            per = self.gd.recipes[recipe or item].result_amount(item) or 1
+            times = int(math.ceil(count / per))
+            self.stock[ing.name] = max(0, self.stock.get(ing.name, 0) - int(ing.amount * times))
+
+    def mine_resource(self, resource: str, count: int) -> None:
+        tile = self.terrain.nearest(resource, *self.pos)
+        if tile is None:
+            raise CompileError(f"no {resource} on this map")
+        self.walk_to(tile[0] + 0.5, tile[1] + 0.5, reach=2.0, tol=2.5)
+        target = self.stock.get(resource, 0) + count
+        self.emit(
+            "mine_resource",
+            {"resource": resource, "count": count},
+            [m.item_delta(resource, at_least=count), m.has_item(resource, count)],
+            timeout=max(120.0, count * 6.0),
+        )
+        self.stock[resource] = target
+
+    def clear_block(self, x0: int, y0: int, w: int, h: int) -> None:
+        """Mine the trees and rocks inside a block so placements can land."""
+        for tile, name in self.sites.natural_in(x0, y0, w, h):
+            cx, cy = tile[0] + 0.5, tile[1] + 0.5
+            self.walk_to(cx, cy, reach=2.0, tol=2.5)
+            self.emit(
+                "mine",
+                {"x": cx, "y": cy, "tol": 0.45},
+                [m.no_entity_at(cx, cy, 0.45, name)],
+                tag="clear",
+                timeout=90.0,
+            )
+            self._consume_natural(tile, name)
+
+    def _consume_natural(self, tile: tuple[int, int], name: str) -> None:
+        """Record that the run has mined this tree/rock, and bank its yield."""
+        self.terrain.trees.pop(tile, None)
+        self.terrain.rocks.pop(tile, None)
+        for res in self.gd.minables[name].results if name in self.gd.minables else ():
+            self.stock[res.name] = self.stock.get(res.name, 0) + int(res.amount)
+
+    def place(
+        self,
+        entity: str,
+        tile: tuple[int, int],
+        direction: int = 0,
+        connected: bool = False,
+        recipe: str | None = None,
+        tag: str = "place",
+    ) -> tuple[float, float]:
+        cx, cy = self.gd.entity_center(entity, tile[0], tile[1])
+        item = self.gd.entities[entity].item if entity in self.gd.entities else entity
+        self.walk_to(cx, cy, reach=7.0, tol=2.5)
+        params: dict = {"entity": entity, "x": cx, "y": cy, "direction": direction}
+        if connected:
+            params["connected"] = True
+        self.emit(
+            "place",
+            params,
+            [
+                m.entity_at(entity, cx, cy, 0.6, direction=direction),
+                m.item_delta(item, at_most=-1),
+            ],
+            tag=tag,
+            timeout=60.0,
+        )
+        self.stock[item] = max(0, self.stock.get(item, 0) - 1)
+        if recipe is not None:
+            self.set_recipe((cx, cy), recipe)
+        return (cx, cy)
+
+    def set_recipe(self, pos: tuple[float, float], recipe: str) -> None:
+        self.emit(
+            "set_recipe",
+            {"x": pos[0], "y": pos[1], "recipe": recipe},
+            [m.entity_recipe(pos[0], pos[1], recipe)],
+            tag="recipe",
+            timeout=90.0,
+        )
+
+    def insert(self, pos: tuple[float, float], item: str, count: int) -> None:
+        self.walk_to(pos[0], pos[1], reach=7.0, tol=2.5)
+        # "at least one of it is in there" plus "exactly this much left my
+        # hands": a burner eats its fuel while we watch, so demanding the full
+        # count still be inside it double-feeds on the retry.
+        self.emit(
+            "insert",
+            {"x": pos[0], "y": pos[1], "item": item, "count": count},
+            [
+                m.entity_contains(pos[0], pos[1], item, 1),
+                m.item_delta(item, at_most=-count),
+            ],
+            tag="insert",
+            timeout=90.0,
+        )
+        self.stock[item] = max(0, self.stock.get(item, 0) - count)
+
+    def take(self, pos: tuple[float, float], item: str, count: int) -> None:
+        self.walk_to(pos[0], pos[1], reach=7.0, tol=2.5)
+        target = self.stock.get(item, 0) + count
+        self.emit(
+            "take",
+            {"x": pos[0], "y": pos[1], "item": item, "count": count},
+            [m.item_delta(item, at_least=count), m.has_item(item, count)],
+            tag="take",
+            timeout=90.0,
+        )
+        self.stock[item] = target
+
+    def research(self, tech: str, timeout: float = 7200.0) -> None:
+        self.emit("research", {"tech": tech}, [m.researching(tech)], tag="research")
+        self.emit(
+            "wait",
+            {"poll": 20.0},
+            [m.researched(tech)],
+            tag=f"wait-{tech}",
+            timeout=timeout,
+            retries=0,
+        )
+        self.researched.add(tech)
+
+    def wait_for(self, expect: list[m.Condition], timeout: float, poll: float = 5.0) -> None:
+        self.emit("wait", {"poll": poll}, expect, tag="wait", timeout=timeout, retries=0)
+
+    # -- smelting by hand (the bootstrap's furnace loop) -------------------
+
+    ORE_PER_LOAD = 50  # a stone furnace's source slot is one stack
+
+    def smelt(self, furnaces: list[tuple[float, float]], plate: str, count: int) -> None:
+        """Feed ore to hand-placed furnaces in stack-sized loads and collect plates.
+
+        A furnace keeps the recipe of the first ore it ever sees, so iron and
+        copper need separate furnaces; the caller passes the right ones.
+        """
+        if not furnaces:
+            raise CompileError(f"no furnace assigned for {plate}")
+        recipe = self.gd.recipes[plate]
+        ore = recipe.ingredients[0].name
+        per_craft = recipe.result_amount(plate) or 1
+        ore_each = recipe.ingredients[0].amount
+        total_ore = int(math.ceil(count * ore_each / per_craft))
+        made = 0
+        while made < count:
+            loads = []
+            for pos in furnaces:
+                if made >= count:
+                    break
+                ore_left = total_ore - sum(load[1] for load in loads)
+                load = min(self.ORE_PER_LOAD, max(1, ore_left))
+                plates = int(load * per_craft / ore_each)
+                if plates <= 0:
+                    break
+                loads.append((pos, load, plates))
+                made += plates
+            if not loads:
+                break
+            # One coal is 4 MJ and a stone furnace draws 90 kW, so a 50-ore
+            # load needs about 4; round up and keep a spare.
+            fuel = {pos: self.fuel_for(load * recipe.energy, 90_000) for pos, load, _ in loads}
+            self.ensure_fuel(sum(fuel.values()))
+            for pos, load, _plates in loads:
+                self.insert(pos, FUEL, fuel[pos])
+                self.insert(pos, ore, load)
+            for pos, _load, plates in loads:
+                self.wait_for(
+                    [m.entity_contains(pos[0], pos[1], plate, plates)],
+                    timeout=max(120.0, plates * 8.0),
+                    poll=5.0,
+                )
+                self.take(pos, plate, plates)
+
+    def bootstrap(
+        self,
+        targets: dict[str, int],
+        iron_furnaces: list[tuple[float, float]],
+        copper_furnaces: list[tuple[float, float]],
+    ) -> Bootstrap:
+        """Mine, smelt and hand-craft everything in `targets`, in that order."""
+        tech = techstate.TechState(gd=self.gd, researched=frozenset(self.researched))
+        plan = handcraft(self.gd, tech, targets, stock=self.stock)
+        if plan.missing:
+            raise CompileError(f"no hand route to {plan.missing}")
+        ore = smelting_ore(self.gd, plan.smelt)
+        for raw, count in sorted(ore.items()):
+            if count:
+                self.mine_resource(raw, count)
+        for raw, count in sorted(plan.mine.items()):
+            if count:
+                self.mine_resource(raw, count)
+        for plate, count in sorted(plan.smelt.items()):
+            furnaces = copper_furnaces if plate.startswith("copper") else iron_furnaces
+            self.smelt(furnaces, plate, count)
+        for recipe, times in plan.crafts:
+            per = self.gd.recipes[recipe].result_amount(recipe) or 1
+            self.craft(recipe, int(per * times))
+        return plan
+
+    # -- M1: the action primitives, each verified by read-back ------------
+
+    def milestone_m1(self) -> None:
+        """Exercise every primitive once, on a fresh map, with read-back checks.
+
+        This is the M1 exit test: craft, place, rotate, insert, take, mine,
+        recipe setting by insertion, and a configuration read-back - the short
+        mission worth running live before anything long.
+        """
+        self._milestone = "M1"
+        chest_site = self.sites.reserve(1, 1, near=(4, 4), pad=1)
+        furnace_site = self.sites.reserve(2, 2, near=(8, 4), pad=1)
+        self.clear_block(chest_site[0] - 1, chest_site[1] - 1, 3, 3)
+        self.clear_block(furnace_site[0] - 1, furnace_site[1] - 1, 4, 4)
+
+        # wood -> chest -> insert -> take -> mine back
+        self.chop_wood(4)
+        self.craft("wooden-chest", 1)
+        chest = self.place("wooden-chest", chest_site)
+        self.insert(chest, "wood", 1)
+        self.take(chest, "wood", 1)
+        self.emit(
+            "mine",
+            {"x": chest[0], "y": chest[1]},
+            [
+                m.no_entity_at(chest[0], chest[1], 0.6, "wooden-chest"),
+                m.item_delta("wooden-chest", at_least=1),
+            ],
+            tag="reclaim",
+            timeout=90.0,
+        )
+        self.stock["wooden-chest"] = self.stock.get("wooden-chest", 0) + 1
+
+        # drill on ore -> rotate -> fuel; furnace -> ore -> recipe read-back
+        self.ensure_fuel(6)
+        self.mine_resource("iron-ore", 8)
+        drill_tile = self.sites.drill_sites(
+            self.gd, "iron-ore", "burner-mining-drill", 1, near=self.pos
+        )[0]
+        drill = self.place("burner-mining-drill", drill_tile, direction=0)
+        self.emit(
+            "rotate",
+            {"x": drill[0], "y": drill[1], "steps": 1},
+            [m.entity_at("burner-mining-drill", drill[0], drill[1], 0.6, direction=4)],
+            tag="rotate",
+            timeout=60.0,
+        )
+        self.insert(drill, FUEL, 3)
+        furnace = self.place("stone-furnace", furnace_site)
+        self.insert(furnace, FUEL, 3)
+        self.insert(furnace, "iron-ore", 8)
+        # Inserting ore is how a furnace gets its recipe (R2): read it back.
+        self.emit(
+            "checkpoint",
+            {"name": "m1-recipe-readback"},
+            [m.entity_recipe(furnace[0], furnace[1], "iron-plate")],
+            tag="checkpoint",
+            retries=0,
+        )
+        self.wait_for([m.entity_contains(furnace[0], furnace[1], "iron-plate", 8)], timeout=180.0)
+        self.take(furnace, "iron-plate", 8)
+        self.checkpoint("m1-primitives", [m.has_item("iron-plate", 8)])
+
+    # -- M2: first plates, unattended ------------------------------------
+
+    def milestone_m2(self) -> None:
+        """Burner drills on ore feeding stone furnaces, with a hand-fed fuel loop.
+
+        The pairs it leaves behind (``self.pairs``) are the bootstrap
+        smeltery every later milestone draws its plates from.
+        """
+        self._milestone = "M2"
+        furnaces = self.cfg.bootstrap_furnaces
+        drills = self.cfg.bootstrap_drills
+        # Everything this milestone places, resolved down to hand-mined ore.
+        self.supply({"stone-furnace": furnaces, "burner-mining-drill": drills})
+        # Fuel for the drills and the furnaces, by hand, before anything runs.
+        self.ensure_fuel(10 * (drills + furnaces))
+
+        drill_tiles = self.sites.drill_sites(
+            self.gd, "iron-ore", "burner-mining-drill", drills, near=self.pos
+        )
+        iron: list[tuple[float, float]] = []
+        for tile in drill_tiles:
+            drill = self.place("burner-mining-drill", tile)
+            self.insert(drill, FUEL, 10)
+            out_tile = self._drill_output_tile(tile)
+            site = self._furnace_site_for(out_tile)
+            self.clear_block(site[0], site[1], 2, 2)
+            pos = self.place("stone-furnace", site, tag="smelter")
+            self.insert(pos, FUEL, 10)
+            iron.append(pos)
+            self.pairs.append((drill, pos, "iron-plate"))
+
+        # Two more furnaces off the patch for copper, so the iron ones keep
+        # their recipe (a furnace never switches while it holds its ore).
+        copper: list[tuple[float, float]] = []
+        for i in range(max(1, furnaces - len(iron))):
+            site = self.sites.reserve(2, 2, near=(iron[0][0] + 4 + 3 * i, iron[0][1] + 4))
+            self.clear_block(site[0], site[1], 2, 2)
+            copper.append(self.place("stone-furnace", site, tag="smelter"))
+        self.furnace_pool["copper-plate"] = copper
+
+        per_furnace = int(math.ceil(self.cfg.plates_target / len(iron)))
+        for pos in iron:
+            self.wait_for(
+                [m.entity_contains(pos[0], pos[1], "iron-plate", per_furnace)],
+                timeout=3600.0,
+                poll=15.0,
+            )
+            self.take(pos, "iron-plate", per_furnace)
+        self.checkpoint("m2-first-plates", [m.has_item("iron-plate", self.cfg.plates_target)])
+
+    def _drill_output_tile(self, drill_tile: tuple[int, int]) -> tuple[int, int]:
+        cx, cy = self.gd.entity_center("burner-mining-drill", *drill_tile)
+        ox, oy = self.gd.drills["burner-mining-drill"]["output_offset"]
+        return (int(math.floor(cx + ox)), int(math.floor(cy + oy)))
+
+    def _furnace_site_for(self, out_tile: tuple[int, int]) -> tuple[int, int]:
+        """A 2x2 furnace site whose footprint covers a drill's output tile."""
+        for dx, dy in ((-1, -1), (0, -1), (-1, 0), (0, 0)):
+            x0, y0 = out_tile[0] + dx, out_tile[1] + dy
+            tiles = [(x0 + i, y0 + j) for i in range(2) for j in range(2)]
+            if out_tile in tiles and all(
+                not self.sites.blocked(t, avoid_resources=False) for t in tiles
+            ):
+                self.sites.reserve_tiles(tiles)
+                return (x0, y0)
+        raise CompileError(f"no furnace site covers the drill output tile {out_tile}")
+
+    # -- supply: where the next building's materials come from -------------
+
+    PLATES_PER_LOAD = 100  # a furnace's output slot is one stack
+
+    def harvest(self, plate: str, count: int) -> None:
+        """Collect `count` plates from the drill-fed bootstrap pairs.
+
+        The pairs mine and smelt on their own; all they need from us is fuel,
+        so each round tops up the drill and the furnace and then waits for the
+        plates to appear before taking them.
+        """
+        pairs = [p for p in self.pairs if p[2] == plate]
+        if not pairs:
+            raise CompileError(f"no bootstrap pair smelts {plate}")
+        left = count
+        while left > 0:
+            round_total = 0
+            loads = []
+            for drill, furnace, _plate in pairs:
+                if round_total >= left:
+                    break
+                take = min(self.PLATES_PER_LOAD, left - round_total)
+                loads.append((drill, furnace, take))
+                round_total += take
+            # The pair has to run long enough to smelt `take` plates: the
+            # furnace burns for take x recipe time, the drill for as long as it
+            # takes to mine the ore that feeds it.
+            smelt_seconds = take_seconds = 0.0
+            fuel: list[tuple[tuple[float, float], int]] = []
+            for drill, furnace, take in loads:
+                smelt_seconds = take * self.gd.recipes[plate].energy
+                take_seconds = take / self.drill_rate("burner-mining-drill", plate)
+                fuel.append((drill, self.fuel_for(take_seconds, 150_000)))
+                fuel.append((furnace, self.fuel_for(smelt_seconds, 90_000)))
+            self.ensure_fuel(sum(n for _, n in fuel))
+            for pos, amount in fuel:
+                self.insert(pos, FUEL, amount)
+            for _drill, furnace, take in loads:
+                self.wait_for(
+                    [m.entity_contains(furnace[0], furnace[1], plate, take)],
+                    timeout=max(300.0, take * 10.0),
+                    poll=15.0,
+                )
+                self.take(furnace, plate, take)
+            left -= round_total
+
+    def fuel_for(self, seconds: float, watts: float, spare: int = 2) -> int:
+        """Coal items to keep a `watts` burner running for `seconds`."""
+        value = self.gd.fuel_value(FUEL) or 4e6
+        return max(2, int(math.ceil(seconds * watts / value)) + spare)
+
+    def drill_rate(self, drill: str, plate: str) -> float:
+        """Ore per second one drill delivers for a plate's input resource."""
+        ore = self.gd.recipes[plate].ingredients[0].name
+        minable = self.gd.minables.get(ore)
+        if minable is None:
+            raise CompileError(f"{plate} is not smelted from a mined resource")
+        return self.gd.drills[drill]["mining_speed"] / minable.mining_time
+
+    def ensure_fuel(self, count: int) -> None:
+        """Mine coal if the projected inventory cannot cover `count` more."""
+        short = count - self.stock.get(FUEL, 0)
+        if short > 0:
+            self.mine_resource(FUEL, short)
+
+    def chop_wood(self, count: int) -> None:
+        """Mine trees until `count` wood is in the inventory."""
+        per = 4
+        trees = sorted(
+            self.terrain.trees.items(),
+            key=lambda kv: (kv[0][0] - self.pos[0]) ** 2 + (kv[0][1] - self.pos[1]) ** 2,
+        )
+        got = 0
+        for tile, name in trees:
+            if got >= count:
+                break
+            cx, cy = tile[0] + 0.5, tile[1] + 0.5
+            self.walk_to(cx, cy, reach=2.0, tol=2.5)
+            got += int(self.gd.mining_yield(name, "wood") or per)
+            self.emit(
+                "mine",
+                {"x": cx, "y": cy, "tol": 0.45},
+                [m.no_entity_at(cx, cy, 0.45, name), m.item_delta("wood", at_least=1)],
+                tag="chop",
+                timeout=90.0,
+            )
+            self._consume_natural(tile, name)
+        if got < count:
+            raise CompileError(f"not enough trees nearby for {count} wood")
+
+    MARGIN = 0.1  # mine a little more than the arithmetic says
+
+    def supply(self, targets: dict[str, int]) -> Bootstrap:
+        """Get `targets` into the inventory: raw, then plates, then crafts.
+
+        Re-planned between phases, because getting the raw material changes
+        the stock (a cleared rock hands out stone, a fallback furnace spends
+        it). Each pass only fills what is still missing, so the projection
+        cannot drift into crafting with ingredients that were already spent.
+        """
+        tech = techstate.TechState(gd=self.gd, researched=frozenset(self.researched))
+        plan = handcraft(self.gd, tech, targets, stock=self.stock)
+        if plan.missing:
+            raise CompileError(f"no hand route to {plan.missing} (tech: {sorted(self.researched)})")
+        for _ in range(3):
+            plan = handcraft(self.gd, tech, targets, stock=self.stock)
+            if not plan.mine and not plan.smelt:
+                break
+            for raw, count in sorted(plan.mine.items()):
+                if not count:
+                    continue
+                want = int(math.ceil(count * (1 + self.MARGIN))) + 2
+                if raw == "wood":
+                    self.chop_wood(want)
+                else:
+                    self.mine_resource(raw, want)
+            for plate, count in sorted(plan.smelt.items()):
+                if not count:
+                    continue
+                want = int(math.ceil(count * (1 + self.MARGIN))) + 2
+                if any(p[2] == plate for p in self.pairs):
+                    self.harvest(plate, want)
+                else:
+                    for raw, amount in sorted(smelting_ore(self.gd, {plate: want}).items()):
+                        self.mine_resource(raw, amount)
+                    furnaces = self.spare_furnaces(
+                        plate, count=min(3, max(1, int(math.ceil(want / self.ORE_PER_LOAD))))
+                    )
+                    self.smelt(furnaces, plate, want)
+        for recipe, times in plan.crafts:
+            per = self.gd.recipes[recipe].result_amount(recipe) or 1
+            self.craft(recipe, int(per * times))
+        self.notes.append(f"supply {sorted(targets.items())}")
+        return plan
+
+    def spare_furnaces(self, plate: str, count: int = 1) -> list[tuple[float, float]]:
+        """Hand-fed furnaces dedicated to one plate (a furnace never switches).
+
+        A stone furnace costs nothing but hand-mined stone, so this can
+        bootstrap itself before any plate exists.
+        """
+        pool = self.furnace_pool.setdefault(plate, [])
+        while len(pool) < count:
+            if self.stock.get("stone-furnace", 0) < 1:
+                # Mine its stone rather than borrowing from a pending supply
+                # plan's budget: a stone furnace is 5 hand-mined stone.
+                self.mine_resource("stone", 5)
+                self.craft("stone-furnace", 1)
+            site = self.sites.reserve(2, 2, near=(self.pos[0] + 4, self.pos[1] + 4))
+            self.clear_block(site[0], site[1], 2, 2)
+            pool.append(self.place("stone-furnace", site, tag="smelter"))
+        return pool
+
+    # -- M3: steam power, a lab, and the first researched technology ------
+
+    def milestone_m3(self) -> None:
+        """Steam power, one lab, hand-made red science, the first techs.
+
+        The 2.0 gates decide the order: 50 iron plates (M2) trigger steam
+        power, 10 copper plates trigger electronics, and crafting a lab
+        triggers the red science pack. Only then can anything be researched.
+        """
+        self._milestone = "M3"
+        self.wait_for([m.researched("steam-power")], timeout=300.0, poll=10.0)
+        self.researched.add("steam-power")
+
+        # 10 copper plates -> electronics (circuits, poles, inserters, the lab)
+        self.mine_resource("copper-ore", 20)
+        self.smelt(self.spare_furnaces("copper-plate"), "copper-plate", 15)
+        self.wait_for([m.researched("electronics")], timeout=300.0, poll=10.0)
+        self.researched.add("electronics")
+
+        # Power: pump on the shore, boiler, engine. Coal by hand for now.
+        shore = self._shore_site()
+        kit = {"offshore-pump": 1, "boiler": 1, "steam-engine": 1, "small-electric-pole": 5}
+        self.supply(kit)
+        pump_tile = shore
+        pump = self.place("offshore-pump", pump_tile, tag="power")
+        boiler_tile = (shore[0] + 3, shore[1])
+        self.clear_block(boiler_tile[0], boiler_tile[1], 3, 2)
+        self.sites.reserve_tiles(
+            (boiler_tile[0] + i, boiler_tile[1] + j) for i in range(3) for j in range(2)
+        )
+        boiler = self.place("boiler", boiler_tile, tag="power")
+        engine_tile = (shore[0] + 7, shore[1])
+        self.clear_block(engine_tile[0], engine_tile[1], 3, 5)
+        self.sites.reserve_tiles(
+            (engine_tile[0] + i, engine_tile[1] + j) for i in range(3) for j in range(5)
+        )
+        self.place("steam-engine", engine_tile, tag="power")
+        self.ensure_fuel(40)
+        self.insert(boiler, FUEL, 40)
+        self.notes.append(f"steam plant at {pump}, boiler {boiler}")
+
+        # The lab: crafting one is what triggers the red science pack tech.
+        self.supply({"lab": 1})
+        lab_tile = self.sites.reserve(3, 3, near=(engine_tile[0] + 6, engine_tile[1]))
+        self.clear_block(lab_tile[0], lab_tile[1], 3, 3)
+        lab = self.place("lab", lab_tile, tag="lab")
+        for i in range(4):  # poles from the engine to the lab
+            pole_tile = self.sites.reserve(
+                1, 1, near=(engine_tile[0] + 2 + 2 * i, engine_tile[1] + 1), pad=0
+            )
+            self.place("small-electric-pole", pole_tile, tag="pole")
+        self.wait_for([m.researched("automation-science-pack")], timeout=300.0, poll=10.0)
+        self.researched.add("automation-science-pack")
+
+        # Hand-made red science for the two technologies M5 needs.
+        packs = self.cfg.red_packs
+        self.supply({"automation-science-pack": packs})
+        self.insert(lab, "automation-science-pack", packs)
+        self.research("automation", timeout=3600.0)
+        self.research("electric-mining-drill", timeout=3600.0)
+        self.checkpoint(
+            "m3-first-research",
+            [m.researched("automation"), m.researched("electric-mining-drill")],
+        )
+        self.lab_sites = [lab]
+
+    def _shore_site(self) -> tuple[int, int]:
+        """A land tile touching water, with room east of it for the plant."""
+        for tile in sorted(self.terrain.water):
+            cand = (tile[0] + 1, tile[1])
+            if cand in self.terrain.water:
+                continue
+            if self.sites.is_free(cand[0], cand[1], 12, 6, avoid_resources=True):
+                self.sites.reserve_tiles(
+                    (cand[0] + i, cand[1] + j) for i in range(2) for j in range(2)
+                )
+                self.clear_block(cand[0], cand[1], 2, 2)
+                return cand
+        raise CompileError("no shoreline with room for a steam plant")
+
+    # -- modules: a blueprint's worth of entities with a home on the map ---
+
+    def module_from_target(
+        self, name: str, target: str, rate: float, inputs: frozenset[str] = frozenset()
+    ) -> Module:
+        """A belted block for one product, from the solver and the layout engine."""
+        tech = techstate.TechState(gd=self.gd, researched=frozenset(self.researched))
+        plan = solver.solve(self.gd, tech, target, rate, inputs=inputs)
+        entities = layout.layout_belts(self.gd, plan)
+        return Module(
+            name=name,
+            entities=entities,
+            inputs=dict(plan.external_inputs),
+            outputs={target: rate},
+            layout_complete=True,
+            note=f"{target} at {rate:g}/s, {len(entities)} entities",
+        )
+
+    def module_from_lines(self, name: str, lines, width: int = 26) -> Module:
+        """A grid of machines with their recipes set, for what layout cannot route.
+
+        Used for the fluid chain (refinery, chemical plants) and for lab farms:
+        the machines and their configuration are real and verified, the pipes
+        and belts between them are not laid out (recorded as a layout gap).
+        """
+        entities: list[Entity] = []
+        x = y = row_h = 0
+        for recipe, machine, count in lines:
+            w, h = self.gd.entity_size(machine)
+            for _ in range(count):
+                if x + w > width:
+                    x, y, row_h = 0, y + row_h + 1, 0
+                entities.append(
+                    Entity(name=machine, x=x + w / 2, y=y + h / 2, recipe=recipe or None)
+                )
+                x += w + 1
+                row_h = max(row_h, h)
+        self.layout_gaps.append(name)
+        return Module(
+            name=name,
+            entities=entities,
+            layout_complete=False,
+            note=f"{len(entities)} machines, logistics not routed",
+        )
+
+    def module_bbox(self, mod: Module) -> tuple[int, int, int, int]:
+        tiles = [t for e in mod.entities for t in _entity_tiles(self.gd, e)]
+        xs = [t[0] for t in tiles]
+        ys = [t[1] for t in tiles]
+        return min(xs), min(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+
+    def module_items(self, mod: Module) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for ent in mod.entities:
+            info = self.gd.entities.get(ent.name)
+            item = info.item if info else ent.name
+            counts[item] = counts.get(item, 0) + 1
+        return counts
+
+    def build_module(self, mod: Module, near: tuple[float, float] | None = None) -> Module:
+        """Find ground, get the materials, then build every entity, verified."""
+        min_x, min_y, w, h = self.module_bbox(mod)
+        origin = self.sites.reserve(w, h, near=near or self.pos, avoid_resources=True)
+        mod.origin = (origin[0] - min_x, origin[1] - min_y)
+        self.clear_block(origin[0], origin[1], w, h)
+        self.supply(self.module_items(mod))
+        self.modules.append(mod)
+        if self.cfg.use_blueprints and "construction-robotics" in self.researched:
+            self._stamp_module(mod)
+        else:
+            self._place_module(mod)
+        return mod
+
+    def _place_module(self, mod: Module) -> None:
+        """One verified placement per entity: works from minute one of a run."""
+        dx, dy = mod.origin
+        for ent in mod.entities:
+            tiles = _entity_tiles(self.gd, ent)
+            tile = (min(t[0] for t in tiles) + dx, min(t[1] for t in tiles) + dy)
+            pos = self.place(
+                ent.name,
+                tile,
+                direction=ent.direction,
+                connected=True,
+                tag=f"build-{mod.name}",
+            )
+            if ent.recipe:
+                self.set_recipe(pos, ent.recipe)
+
+    def _stamp_module(self, mod: Module) -> None:
+        """One blueprint import for the whole module, then wait for the bots.
+
+        Ghosts are invisible to the memory reader (live/STATE.md R4), so the
+        stamp's own read-back cannot be trusted live yet - it continues on
+        failure and the following wait, on entities the reader *can* see, is
+        the real gate.
+        """
+        dx, dy = mod.origin
+        bp = encode(
+            assemble(
+                mod.entities,
+                label=mod.name,
+                icons=[mod.entities[0].name] if mod.entities else ["blueprint"],
+            )
+        )
+        sample = mod.entities[:3]
+        first = sample[0]
+        self.walk_to(first.x + dx, first.y + dy, reach=8.0, tol=3.0)
+        self.emit(
+            "stamp",
+            {"blueprint": bp, "x": float(dx), "y": float(dy), "connected": True},
+            [m.entity_at(f"{first.name}-ghost", first.x + dx, first.y + dy, 0.6)],
+            tag=f"stamp-{mod.name}",
+            on_fail="continue",
+            timeout=180.0,
+        )
+        self.wait_for(
+            [m.entity_at(e.name, e.x + dx, e.y + dy, 0.6) for e in sample],
+            timeout=600.0,
+            poll=10.0,
+        )
+
+    # -- the factory plan -------------------------------------------------
+
+    def factory_plan(self) -> lp.ResearchPlan:
+        """Size the whole run: research order, pack rates and the LP factory."""
+        start = techstate.TechState(gd=self.gd, researched=frozenset(self.researched))
+        return lp.research_plan(
+            self.gd,
+            start,
+            list(self.cfg.goal_techs),
+            labs=self.cfg.labs,
+            resources=self.gd.planet_resources(self.cfg.planet),
+        )
+
+    def mining_module(self, resource: str, rate: float, drill: str = "electric-mining-drill"):
+        """Electric drills on a patch, belted onto the bus."""
+        per_drill = self.gd.drills[drill]["mining_speed"] / self.gd.minables[resource].mining_time
+        count = max(1, int(math.ceil(rate / per_drill)))
+        tiles = self.sites.drill_sites(self.gd, resource, drill, count, near=self.pos)
+        self.supply({self.gd.entities[drill].item: count})
+        name = f"mining-{resource}"
+        for tile in tiles:
+            self.place(drill, tile, connected=True, tag=f"drill-{resource}")
+        self.layout_gaps.append(name)
+        self.modules.append(
+            Module(
+                name=name,
+                entities=[],
+                layout_complete=False,
+                outputs={resource: count * per_drill},
+                note=f"{count}x {drill} on {resource} ({count * per_drill:.2f}/s)",
+            )
+        )
+        return count * per_drill
+
+    def power_module(self, watts: float) -> None:
+        """Boiler + steam engine pairs for `watts`, fuelled off the bus."""
+        per_engine = self.gd.generator_power("steam-engine")
+        engines = max(1, int(math.ceil(watts / per_engine)))
+        boilers = max(1, int(math.ceil(engines * per_engine / 1.8e6)))
+        self.supply({"boiler": boilers, "steam-engine": engines, "offshore-pump": 1})
+        shore = self._shore_site()
+        self.place("offshore-pump", shore, connected=True, tag="power")
+        x = shore[0] + 3
+        for _ in range(boilers):
+            tile = self.sites.reserve(3, 2, near=(x, shore[1]))
+            self.clear_block(tile[0], tile[1], 3, 2)
+            self.place("boiler", tile, connected=True, tag="power")
+            x = tile[0] + 4
+        for _ in range(engines):
+            tile = self.sites.reserve(3, 5, near=(x, shore[1]))
+            self.clear_block(tile[0], tile[1], 3, 5)
+            self.place("steam-engine", tile, connected=True, tag="power")
+            x = tile[0] + 4
+        self.layout_gaps.append("power")
+        self.notes.append(
+            f"power: {boilers} boilers + {engines} steam engines "
+            f"({engines * per_engine / 1e6:.1f} MW), coal {boilers * 0.45:.2f}/s"
+        )
+
+    def bus_chest(self) -> tuple[float, float]:
+        """A connected chest: the factory's observable window (and our stock)."""
+        if self._bus_chest is None:
+            chest = self.cfg.monitor_chest
+            self.supply({chest: 1})
+            tile = self.sites.reserve(1, 1, near=self.pos, pad=0)
+            self.clear_block(tile[0], tile[1], 1, 1)
+            self._bus_chest = self.place(chest, tile, connected=True, tag="bus")
+        return self._bus_chest
+
+    def lab_farm(self, labs: int) -> None:
+        mod = self.module_from_lines("labs", [(None, "lab", labs)])
+        self.build_module(mod, near=self.pos)
+        self.notes.append(f"lab farm: {labs} labs")
+
+    # -- research driving -------------------------------------------------
+
+    def research_available(self, plan, packs: set[str]) -> list[str]:
+        """Research everything in the plan whose science packs we now produce.
+
+        The plan's order is prerequisite-correct, so walking it in order and
+        skipping what needs packs we do not have yet keeps the sequence valid.
+        """
+        done: list[str] = []
+        for entry in plan.order:
+            tech = self.gd.techs[entry.tech]
+            if entry.tech in self.researched:
+                continue
+            if not set(tech.packs) <= packs:
+                continue
+            if any(p not in self.researched for p in tech.prerequisites):
+                continue
+            self.research(entry.tech)
+            done.append(entry.tech)
+        return done
+
+    def power_for(self, modules: list[Module], extra_watts: float = 0.0) -> float:
+        """Electric draw of these modules' entities, with headroom."""
+        watts = extra_watts
+        for mod in modules:
+            for ent in mod.entities:
+                info = self.gd.entities.get(ent.name)
+                if info is not None and info.energy == "electric":
+                    watts += info.energy_usage
+                elif ent.name in self.gd.labs:
+                    watts += self.gd.labs[ent.name]["energy_usage"]
+        return watts * 1.3
+
+    # -- M5: red science automated ----------------------------------------
+
+    def milestone_m5(self, plan) -> None:
+        """The first self-running factory: coal, power, ore, plates, red packs.
+
+        The bootstrap order matters and comes out of the model: a connected
+        burner drill on coal fuels itself off the bus and still nets coal, so
+        a hand-mined seed in the bus chest starts the coal loop, the coal runs
+        the boilers, the boilers power the electric drills, and from there the
+        factory feeds itself.
+        """
+        self._milestone = "M5"
+        self.research("logistics")  # undergrounds/splitters the layout kit needs
+
+        chest = self.bus_chest()
+        self.ensure_fuel(100)
+        self.insert(chest, FUEL, 100)
+
+        rate = plan.pack_rates.get("automation-science-pack", 0.3)
+        red = self.module_from_target("red-science", "automation-science-pack", rate)
+        labs = self.module_from_lines("labs", [(None, "lab", self.cfg.labs)])
+        watts = self.power_for([red, labs], extra_watts=1.0e6)
+
+        self.mining_module(FUEL, 1.0 + watts / 4.0e6, drill="burner-mining-drill")
+        self.power_module(watts)
+        for ore, ore_rate in sorted(red.inputs.items()):
+            if ore in self.gd.minables and ore != FUEL:
+                self.mining_module(ore, ore_rate)
+        self.build_module(red, near=(chest[0] + 10, chest[1]))
+        self.build_module(labs, near=(chest[0] + 10, chest[1] + 30))
+        self.lab_sites = [(e.x + labs.origin[0], e.y + labs.origin[1]) for e in labs.entities]
+        self.wait_for(
+            [m.entity_contains(chest[0], chest[1], "automation-science-pack", 20)],
+            timeout=3600.0,
+            poll=30.0,
+        )
+        self.checkpoint(
+            "m5-red-automated",
+            [m.entity_contains(chest[0], chest[1], "automation-science-pack", 20)],
+        )
+        self.research_available(plan, {"automation-science-pack"})
+
+    # -- M6: green science -------------------------------------------------
+
+    def milestone_m6(self, plan) -> None:
+        self._milestone = "M6"
+        chest = self.bus_chest()
+        rate = plan.pack_rates.get("logistic-science-pack", 0.3)
+        green = self.module_from_target("green-science", "logistic-science-pack", rate)
+        self.power_module(self.power_for([green]))
+        for ore, ore_rate in sorted(green.inputs.items()):
+            if ore in self.gd.minables and ore != FUEL:
+                self.mining_module(ore, ore_rate)
+        self.build_module(green, near=(chest[0] - 40, chest[1]))
+        self.wait_for(
+            [m.entity_contains(chest[0], chest[1], "logistic-science-pack", 20)],
+            timeout=3600.0,
+            poll=30.0,
+        )
+        self.checkpoint(
+            "m6-green-automated",
+            [m.entity_contains(chest[0], chest[1], "logistic-science-pack", 20)],
+        )
+        self.research_available(plan, {"automation-science-pack", "logistic-science-pack"})
+
+    # -- M7: oil ------------------------------------------------------------
+
+    def milestone_m7(self, plan) -> None:
+        """Crude oil, refining and the chemical plants the later packs need.
+
+        `oil-processing` is a trigger tech in 2.0: a pumpjack touching crude
+        oil is what unlocks the refinery, so the pumpjacks go down first.
+        """
+        self._milestone = "M7"
+        self.mining_module("crude-oil", 10.0, drill="pumpjack")
+        self.wait_for([m.researched("oil-processing")], timeout=900.0, poll=15.0)
+        self.researched.add("oil-processing")
+        self.research_available(plan, {"automation-science-pack", "logistic-science-pack"})
+
+        lines = [
+            (line.recipe, line.machine, line.machines)
+            for line in plan.factory.lines
+            if self.gd.recipes[line.recipe].category
+            in ("oil-processing", "chemistry", "chemistry-or-cryogenics")
+        ]
+        if not lines:
+            raise CompileError("the factory plan has no oil or chemistry stages")
+        oil = self.module_from_lines("oil-and-chemistry", lines)
+        self.power_module(self.power_for([oil]))
+        chest = self.bus_chest()
+        self.build_module(oil, near=(chest[0], chest[1] - 40))
+        self.checkpoint(
+            "m7-oil",
+            [m.researched("oil-processing"), m.entity_recipe(*self._first_recipe_pos(oil))],
+        )
+
+    def _first_recipe_pos(self, mod: Module) -> tuple[float, float, str]:
+        for ent in mod.entities:
+            if ent.recipe:
+                return (ent.x + mod.origin[0], ent.y + mod.origin[1], ent.recipe)
+        raise CompileError(f"module {mod.name} configures no recipe")
+
+    # -- M8: blue science and the rest of the research ---------------------
+
+    def milestone_m8(self, plan) -> None:
+        self._milestone = "M8"
+        chest = self.bus_chest()
+        rate = plan.pack_rates.get("chemical-science-pack", 0.2)
+        blue = self.module_from_target(
+            "blue-science", "chemical-science-pack", rate, inputs=frozenset({"sulfur"})
+        )
+        self.power_module(self.power_for([blue]))
+        for ore, ore_rate in sorted(blue.inputs.items()):
+            if ore in self.gd.minables and ore != FUEL:
+                self.mining_module(ore, ore_rate)
+        self.build_module(blue, near=(chest[0] + 50, chest[1]))
+        self.wait_for(
+            [m.entity_contains(chest[0], chest[1], "chemical-science-pack", 10)],
+            timeout=7200.0,
+            poll=30.0,
+        )
+        self.checkpoint(
+            "m8-blue-automated",
+            [m.entity_contains(chest[0], chest[1], "chemical-science-pack", 10)],
+        )
+        self.research_available(
+            plan,
+            {"automation-science-pack", "logistic-science-pack", "chemical-science-pack"},
+        )
+
+    # -- M4 (late, by necessity): the blueprint pipeline -------------------
+
+    def milestone_m4(self) -> None:
+        """Prove the blueprint path once construction robotics is in.
+
+        R4 measured that every blueprint shortcut - including "Import string" -
+        is locked until this technology, and the technology itself costs blue
+        science, so this milestone cannot run before M8 however the roadmap
+        numbers it.
+        """
+        self._milestone = "M4"
+        if "construction-robotics" not in self.researched:
+            self.notes.append("M4 skipped: construction-robotics is not in the goal set")
+            return
+        self.supply({"roboport": 1})
+        chest = self.bus_chest()
+        tile = self.sites.reserve(4, 4, near=(chest[0] + 6, chest[1] + 6))
+        self.clear_block(tile[0], tile[1], 4, 4)
+        self.place("roboport", tile, connected=True, tag="roboport")
+        demo = Module(
+            name="bp-demo",
+            entities=[Entity(name="stone-furnace", x=1.0 + 2 * i, y=1.0) for i in range(10)],
+            note="R4/R5 check: a stamped block built by bots",
+        )
+        self.build_module(demo, near=(chest[0] + 14, chest[1]))
+        dx, dy = demo.origin
+        self.checkpoint(
+            "m4-blueprint-pipeline",
+            [m.entity_at("stone-furnace", e.x + dx, e.y + dy, 0.6) for e in demo.entities[:3]],
+        )
+
+    # -- M9: the rocket's inputs, and the last research --------------------
+
+    def milestone_m9(self, plan) -> None:
+        self._milestone = "M9"
+        packs = {"automation-science-pack", "logistic-science-pack", "chemical-science-pack"}
+        self.research_available(plan, packs)
+        chest = self.bus_chest()
+        parts = self.gd.silos["rocket-silo"]["rocket_parts_required"]
+        recipe = self.gd.recipes["rocket-part"]
+        # One rocket's worth of each part ingredient, built at a rate that
+        # finishes the rocket in about half an hour.
+        rate = parts / 1800.0
+        for ingredient in recipe.ingredients:
+            if self.gd.is_fluid(ingredient.name):
+                continue
+            mod = self.module_from_target(
+                f"rocket-{ingredient.name}",
+                ingredient.name,
+                rate * ingredient.amount,
+                inputs=frozenset({"sulfuric-acid"}),
+            )
+            self.power_module(self.power_for([mod]))
+            self.build_module(mod, near=(chest[0] + 60, chest[1] + 40))
+        self.checkpoint(
+            "m9-rocket-silo-researched",
+            [m.researched("rocket-silo"), m.has_item("iron-plate", 0)],
+        )
+
+    # -- M10: the silo and the launch --------------------------------------
+
+    def milestone_m10(self) -> None:
+        self._milestone = "M10"
+        chest = self.bus_chest()
+        self.supply({"rocket-silo": 1})
+        w, h = self.gd.entity_size("rocket-silo")
+        tile = self.sites.reserve(w, h, near=(chest[0] + 20, chest[1] + 20))
+        self.clear_block(tile[0], tile[1], w, h)
+        silo = self.place("rocket-silo", tile, connected=True, tag="silo")
+        self.set_recipe(silo, "rocket-part")
+        parts = self.gd.silos["rocket-silo"]["rocket_parts_required"]
+        self.supply({LAUNCH_CARGO: 1})
+        self.wait_for(
+            [m.entity_contains(silo[0], silo[1], "rocket-part", parts, tol=4.5)],
+            timeout=14400.0,
+            poll=60.0,
+        )
+        self.insert(silo, LAUNCH_CARGO, 1)
+        self.emit(
+            "launch",
+            {"x": silo[0], "y": silo[1], "cargo": LAUNCH_CARGO, "tol": 4.5},
+            [m.rockets_launched(1)],
+            tag="launch",
+            timeout=600.0,
+        )
+        self.checkpoint("m10-rocket-launched", [m.rockets_launched(1)])
+
+    # -- the whole run ------------------------------------------------------
+
+    def compile(self, through: str = "M10") -> m.Mission:
+        """Compile the run up to and including `through` ("M1".."M10")."""
+        order = ["M1", "M2", "M3", "M5", "M6", "M7", "M8", "M4", "M9", "M10"]
+        if through not in order:
+            raise CompileError(f"unknown milestone {through!r}; known: {order}")
+        wanted = order[: order.index(through) + 1]
+        plan = self.factory_plan()
+        self.notes.append(
+            f"research plan: {len(plan.order)} techs, {plan.labs} labs, "
+            f"{plan.time_seconds / 3600:.1f} h of lab time, "
+            f"{plan.factory.total_machines} machines, "
+            f"{plan.factory.total_power_w / 1e6:.1f} MW"
+        )
+        for name in wanted:
+            if name == "M1":
+                self.milestone_m1()
+            elif name == "M2":
+                self.milestone_m2()
+            elif name == "M3":
+                self.milestone_m3()
+            elif name == "M4":
+                self.milestone_m4()
+            elif name == "M5":
+                self.milestone_m5(plan)
+            elif name == "M6":
+                self.milestone_m6(plan)
+            elif name == "M7":
+                self.milestone_m7(plan)
+            elif name == "M8":
+                self.milestone_m8(plan)
+            elif name == "M9":
+                self.milestone_m9(plan)
+            elif name == "M10":
+                self.milestone_m10()
+        mission = m.Mission(
+            name=f"speedrun-{through.lower()}",
+            steps=self.steps,
+            meta={
+                "planet": self.cfg.planet,
+                "goal_techs": list(self.cfg.goal_techs),
+                "labs": self.cfg.labs,
+                "milestones": wanted,
+                "research_techs": [s.tech for s in plan.order],
+                "pack_rates": plan.pack_rates,
+                "lab_hours": round(plan.time_seconds / 3600, 2),
+                "factory_machines": plan.factory.total_machines,
+                "factory_power_mw": round(plan.factory.total_power_w / 1e6, 2),
+                "layout_gaps": sorted(set(self.layout_gaps)),
+                "modules": [mod.as_dict() for mod in self.modules],
+                "notes": self.notes,
+                "warnings": plan.warnings,
+            },
+        )
+        mission.validate()
+        return mission
+
+
+def compile_mission(
+    terrain: SimMap | None = None,
+    gd: GameData | None = None,
+    config: Config | None = None,
+    through: str = "M10",
+) -> m.Mission:
+    """Compile a speedrun mission (the module's one-call entry point)."""
+    return Compiler(terrain=terrain, gd=gd, config=config).compile(through=through)

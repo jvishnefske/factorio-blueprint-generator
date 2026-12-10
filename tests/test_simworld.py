@@ -328,9 +328,22 @@ def test_steam_chain_makes_900kw_per_engine():
     boiler = GD.entity_center("boiler", shore[0] + 4, shore[1])
     act(world, "insert", x=boiler[0], y=boiler[1], item="coal", count=50)
     world.advance(10)
-    assert world.power_capacity == pytest.approx(900_000, rel=0.01)
-    assert world.fluids["water"] > 0 and world.fluids["steam"] >= 0
+    assert world.nominal_power() == pytest.approx(900_000, rel=0.01)
+    assert world.fluids["water"] > 0
+    # With nothing drawing power, the plant idles instead of burning coal.
+    assert world.power_demand == 0 and world.entity_at(*boiler).fuel["coal"] == 50
+
+    # Put a load on it: the demand is served and the coal burn matches it.
+    for i in range(4):
+        world.entities.append(sw.SimEntity(name="lab", x=200.5 + 4 * i, y=200.5))
+    world.research_queue.append("automation")
+    world.advance(60)
+    assert world.power_demand == pytest.approx(4 * 60_000)
+    assert world.power_ratio == 1.0
     assert world.entity_at(*boiler).status == sw.WORKING
+    # 240 kW for 60 s = 14.4 MJ = 3.6 coal, not the boiler's full 1.8 MW.
+    burned = 50 - world.entity_at(*boiler).fuel["coal"]
+    assert 3.0 < burned < 6.0
 
 
 def test_power_is_shared_pro_rata_when_demand_exceeds_supply():
@@ -405,14 +418,44 @@ def test_insert_into_a_connected_chest_fills_the_bus():
 def test_research_requires_prerequisites_and_packs():
     world = sw.SimWorld(researched=set())
     assert "missing prerequisites" in act(world, "research", tech="automation")
-    # Trigger techs cost no lab time and complete at once.
-    assert "trigger tech" in act(world, "research", tech="steam-power")
-    act(world, "research", tech="electronics")
-    assert "trigger tech" in act(world, "research", tech="automation-science-pack")
-    assert {"steam-power", "electronics", "automation-science-pack"} <= world.researched
+    # A trigger tech cannot be queued: the run has to do the thing.
+    detail = act(world, "research", tech="steam-power")
+    assert "needs its trigger: craft-item iron-plate x50" in detail
+    assert "steam-power" not in world.researched
+    world.production["iron-plate"] = 50
+    assert "granted by its trigger" in act(world, "research", tech="steam-power")
     assert "already researched" in act(world, "research", tech="steam-power")
     with pytest.raises(BackendError, match="unknown technology"):
         act(world, "research", tech="warp-drive")
+
+
+def test_trigger_techs_fire_from_what_the_run_actually_did():
+    world = sw.SimWorld(researched=set())
+    # 2.0's early gates: 50 iron plates unlock steam power, 10 copper plates
+    # unlock electronics, and crafting a lab unlocks the red science pack.
+    world.production.update({"iron-plate": 49, "copper-plate": 10})
+    assert set(world.check_triggers()) == {"electronics"}
+    assert "steam-power" not in world.researched
+    world.production["iron-plate"] = 50
+    assert "steam-power" in world.check_triggers()
+    assert "pipe" in world._unlocked_recipes() and "lab" in world._unlocked_recipes()
+    world.production["lab"] = 1
+    assert "automation-science-pack" in world.check_triggers()
+    assert "automation-science-pack" in world._unlocked_recipes()
+    assert world.check_triggers() == []  # nothing fires twice
+    assert not world.trigger_satisfied("automation")  # no trigger at all
+
+
+def test_oil_processing_triggers_when_a_pumpjack_touches_crude():
+    world = sw.SimWorld(researched={"oil-gathering"})
+    tile = world.map.nearest("crude-oil", 0, 0)
+    center = GD.entity_center("pumpjack", tile[0], tile[1])
+    world.entities.append(sw.SimEntity(name="pumpjack", x=center[0], y=center[1], connected=True))
+    world.entities.append(sw.SimEntity(name="solar-panel", x=-40.5, y=-40.5))
+    world.advance(10)
+    assert "crude-oil" in world.mined
+    assert "oil-processing" in world.researched
+    assert world.fluids.get("crude-oil", 0) > 0  # crude is a fluid, not an item
 
 
 def test_labs_consume_packs_and_finish_research():
@@ -575,3 +618,13 @@ def test_engine_drives_the_world_including_wait_steps():
     # 8 plates at 3.2 s each, plus the hand actions.
     assert 25 < world.time < 60
     assert report.results[-1].delta["inventory"]["iron-plate"] == 8
+
+
+def test_observe_reports_natural_entities_until_they_are_mined():
+    world = sw.SimWorld()
+    tree = next(iter(world.map.trees))
+    view = world.observe()
+    assert view.entity_at(tree[0] + 0.5, tree[1] + 0.5) is not None
+    world.x, world.y = tree[0] + 0.5, tree[1] + 0.5
+    act(world, "mine", x=tree[0] + 0.5, y=tree[1] + 0.5)
+    assert m.evaluate(m.no_entity_at(tree[0] + 0.5, tree[1] + 0.5, tol=0.4), world.observe())
