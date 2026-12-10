@@ -1,0 +1,117 @@
+{
+  "oracle": [
+    {
+      "name": "crash-site-spaceship",
+      "type": "container",
+      "x": -5,
+      "y": -6,
+      "direction": 0,
+      "status": 4,
+      "output": {},
+      "input": {}
+    },
+    {
+      "name": "wooden-chest",
+      "type": "container",
+      "x": 31.5,
+      "y": 17.5,
+      "direction": 0,
+      "status": 2,
+      "output": {},
+      "input": {}
+    },
+    {
+      "name": "wooden-chest",
+      "type": "container",
+      "x": 27.5,
+      "y": 18.5,
+      "direction": 0,
+      "status": 2,
+      "output": {},
+      "input": {}
+    },
+    {
+      "name": "stone-furnace",
+      "type": "furnace",
+      "x": 27,
+      "y": 21,
+      "direction": 0,
+      "status": 53,
+      "recipe": "iron-plate",
+      "output": {},
+      "input": {
+        "iron-ore": 32
+      },
+      "crafting_progress": 0
+    },
+    {
+      "name": "burner-mining-drill",
+      "type": "mining-drill",
+      "x": 35,
+      "y": 23,
+      "direction": 4,
+      "status": 34,
+      "output": {},
+      "input": {}
+    }
+  ],
+  "memory": [
+    {
+      "cls": "MiningDrill",
+      "name": "burner-mining-drill",
+      "x": 35.0,
+      "y": 23.0,
+      "bbox": [
+        34.30078125,
+        22.30078125,
+        35.69921875,
+        23.69921875
+      ],
+      "dir": 4,
+      "dir_off": 280
+    },
+    {
+      "cls": "Furnace",
+      "name": "stone-furnace",
+      "x": 27.0,
+      "y": 21.0,
+      "bbox": [
+        26.30078125,
+        20.30078125,
+        27.69921875,
+        21.69921875
+      ],
+      "dir": 0,
+      "dir_off": 528,
+      "recipe": "iron-plate"
+    },
+    {
+      "cls": "ContainerEntity",
+      "name": "wooden-chest",
+      "x": 31.5,
+      "y": 17.5,
+      "bbox": [
+        31.15234375,
+        17.15234375,
+        31.84765625,
+        17.84765625
+      ],
+      "dir": 0,
+      "dir_off": null
+    },
+    {
+      "cls": "ContainerEntity",
+      "name": "wooden-chest",
+      "x": 27.5,
+      "y": 18.5,
+      "bbox": [
+        27.15234375,
+        18.15234375,
+        27.84765625,
+        18.84765625
+      ],
+      "dir": 0,
+      "dir_off": null
+    }
+  ]
+}
