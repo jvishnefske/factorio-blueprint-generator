@@ -194,3 +194,29 @@ def test_research_infinite_tech_excluded(gd):
     plan = lp.research_plan(gd, start, ["mining-productivity-3"], labs=10)
     assert any("infinite tech" in w for w in plan.warnings)
     assert all(s.tech != "mining-productivity-3" for s in plan.order)
+
+
+def test_resources_restricts_what_a_plan_may_import():
+    gd = gamedata.load()
+    tech = techstate.TechState.from_spec(gd, "packs:red,green,blue")
+    targets = {"processing-unit": 0.1}
+    # Default: every resource in the game is free, including Vulcanus' acid.
+    everywhere = lp.optimize_rates(gd, tech, targets)
+    assert "sulfuric-acid" in everywhere.raw_inputs
+    # Restricted to what a Nauvis map actually generates, the plan has to make it.
+    nauvis = lp.optimize_rates(gd, tech, targets, resources=gd.planet_resources("nauvis"))
+    assert nauvis.status == "optimal"
+    assert "sulfuric-acid" not in nauvis.raw_inputs
+    assert set(nauvis.raw_inputs) <= gd.planet_resources("nauvis") | {"water"}
+    recipes = {line.recipe for line in nauvis.lines}
+    assert {"sulfur", "sulfuric-acid", "advanced-oil-processing"} <= recipes
+
+
+def test_research_plan_passes_the_resource_set_through():
+    gd = gamedata.load()
+    start = techstate.TechState.from_spec(gd, "start")
+    plan = lp.research_plan(
+        gd, start, ["chemical-science-pack"], labs=4, resources=gd.planet_resources("nauvis")
+    )
+    assert plan.factory.status == "optimal"
+    assert set(plan.factory.raw_inputs) <= gd.planet_resources("nauvis") | {"water"}

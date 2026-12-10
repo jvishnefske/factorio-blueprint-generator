@@ -203,6 +203,7 @@ class GameData:
         self.silos: dict[str, dict] = raw.get("silos", {})
         self.fuels: dict[str, dict] = raw.get("fuels", {})
         self.fluid_props: dict[str, dict] = raw.get("fluid_props", {})
+        self.planets: dict[str, dict] = raw.get("planets", {})
 
         char = raw.get("character", {})
         self.character = Character(
@@ -261,6 +262,17 @@ class GameData:
         return name in self.fluids
 
     # -- derived queries -------------------------------------------------
+
+    def planet_resources(self, planet: str) -> frozenset[str]:
+        """Raw items/fluids this planet's map actually generates.
+
+        ``resources`` is every resource in the game, which on a Nauvis-only run
+        would let a plan import, say, Vulcanus' sulfuric acid for free.
+        """
+        entry = self.planets.get(planet)
+        if entry is None:
+            raise ValueError(f"unknown planet {planet!r}; known: {sorted(self.planets)}")
+        return frozenset(entry["resources"])
 
     def fuel_value(self, item: str) -> float:
         """Joules one unit of `item` releases when burned (0 if it is not fuel)."""

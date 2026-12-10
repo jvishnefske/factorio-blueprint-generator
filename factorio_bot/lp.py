@@ -125,11 +125,17 @@ def optimize_rates(
     objective: str = "machines",
     machine_overrides: dict[str, str] | None = None,
     fluid_surplus: bool = False,
+    resources: frozenset[str] | None = None,
 ) -> LpSolution:
     """Minimum-cost steady-state recipe rates meeting `targets` (units/sec).
 
     Items may run a surplus (belts buffer); fluids must balance exactly unless
     `fluid_surplus` — surplus fluid backs a real plant up.
+
+    `resources` is the set of raw materials the map hands out for free; it
+    defaults to every resource in the game, which is wrong for a single-planet
+    run (``gd.planet_resources("nauvis")`` is the honest set there — without it
+    a Nauvis plan imports Vulcanus' sulfuric acid instead of making it).
     """
     import numpy as np
 
@@ -145,7 +151,7 @@ def optimize_rates(
     plans = _candidates(gd, tech, inputs, modules, machine_overrides)
     warnings: list[str] = []
 
-    externals = set(inputs) | gd.resources | {"water"}
+    externals = set(inputs) | (gd.resources if resources is None else set(resources)) | {"water"}
     externals -= set(targets)  # a target is never an import
     produced: set[str] = set()
     for rp in plans:
@@ -280,6 +286,7 @@ def research_plan(
     lab: str = "lab",
     modules: str = "none",
     inputs: frozenset[str] = frozenset(),
+    resources: frozenset[str] | None = None,
 ) -> ResearchPlan:
     """Speedrun sizing: what to research in which order, how many labs, and how
     many machines must run to feed them.
@@ -353,7 +360,12 @@ def research_plan(
 
     goal_state = techstate.TechState(gd=gd, researched=frozenset(done))
     factory = optimize_rates(
-        gd, goal_state, targets=dict(pack_rates), inputs=inputs, modules=modules
+        gd,
+        goal_state,
+        targets=dict(pack_rates),
+        inputs=inputs,
+        modules=modules,
+        resources=resources,
     )
     warnings.extend(factory.warnings)
 

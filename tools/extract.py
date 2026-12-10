@@ -332,6 +332,23 @@ def extract(raw):
         for name, proto in raw.get("fluid", {}).items()
     }
 
+    # ---- which raw resources each planet actually has ----
+    # A plan for Nauvis must not "import" sulfuric acid just because some
+    # other planet has a geyser that yields it.
+    planets = {}
+    for name, proto in raw.get("planet", {}).items():
+        controls = (proto.get("map_gen_settings") or {}).get("autoplace_controls") or {}
+        yielded = set()
+        for control in controls:
+            res = raw.get("resource", {}).get(control)
+            if not res:
+                continue
+            spec = _minable(res)
+            for result in spec["results"] if spec else []:
+                yielded.add(result["name"])
+        planets[name] = {"resources": sorted(yielded)}
+    out["planets"] = planets
+
     # ---- what the map hands out when mined (resources, trees, rocks) ----
     minables = {}
     for section in ("resource", "tree", "simple-entity", "plant", "fish"):
