@@ -1,0 +1,321 @@
+"""Unit tests for the execution engine (live/engine.py) against a fake backend."""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from live import engine as eng  # noqa: E402
+from live import mission as m  # noqa: E402
+
+
+class FakeBackend:
+    """A scriptable backend: each do_craft call applies a canned inventory change."""
+
+    def __init__(self, inventory=None, script=None, entities=None):
+        self.inventory = dict(inventory or {})
+        self.entities = list(entities or [])
+        self.script = list(script or [])  # per-call dicts of inventory changes
+        self.calls: list[str] = []
+        self.recovered: list[int] = []
+        self.settled: list[str] = []
+        self.researched: set[str] | None = None
+
+    def observe(self) -> m.WorldView:
+        return m.WorldView(
+            inventory=dict(self.inventory),
+            entities=[m.EntitySpec(**e) for e in self.entities],
+            researched=frozenset(self.researched) if self.researched is not None else None,
+        )
+
+    def _apply(self) -> str:
+        change = self.script.pop(0) if self.script else {}
+        for item, delta in change.items():
+            self.inventory[item] = self.inventory.get(item, 0) + delta
+        return f"applied {change}"
+
+    def do_craft(self, step):
+        self.calls.append(step.id)
+        return self._apply()
+
+    def do_checkpoint(self, step):
+        self.calls.append(step.id)
+        return "checkpoint"
+
+    def do_place(self, step):
+        self.calls.append(step.id)
+        self.entities.append(
+            {"name": step.params["entity"], "x": step.params["x"], "y": step.params["y"]}
+        )
+        return "placed"
+
+    def recover(self, step, attempt):
+        self.recovered.append(attempt)
+
+    def settle(self, step):
+        self.settled.append(step.id)
+
+
+def craft_step(sid="s1", **kw) -> m.Step:
+    base = {
+        "id": sid,
+        "kind": "craft",
+        "params": {"item": "stone-furnace", "count": 1},
+        "expect": [m.has_item("stone-furnace", 1)],
+    }
+    base.update(kw)
+    return m.Step(**base)
+
+
+def test_verified_step_records_the_observed_delta():
+    backend = FakeBackend(inventory={"stone": 5}, script=[{"stone": -5, "stone-furnace": 1}])
+    engine = eng.Engine(backend, log=lambda *_: None)
+    report = engine.run(m.Mission(name="t", steps=[craft_step()]))
+    assert report.ok
+    res = report.results[0]
+    assert res.status == eng.VERIFIED and res.ok and res.attempts == 1
+    assert res.delta["inventory"] == {"stone": -5, "stone-furnace": 1}
+    assert backend.settled == ["s1"]
+    assert report.counts[eng.VERIFIED] == 1
+    assert "1 verified" in report.summary()
+
+
+def test_failed_read_back_retries_then_fails():
+    # Nothing ever changes, so the expectation can never be met.
+    backend = FakeBackend(inventory={"stone": 5})
+    engine = eng.Engine(backend, log=lambda *_: None)
+    report = engine.run(m.Mission(name="t", steps=[craft_step(retries=2)]))
+    assert not report.ok
+    res = report.results[0]
+    assert res.status == eng.FAILED
+    assert res.attempts == 3  # 1 + 2 retries
+    assert backend.recovered == [2, 3]  # recover ran between attempts
+    assert report.aborted_at == "s1"
+
+
+def test_retry_recovers_when_the_second_attempt_works():
+    backend = FakeBackend(inventory={"stone": 5}, script=[{}, {"stone-furnace": 1}])
+    engine = eng.Engine(backend, log=lambda *_: None)
+    report = engine.run(m.Mission(name="t", steps=[craft_step(retries=3)]))
+    assert report.ok
+    assert report.results[0].attempts == 2
+
+
+def test_unknown_verdict_is_unverified_and_not_retried():
+    backend = FakeBackend(inventory={"coal": 1})
+    step = craft_step(expect=[m.researched("automation")], retries=5)
+    report = eng.Engine(backend, log=lambda *_: None).run(m.Mission(name="t", steps=[step]))
+    res = report.results[0]
+    assert res.status == eng.UNVERIFIED
+    assert res.attempts == 1  # retrying cannot make the world observable
+    assert not report.ok
+
+
+def test_blocked_step_never_runs_the_action():
+    backend = FakeBackend(inventory={})
+    step = craft_step(require=[m.has_item("stone", 5)])
+    report = eng.Engine(backend, log=lambda *_: None).run(m.Mission(name="t", steps=[step]))
+    assert report.results[0].status == eng.BLOCKED
+    assert backend.calls == []
+    assert "stone=0<5" in report.results[0].detail
+    assert report.results[0].checks[0]["phase"] == "require"
+
+
+def test_backend_without_a_handler_fails_the_step_without_raising():
+    class Bare:
+        def observe(self):
+            return m.WorldView()
+
+    report = eng.Engine(Bare(), log=lambda *_: None).run(m.Mission(name="t", steps=[craft_step()]))
+    assert report.results[0].status == eng.FAILED
+    assert "cannot perform 'craft'" in report.results[0].detail
+    assert report.results[0].attempts == 1
+
+
+def test_exception_in_the_action_is_a_failed_attempt():
+    class Boom(FakeBackend):
+        def do_craft(self, step):
+            raise RuntimeError("cursor lost the stack")
+
+    report = eng.Engine(Boom(), log=lambda *_: None).run(
+        m.Mission(name="t", steps=[craft_step(retries=1)])
+    )
+    res = report.results[0]
+    assert res.status == eng.FAILED and res.attempts == 2
+    assert "cursor lost the stack" in res.detail
+
+
+def test_on_fail_continue_keeps_going():
+    steps = [craft_step("a", on_fail="continue", retries=0), craft_step("b", retries=0)]
+    backend = FakeBackend(script=[{}, {"stone-furnace": 1}])
+    report = eng.Engine(backend, log=lambda *_: None).run(m.Mission(name="t", steps=steps))
+    assert [r.status for r in report.results] == [eng.FAILED, eng.VERIFIED]
+    assert report.aborted_at is None
+    assert not report.ok  # a failure anywhere still sinks the run
+
+
+def test_on_fail_skip_to_checkpoint():
+    steps = [
+        craft_step("a", on_fail="skip_to_checkpoint", retries=0),
+        craft_step("b", retries=0),
+        m.Step(
+            id="cp",
+            kind="checkpoint",
+            params={"name": "after-a"},
+            expect=[m.has_item("stone", 0)],
+        ),
+        craft_step("c", retries=0),
+    ]
+    backend = FakeBackend(script=[{}, {"stone-furnace": 1}, {}, {"stone-furnace": 1}])
+    report = eng.Engine(backend, log=lambda *_: None).run(m.Mission(name="t", steps=steps))
+    statuses = {r.step_id: r.status for r in report.results}
+    assert statuses["a"] == eng.FAILED
+    assert statuses["b"] == eng.SKIPPED
+    assert statuses["cp"] == eng.VERIFIED
+    assert statuses["c"] == eng.VERIFIED
+    assert "b" not in backend.calls
+
+
+def test_wait_step_polls_until_the_world_catches_up():
+    backend = FakeBackend(inventory={})
+    ticks = {"n": 0}
+
+    def fake_sleep(_seconds):
+        ticks["n"] += 1
+        if ticks["n"] >= 3:
+            backend.inventory["iron-plate"] = 8
+
+    step = m.Step(
+        id="w",
+        kind="wait",
+        params={"poll": 0.1},
+        expect=[m.has_item("iron-plate", 8)],
+        timeout=30.0,
+    )
+    clock = iter(range(0, 100))
+    engine = eng.Engine(
+        backend, log=lambda *_: None, clock=lambda: next(clock) * 0.1, sleep=fake_sleep
+    )
+    report = engine.run(m.Mission(name="t", steps=[step]))
+    assert report.ok
+    assert ticks["n"] == 3
+    assert backend.calls == []  # a wait performs no action
+
+
+def test_wait_step_times_out_once_without_retrying():
+    backend = FakeBackend(inventory={})
+    now = {"t": 0.0}
+
+    def clock():
+        return now["t"]
+
+    def fake_sleep(seconds):
+        now["t"] += seconds
+
+    step = m.Step(
+        id="w",
+        kind="wait",
+        params={"poll": 1.0},
+        expect=[m.has_item("iron-plate", 8)],
+        timeout=3.0,
+        retries=4,
+        on_fail="continue",
+    )
+    engine = eng.Engine(backend, log=lambda *_: None, clock=clock, sleep=fake_sleep)
+    report = engine.run(m.Mission(name="t", steps=[step]))
+    res = report.results[0]
+    assert res.status == eng.FAILED and res.attempts == 1
+    assert "timed out after 3.0s" in res.detail
+
+
+def test_entity_delta_reports_added_removed_and_changed():
+    before = m.WorldView(
+        entities=[
+            m.EntitySpec("wooden-chest", 1.5, 1.5),
+            m.EntitySpec("stone-furnace", 4.0, 4.0, recipe=None),
+        ]
+    )
+    after = m.WorldView(
+        entities=[
+            m.EntitySpec("stone-furnace", 4.0, 4.0, recipe="iron-plate"),
+            m.EntitySpec("lab", 8.5, 8.5),
+        ]
+    )
+    delta = eng.entity_delta(before, after)
+    assert [e["name"] for e in delta["added"]] == ["lab"]
+    assert [e["name"] for e in delta["removed"]] == ["wooden-chest"]
+    assert delta["changed"][0]["recipe"] == "iron-plate"
+    assert eng.entity_delta(before, before) == {}
+
+
+def test_journal_is_written_and_resumed(tmp_path):
+    journal = tmp_path / "run" / "journal.jsonl"
+    steps = [craft_step("a"), craft_step("b", expect=[m.has_item("iron-chest", 1)], retries=0)]
+    backend = FakeBackend(script=[{"stone-furnace": 1}])
+    report = eng.Engine(backend, journal=journal, log=lambda *_: None).run(
+        m.Mission(name="t", steps=steps)
+    )
+    assert report.results[0].status == eng.VERIFIED
+    assert report.results[1].status == eng.FAILED
+    lines = [json.loads(line) for line in journal.read_text().splitlines()]
+    assert [entry["step"] for entry in lines] == ["a", "b"]
+    assert lines[0]["delta"]["inventory"] == {"stone-furnace": 1}
+    assert eng.verified_steps(journal) == {"a"}
+
+    # Resuming skips "a" and retries "b" only.
+    backend2 = FakeBackend(script=[{"iron-chest": 1}])
+    report2 = eng.Engine(backend2, journal=journal, log=lambda *_: None).run(
+        m.Mission(name="t", steps=steps), resume=True
+    )
+    assert [r.status for r in report2.results] == [eng.SKIPPED, eng.VERIFIED]
+    assert backend2.calls == ["b"]
+    assert report2.ok
+
+
+def test_verified_steps_tolerates_a_truncated_journal(tmp_path):
+    journal = tmp_path / "journal.jsonl"
+    journal.write_text(
+        json.dumps({"step": "a", "status": "verified"}) + "\n" + '{"step": "b", "sta\n'
+    )
+    assert eng.verified_steps(journal) == {"a"}
+    assert eng.verified_steps(tmp_path / "missing.jsonl") == set()
+
+
+def test_report_as_dict_and_on_step_callback():
+    backend = FakeBackend(script=[{"stone-furnace": 1}])
+    seen = []
+    report = eng.Engine(backend, log=lambda *_: None).run(
+        m.Mission(name="t", steps=[craft_step()]),
+        on_step=lambda s, r: seen.append((s.id, r.status)),
+    )
+    data = report.as_dict()
+    assert data["ok"] is True
+    assert data["counts"]["verified"] == 1
+    assert data["steps"][0]["kind"] == "craft"
+    assert seen == [("s1", eng.VERIFIED)]
+
+
+def test_run_validates_the_mission_first():
+    backend = FakeBackend()
+    with pytest.raises(m.MissionError):
+        eng.Engine(backend, log=lambda *_: None).run(
+            m.Mission(name="t", steps=[craft_step(expect=[])])
+        )
+
+
+def test_recover_failure_does_not_kill_the_run():
+    class BadRecover(FakeBackend):
+        def recover(self, step, attempt):
+            raise RuntimeError("recover exploded")
+
+    backend = BadRecover(script=[{}, {"stone-furnace": 1}])
+    logs: list[str] = []
+    report = eng.Engine(backend, log=logs.append).run(
+        m.Mission(name="t", steps=[craft_step(retries=2)])
+    )
+    assert report.ok
+    assert any("recover raised" in line for line in logs)
