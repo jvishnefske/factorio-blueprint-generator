@@ -390,6 +390,8 @@ class Compiler:
         # Plates whose smelting column is actually *built* (not just planned),
         # so the run can take them out of the monitor chest.
         self.smelter_built: dict[str, float] = {}
+        # Cumulative ore demand, so the drills grow with the whole base.
+        self.ore_need: dict[str, float] = {}
         self.modules: list[Module] = []
         # One steam plant, extended as the factory's draw grows.
         self.power_plant: dict | None = None
@@ -1587,6 +1589,19 @@ class Compiler:
                 need[item] = need.get(item, 0.0) + rate
         return need
 
+    def supply_ore(self, modules: list[Module]) -> None:
+        """Extend the drills for these modules' ore, cumulatively.
+
+        The accumulation matters: mining_module only adds what a resource is
+        short of, so handing it one module's need at a time leaves the base
+        mining for the newest module alone.
+        """
+        for ore, rate in sorted(self.ore_needs(modules).items()):
+            if ore == FUEL:
+                continue
+            self.ore_need[ore] = self.ore_need.get(ore, 0.0) + rate
+            self.mining_module(ore, self.ore_need[ore])
+
     def ore_needs(self, modules: list[Module]) -> dict[str, float]:
         """Raw mined inputs these modules consume, per second, summed."""
         need: dict[str, float] = {}
@@ -1653,9 +1668,7 @@ class Compiler:
         watts = self.power_for([red, labs, *smelters], extra_watts=1.0e6)
 
         self.mining_module(FUEL, 1.0 + watts / 4.0e6, drill="burner-mining-drill")
-        for ore, ore_rate in sorted(self.ore_needs(smelters).items()):
-            if ore != FUEL:
-                self.mining_module(ore, ore_rate)
+        self.supply_ore(smelters)
         self.power_module(self.power_for([red, labs, *smelters], extra_watts=1.0e6))
         for mod in smelters:
             self.build_module(mod, near=(chest[0] + 10, chest[1] - 30))
@@ -1694,6 +1707,24 @@ class Compiler:
             }
         )
 
+    def plate_chain(self, needs: dict[str, float]) -> dict[str, float]:
+        """Add the plates that making these plates consumes.
+
+        Steel is five iron plates, so a steel column is a large iron-plate
+        consumer in its own right: a smeltery sized without it starves the
+        whole base of iron (measured - the bus never held 25 iron plates while
+        the steel columns ate every one).
+        """
+        out = dict(needs)
+        for plate, rate in sorted(needs.items()):
+            recipe = self.gd.recipes.get(plate)
+            if recipe is None or rate <= 0:
+                continue
+            for ing in recipe.ingredients:
+                if ing.name in PLATES:
+                    out[ing.name] = out.get(ing.name, 0.0) + ing.amount * rate
+        return out
+
     def extend_smeltery(self, needs: dict[str, float]) -> list[Module]:
         """Add smelting capacity for any plate the base is short of.
 
@@ -1703,9 +1734,11 @@ class Compiler:
         first recipe it is fed - and it waits for `steel-processing`.
         """
         tech = techstate.TechState(gd=self.gd, researched=frozenset(self.researched))
+        needs = self.plate_chain(needs)
         mods: list[Module] = []
-        for plate, rate in sorted(needs.items()):
-            if plate not in PLATES or rate <= 0:
+        for plate in PLATES:  # iron, then copper, then steel: chain order
+            rate = needs.get(plate, 0.0)
+            if rate <= 0:
                 continue
             have = self.smelter_rate.get(plate, 0.0)
             if have >= rate - 1e-9:
@@ -1744,9 +1777,7 @@ class Compiler:
         # plate recipes (steel, once steel-processing is in) join it here.
         smelters = self.smeltery(plan)
         self.power_module(self.power_for([green, *smelters]))
-        for ore, ore_rate in sorted(self.ore_needs(smelters).items()):
-            if ore != FUEL:
-                self.mining_module(ore, ore_rate)
+        self.supply_ore(smelters)
         for mod in smelters:
             self.build_module(mod, near=(chest[0] - 40, chest[1] - 30))
         self.build_module(green, near=(chest[0] - 40, chest[1]))
@@ -1871,9 +1902,7 @@ class Compiler:
         ) + self.extend_smeltery(
             {p: r for p, r in self.module_inputs(self.rocket_modules).items() if p in PLATES}
         )
-        for ore, ore_rate in sorted(self.ore_needs([mall, *extra]).items()):
-            if ore != FUEL:
-                self.mining_module(ore, ore_rate)
+        self.supply_ore([mall, *extra])
         self.power_module(self.power_for([mall, *extra, *self.rocket_modules]))
         for mod in extra:
             self.build_module(mod, near=(chest[0] + 20, chest[1] - 40))

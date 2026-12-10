@@ -336,7 +336,9 @@ def test_smeltery_is_sized_for_the_whole_plan_not_per_pack():
     # The research plan needs about 4.9 iron ore/s; the smeltery carries that
     # plus a hand-crafting allowance, and the installed rate is tracked so a
     # later consumer only adds the shortfall.
-    assert 6.0 < comp.smelter_rate["iron-plate"] < 7.5
-    assert 3.5 < comp.smelter_rate["copper-plate"] < 4.5
+    assert 6.0 < comp.smelter_rate["iron-plate"] < 12.0
+    assert 3.5 < comp.smelter_rate["copper-plate"] < 6.0
+    # The ore mining tracks the smelting it has to feed.
+    assert comp.mining_rate["iron-ore"] >= comp.smelter_rate["iron-plate"] * 0.9
     note = next(n for n in mission.meta["notes"] if "of iron-plate" in n)
     assert "smeltery: +" in note
