@@ -96,6 +96,44 @@ The compiler therefore emits `M1, M2, M3, M5, M6, M7, M8, M4, M9, M10` and
 builds every module as individual verified placements until
 `construction-robotics` exists, after which it can stamp a blueprint instead.
 
+## Where the run actually gets to
+
+Offline, executing the compiled mission against the model (every step
+verified by read-back, `pytest -m slow`):
+
+| through | steps | modelled time | result |
+|---|---|---|---|
+| M1 | 31 | 1.3 min | all verified |
+| M2 | 71 | 9.5 min | all verified, 100 iron plates |
+| M3 | 172 | 38 min | all verified, first two technologies |
+| M5 | 1769 | 3.2 h | all verified, red science **at the planned rate** |
+| M8 | ~4400 | ~12 h | all verified, blue science at rate, 29-33 technologies, the
+  mall and the first roboport standing |
+| M10 | ~7300 | — | **strands in M9** (see below) |
+
+Live, through the same engine: boot, tick lock, pose lock, the M0 reader,
+then **walk, tree mining and crafting verified against memory**; the first
+placement failed with a diagnosis only read-back could give ("found character
+instead" — the compiler had walked onto its own build site), now fixed.
+
+### The open failure, precisely
+
+M9 strands on a hand craft whose ingredients the compiler *projected* it still
+had. The compiler's stock is a static projection; the factory's item pool is
+shared and dynamic, so after thousands of steps the two disagree. Mining,
+smelting and plates are already immune (they top themselves up, and plates are
+taken from the monitor chest, which is a runtime check). Hand-crafted
+intermediates are not.
+
+The fix is a **runtime repair**, not more compile-time arithmetic: when a
+craft's read-back shows a shortfall, re-derive the shopping list from the
+observed inventory and splice in the steps that fill it. The engine already
+detects the condition precisely (`craft` fails with `item_delta` short), which
+is the hard part; what is missing is a replanning hook. An attempt to
+pre-empt it by re-crafting every intermediate unconditionally just moved the
+failure earlier, which is the evidence that the repair has to be driven by
+observation rather than by the projection.
+
 ## Known gaps, in one place
 
 - **Fluid layout.** The LP plans oil, cracking, sulfur and acid correctly (and
@@ -114,6 +152,10 @@ builds every module as individual verified placements until
   step loudly.
 - **No defence and no supervision yet** (roadmap blockers 6 and 7): nothing in
   the compiled mission fights biters or restarts the game from an autosave.
+- **No runtime replanning**: see the open failure above.
+- **Roboport coverage is not modelled**: the offline model counts roboports
+  globally, so a stamped module far from one looks fine offline and would stay
+  a field of ghosts live.
 
 ## Running it
 
