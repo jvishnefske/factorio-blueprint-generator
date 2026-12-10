@@ -91,6 +91,18 @@ def test_direction_endbr64_prefix_is_skipped():
     assert parse_direction_getter(code) == 0x20
 
 
+def test_direction_frame_pointer_prologue_is_skipped():
+    # push rbp; mov rbp, rsp; movzx eax, byte [rdi+0x118]; pop rbp; ret
+    # (the live MiningDrill getter on this build — see live/STATE.md)
+    code = bytes.fromhex("554889e50fb687180100005dc3cccccc")
+    assert parse_direction_getter(code) == 0x118
+
+
+def test_direction_endbr64_then_frame_pointer():
+    code = bytes.fromhex("f30f1efa554889e50fb647105dc3") + b"\0" * 2
+    assert parse_direction_getter(code) == 0x10
+
+
 def test_direction_unknown_prologue_raises():
     with pytest.raises(ValueError):
         parse_direction_getter(bytes.fromhex("4889f8c3") + b"\0" * 12)  # mov rax, rdi

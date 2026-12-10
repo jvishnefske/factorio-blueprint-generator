@@ -74,6 +74,11 @@ RECIPE_ID_OFF = 0x216  # CraftingMachine+0x216 = u16 recipe id (0 = none)
 RECIPE_CLASSES = frozenset({"Furnace", "AssemblingMachine"})
 
 FIXED_SCALE = 256.0  # MapPosition fixed-point: tiles x 256
+PTR_MAX = 1 << 47  # canonical user-space pointers; anything above is garbage
+
+
+def _plausible_ptr(p: int) -> bool:
+    return 0x10000 < p < PTR_MAX
 
 
 # -- pure decoding helpers (unit-tested without a game) -----------------------
@@ -129,10 +134,13 @@ def parse_direction_getter(code: bytes) -> int | None:
 
     Every override on this build is ``movzx eax, byte [rdi(+disp)]`` or
     ``xor eax, eax`` (no stored direction -> None), optionally behind an
-    endbr64 (live/STATE.md R2). Raises ValueError on anything else so the
-    caller can refuse to guess.
+    endbr64 and/or a frame-pointer prologue (``push rbp; mov rbp, rsp``) —
+    both seen live (live/STATE.md R2). Raises ValueError on anything else so
+    the caller can refuse to guess.
     """
     i = 4 if code[:4] == b"\xf3\x0f\x1e\xfa" else 0
+    if code[i : i + 4] == b"\x55\x48\x89\xe5":  # push rbp; mov rbp, rsp
+        i += 4
     c = code[i:]
     if c[:2] == b"\x0f\xb6":
         modrm = c[2]
@@ -527,7 +535,7 @@ class State:
         (vptr,) = struct.unpack_from("<Q", head, 0)
         (proto,) = struct.unpack_from("<Q", head, ENT_PROTO_OFF)
         rx, ry = struct.unpack_from("<ii", head, ENT_POS_OFF)
-        if not vptr or not proto:
+        if not _plausible_ptr(vptr) or not _plausible_ptr(proto):
             return None
         name = self._proto_name(proto)
         if not name:
@@ -638,7 +646,7 @@ class State:
             (vptr,) = unpack_from("<Q", head, 0)
             (proto,) = unpack_from("<Q", head, ENT_PROTO_OFF)
             rx, ry = unpack_from("<ii", head, ENT_POS_OFF)
-            if not vptr or not proto:
+            if not _plausible_ptr(vptr) or not _plausible_ptr(proto):
                 continue
             ex, ey = rx / FIXED_SCALE, ry / FIXED_SCALE
             dx, dy = ex - x, ey - y

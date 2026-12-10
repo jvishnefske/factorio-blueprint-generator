@@ -124,3 +124,62 @@ oracle on the next autosave:
 See module docstring. `State.attach(session, pose=None, tick=None)` harvests
 Character* (one hw exec breakpoint) + reuses walkmem offsets; `snapshot(radius)`
 returns inventory dict, entities within radius, position, tick in one call.
+
+### Live test (tests/test_state_game.py, run 2026-12-09)
+
+Passed first run, 84.6 s wall total: start-kit inventory decoded, 400+
+entities around spawn, two consecutive snapshots byte-identical on static
+entities, snapshot p95 under the 5 ms assertion (radius 32), offsets cache
+written and reloadable, `assert_pristine` clean.
+
+### Widened R2 validation: 30+ mixed entities — PASS (988/988 exact)
+
+Live lab session (seed 424242): placed 1 burner drill (rotated → E) on the
+iron patch, 3 stone furnaces, 4 wooden chests (crafted from hand-mined rock
+stone and trunk wood), fed one furnace wood + 8 iron-ore. Memory snapshot
+taken right after an autosave, oracle dumped from the autosave copy
+(`live/runs/m0/a2-mem-snapshot.json`, `a2-oracle.json`,
+`a2-widened-compare.json`):
+
+| set | match |
+|---|---|
+| built (name, pos, 16-step direction, recipe) | **9/9** (drill dir 4, fed furnace recipe `iron-plate`) |
+| resources (name, pos) | **718/718** |
+| trees (pos) | **244/244** |
+| rocks (name, pos) | **5/5** |
+| crash-site wrecks (name, pos) | **12/12** |
+| player inventory (full name→count) | exact |
+
+Three bugs found and fixed on the way (all would have bitten every later
+milestone):
+
+- **`parse_direction_getter` missed the frame-pointer prologue.** Live
+  getDirection overrides start `push rbp; mov rbp, rsp` before the `movzx`
+  (R2's earlier 5-entity run happened to validate before this appeared in the
+  cache path). Direction read as None for every class. Parser now skips
+  endbr64 and/or the frame prologue; unit-tested.
+- **`walkmem._proto_name` rejected names containing digits**, so
+  `decode_entity` silently dropped every `tree-04`, `tree-04-stump`,
+  `crash-site-spaceship-wreck-*-N` (the R2 bucket walk FOUND the pointers —
+  226/226 in the probe chunk — but 10 decoded to None and vanished).
+  Symptom to remember: memory sees a forest's trunks but no living trees
+  while the GUI shows them. Probe now allows digits but still requires a
+  letter.
+- **Unguarded huge pointers** (`OverflowError` from `os.pread` on garbage
+  `EntityPrototype*`) crashed `decode_entity` on raw heap scans; vptr/proto
+  are now bounds-checked (`_plausible_ptr`, canonical 47-bit).
+
+Oracle caveat (cost half the first comparison round): a headless-loaded
+autosave has no character, so the oracle centers on `force.get_spawn_position`
+(≈ (0,0)), NOT on the player; and the headless server finishes pending
+chunk-generation stages while it runs, so it can report naturals in areas the
+live client has generated but not yet entity-populated (compare only the
+intersection of both coverages).
+
+### Screen calibration (needed for any world-tile click)
+
+px/tile at the 1280x720 llvmpipe window, default zoom, measured by phase
+correlation against a pose-sensed 3-tile walk: **48.13** (pilot.py's nominal
+32.0 is wrong for this setup; MOVER.md's 47.97 was right). First furnace
+placement with scale 32 landed 1 tile off; with 48.127 the next 6 placements
+all landed exactly on target.

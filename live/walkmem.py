@@ -460,7 +460,14 @@ class WalkMap:
                 )
             except OSError:
                 continue
-            if len(s) == slen and all(97 <= c <= 122 or c in (45, 95) for c in s):
+            # prototype names are lowercase + digits + dash/underscore and
+            # always contain a letter ("tree-04", "crash-site-...-1"; a
+            # digit-less filter silently dropped those — live/STATE.md M0)
+            if (
+                len(s) == slen
+                and all(97 <= c <= 122 or 48 <= c <= 57 or c in (45, 95) for c in s)
+                and any(97 <= c <= 122 for c in s)
+            ):
                 return s.decode()
         return None
 
