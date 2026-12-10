@@ -1,0 +1,461 @@
+"""Unit tests for the live action backend (live/actions.py).
+
+The input sequences are driven against a fake GameSession and a fake memory
+reader, so the GUI choreography (which slot gets clicked, what closes the
+inventory, when ctrl is held) is checked without a game. Whether an action
+*worked* is never decided here — that is the engine's read-back — so these
+tests assert the sequence and the reported detail, not success.
+"""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from live import actions  # noqa: E402
+from live import mission as m  # noqa: E402
+from live.engine import BackendError, Engine  # noqa: E402
+from live.state import EntityView, Snapshot  # noqa: E402
+
+
+class FakeSession:
+    """Records every synthetic input instead of sending it to an X server."""
+
+    def __init__(self, gui_states=None, slot_filled=True, workdir=None):
+        self.calls: list[tuple] = []
+        self.gui_states = list(gui_states or [])
+        self._filled = slot_filled
+        self.display = ":99"
+        self.workdir = Path(workdir or "/tmp")
+
+    def geometry(self):
+        return (0, 0, 1280, 720)
+
+    def key(self, keysym):
+        self.calls.append(("key", keysym))
+
+    def key_down(self, keysym):
+        self.calls.append(("key_down", keysym))
+
+    def key_up(self, keysym):
+        self.calls.append(("key_up", keysym))
+
+    def type_text(self, text):
+        self.calls.append(("type", text))
+
+    def mouse_move(self, x, y):
+        self.calls.append(("move", x, y))
+
+    def mouse_down(self, button):
+        self.calls.append(("down", button))
+
+    def mouse_up(self, button):
+        self.calls.append(("up", button))
+
+    def click(self, x, y, button=1, dwell=0.0):
+        self.calls.append(("click", x, y, button))
+
+    def _xdotool(self, *args, check=True):
+        self.calls.append(("xdotool", *args))
+        return ""
+
+    def wait_gui(self, state, timeout=12.0):
+        self.calls.append(("wait_gui", state))
+        if self.gui_states and self.gui_states.pop(0) == "fail":
+            raise RuntimeError(f"GUI never reached {state}")
+
+    def gui_state(self):
+        return "world"
+
+    def close_guis(self, tries=6):
+        self.calls.append(("close_guis",))
+
+    def slot_filled(self, x, y):
+        self.calls.append(("slot_filled", x, y))
+        return self._filled
+
+    def screenshot(self, path):
+        self.calls.append(("screenshot", str(path)))
+        return Path(path)
+
+
+class FakePose:
+    def __init__(self, x=0.0, y=0.0):
+        self.xy = (x, y)
+
+    def read(self):
+        return self.xy
+
+
+class FakeState:
+    """Stands in for live/state.State with scripted memory contents."""
+
+    def __init__(self, inventory=None, entities=None, pose=(0.0, 0.0)):
+        self.inventory = dict(inventory or {})
+        self.entities = list(entities or [])
+        self.pose = FakePose(*pose)
+        self.reads = 0
+
+    def read_inventory(self):
+        self.reads += 1
+        return dict(self.inventory)
+
+    def read_slots(self):
+        return {i: (name, count) for i, (name, count) in enumerate(self.inventory.items())}
+
+    def slot_of(self, item):
+        for index, (name, count) in self.read_slots().items():
+            if name == item and count > 0:
+                return index
+        return None
+
+    def entities_near(self, x, y, radius, contents=False):
+        return [e for e in self.entities if abs(e.x - x) <= radius and abs(e.y - y) <= radius]
+
+    def snapshot(self, radius=32.0, center=None, contents=False):
+        x, y = self.pose.read()
+        return Snapshot(
+            tick=1000,
+            x=x,
+            y=y,
+            inventory=dict(self.inventory),
+            entities=list(self.entities),
+        )
+
+
+def backend(**kw):
+    session = kw.pop("session", None) or FakeSession()
+    state = kw.pop("state", None) or FakeState()
+    clock = {"t": 0.0}
+
+    def fake_sleep(seconds):
+        clock["t"] += seconds
+
+    live = actions.LiveBackend(
+        session,
+        state,
+        log=lambda *_: None,
+        sleep=fake_sleep,
+        clock=lambda: clock["t"],
+        **kw,
+    )
+    return live, session, state
+
+
+def step(kind, **params) -> m.Step:
+    timeout = params.pop("timeout", 5.0)
+    return m.Step(
+        id="s", kind=kind, params=params, expect=[m.has_item("nothing", 1)], timeout=timeout
+    )
+
+
+# -- pure geometry -------------------------------------------------------------
+
+
+def test_inv_slot_px_grid():
+    assert actions.inv_slot_px(0) == actions.INV_SLOT0
+    assert actions.inv_slot_px(1) == (actions.INV_SLOT0[0] + 31, actions.INV_SLOT0[1])
+    assert actions.inv_slot_px(10) == (actions.INV_SLOT0[0], actions.INV_SLOT0[1] + 31)
+    assert actions.inv_slot_px(23) == (actions.INV_SLOT0[0] + 3 * 31, actions.INV_SLOT0[1] + 62)
+
+
+def test_cursor_point_follows_footprint_parity():
+    # 2x2: the cursor sits in the top-left footprint tile so the nearest tile
+    # corner is the intended center.
+    assert actions.cursor_point((12.0, 4.0), (2, 2)) == (11.5, 3.5)
+    # 3x3: the center is a tile center already.
+    assert actions.cursor_point((11.5, 5.5), (3, 3)) == (11.5, 5.5)
+    # 3x2 boiler: odd in x, even in y.
+    assert actions.cursor_point((11.5, 5.0), (3, 2)) == (11.5, 4.5)
+
+
+def test_screen_mapping_uses_the_measured_scale():
+    live, session, state = backend()
+    state.pose.xy = (10.0, 10.0)
+    assert live.screen((10.0, 10.0)) == (640, 360)
+    one_tile = live.screen((11.0, 10.0))
+    assert one_tile[0] - 640 == round(actions.PX_PER_TILE)
+
+
+# -- inventory handling --------------------------------------------------------
+
+
+def test_hold_clicks_the_slot_memory_reports_and_closes_with_e():
+    live, session, state = backend(state=FakeState(inventory={"coal": 5, "stone-furnace": 2}))
+    slot = live.hold("stone-furnace")
+    assert slot == 1
+    assert ("click", *actions.inv_slot_px(1), 1) in session.calls
+    # E closes while keeping the stack; Escape would have cancelled it.
+    assert ("key", "e") in session.calls
+    assert ("key", "Escape") not in session.calls
+
+
+def test_hold_refuses_when_memory_says_the_item_is_not_there():
+    live, session, state = backend(state=FakeState(inventory={"coal": 5}))
+    with pytest.raises(BackendError, match="no stone-furnace in the inventory"):
+        live.hold("stone-furnace")
+
+
+# -- primitives ----------------------------------------------------------------
+
+
+def test_craft_searches_the_recipe_and_clicks_the_result():
+    live, session, _ = backend()
+    detail = live.do_craft(step("craft", item="stone-furnace", count=2))
+    assert ("type", "stone furnace") in session.calls
+    assert session.calls.count(("click", *actions.FIRST_RECIPE_SLOT, 1)) == 2
+    assert "queued 2x stone furnace" in detail
+    assert ("close_guis",) in session.calls
+
+
+def test_craft_reports_an_empty_search_instead_of_clicking():
+    session = FakeSession(slot_filled=False)
+    live, session, _ = backend(session=session)
+    detail = live.do_craft(step("craft", item="nonsense-item", count=1))
+    assert "showed no result" in detail
+    assert ("click", *actions.FIRST_RECIPE_SLOT, 1) not in session.calls
+
+
+def test_place_holds_the_item_rotates_and_clicks_the_cursor_tile():
+    state = FakeState(inventory={"stone-furnace": 1}, pose=(10.0, 10.0))
+    live, session, _ = backend(state=state)
+    detail = live.do_place(step("place", entity="stone-furnace", x=12.0, y=10.0, direction=8))
+    rotates = [c for c in session.calls if c == ("key", "r")]
+    assert len(rotates) == 2  # direction 8 = two quarter turns
+    want = live.screen(actions.cursor_point((12.0, 10.0), (2, 2)))
+    assert ("click", want[0], want[1], 1) in session.calls
+    assert ("key", "q") in session.calls  # the hand is cleared afterwards
+    assert "stone-furnace" in detail
+
+
+def test_rotate_hovers_then_presses_r():
+    live, session, state = backend(state=FakeState(pose=(0.0, 0.0)))
+    live.do_rotate(step("rotate", x=4.0, y=0.0, steps=3))
+    assert session.calls.count(("key", "r")) == 3
+    assert ("move", *live.screen((4.0, 0.0))) in session.calls
+
+
+def test_mine_holds_right_click_until_the_entity_is_gone():
+    tree = EntityView(ptr=1, cls="Tree", name="tree-01", x=3.5, y=0.5)
+    state = FakeState(entities=[tree])
+    live, session, _ = backend(state=state)
+
+    original = state.entities_near
+    calls = {"n": 0}
+
+    def vanishing(x, y, radius, contents=False):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            state.entities = []
+        return original(x, y, radius, contents)
+
+    state.entities_near = vanishing
+    detail = live.do_mine(step("mine", x=3.5, y=0.5, tol=0.5, timeout=10.0))
+    assert ("down", 3) in session.calls and ("up", 3) in session.calls
+    assert "mined out" in detail
+
+
+def test_mine_reports_a_target_that_never_disappears():
+    tree = EntityView(ptr=1, cls="Tree", name="tree-01", x=3.5, y=0.5)
+    live, session, _ = backend(state=FakeState(entities=[tree]))
+    detail = live.do_mine(step("mine", x=3.5, y=0.5, tol=0.5, mine_timeout=2.0))
+    assert "still something" in detail
+    assert ("up", 3) in session.calls  # the button is always released
+
+
+def test_mine_resource_stops_once_the_count_has_risen():
+    state = FakeState(inventory={"iron-ore": 0}, pose=(0.0, 0.0))
+    live, session, _ = backend(state=state)
+
+    real = state.read_inventory
+
+    def rising():
+        state.inventory["iron-ore"] = state.inventory.get("iron-ore", 0) + 2
+        return real()
+
+    state.read_inventory = rising
+    detail = live.do_mine_resource(
+        step("mine_resource", resource="iron-ore", count=4, x=1.5, y=0.5, timeout=5.0)
+    )
+    assert ("down", 3) in session.calls and ("up", 3) in session.calls
+    assert "iron-ore" in detail
+
+
+def test_mine_resource_needs_a_tile():
+    live, _, _ = backend()
+    with pytest.raises(BackendError, match="needs the tile"):
+        live.do_mine_resource(step("mine_resource", resource="coal", count=1))
+
+
+def test_insert_small_counts_use_one_right_click_each():
+    state = FakeState(inventory={"coal": 10}, pose=(0.0, 0.0))
+    live, session, _ = backend(state=state)
+    detail = live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=3))
+    assert session.calls.count(("xdotool", "click", "3")) == 3
+    assert ("key_down", "ctrl") not in session.calls
+    assert "right-clicked 3x coal" in detail
+
+
+def test_insert_large_counts_ctrl_click_the_whole_stack():
+    state = FakeState(inventory={"coal": 80}, pose=(0.0, 0.0))
+    live, session, _ = backend(state=state)
+    detail = live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=50))
+    assert ("key_down", "ctrl") in session.calls
+    assert ("key_up", "ctrl") in session.calls
+    assert "ctrl-clicked" in detail
+
+
+def test_take_uses_an_empty_hand_ctrl_click():
+    live, session, _ = backend(state=FakeState(pose=(0.0, 0.0)))
+    detail = live.do_take(step("take", x=2.0, y=0.0, item="iron-plate", count=8))
+    assert session.calls[0] == ("key", "q")  # empty hand first
+    assert ("key_down", "ctrl") in session.calls
+    assert "iron-plate" in detail
+
+
+def test_set_recipe_searches_the_picker():
+    live, session, _ = backend(state=FakeState(pose=(0.0, 0.0)))
+    detail = live.do_set_recipe(step("set_recipe", x=2.0, y=0.0, recipe="copper-plate"))
+    assert ("click", *actions.RECIPE_BUTTON, 1) in session.calls
+    assert ("type", "copper plate") in session.calls
+    assert ("click", *actions.FIRST_RECIPE_SLOT, 1) in session.calls
+    assert "set copper plate" in detail
+
+
+def test_set_recipe_reports_a_machine_gui_that_never_opened():
+    session = FakeSession(gui_states=["fail"])
+    live, session, _ = backend(session=session, state=FakeState(pose=(0.0, 0.0)))
+    detail = live.do_set_recipe(step("set_recipe", x=2.0, y=0.0, recipe="copper-plate"))
+    assert "never opened" in detail
+
+
+def test_research_opens_the_tech_screen_and_starts_it():
+    live, session, _ = backend()
+    detail = live.do_research(step("research", tech="electric-mining-drill"))
+    assert ("key", "t") in session.calls
+    assert ("type", "electric mining drill") in session.calls
+    assert ("click", *actions.RESEARCH_START, 1) in session.calls
+    assert "queued research" in detail
+
+
+def test_checkpoint_takes_a_screenshot(tmp_path):
+    session = FakeSession(workdir=tmp_path)
+    live, session, _ = backend(session=session)
+    detail = live.do_checkpoint(step("checkpoint", name="m2-first-plates"))
+    assert any(c[0] == "screenshot" for c in session.calls)
+    assert "m2-first-plates" in detail
+
+
+def test_observe_builds_a_world_view_from_memory():
+    furnace = EntityView(
+        ptr=1,
+        cls="Furnace",
+        name="stone-furnace",
+        x=12.0,
+        y=4.0,
+        direction=0,
+        recipe="iron-plate",
+        contents={"iron-ore": 8},
+        fuel={"coal": 2},
+    )
+    state = FakeState(inventory={"coal": 5}, entities=[furnace], pose=(1.0, 2.0))
+    live, _, _ = backend(state=state)
+    view = live.observe()
+    assert (view.x, view.y) == (1.0, 2.0)
+    assert view.inventory == {"coal": 5}
+    assert view.researched is None  # no research reader attached
+    assert m.evaluate(m.entity_recipe(12.0, 4.0, "iron-plate"), view)
+    assert m.evaluate(m.entity_contains(12.0, 4.0, "coal", 2), view)
+    # Research conditions must come back unknown, never a silent pass.
+    assert m.evaluate(m.researched("automation"), view).verdict is m.Verdict.UNKNOWN
+
+
+def test_observe_uses_an_injected_research_reader():
+    state = FakeState()
+    live, _, _ = backend(state=state, research=lambda: (frozenset({"automation"}), "logistics"))
+    view = live.observe()
+    assert m.evaluate(m.researched("automation"), view)
+    assert m.evaluate(m.researching("logistics"), view)
+
+
+def test_recover_clears_the_hand_and_the_guis():
+    live, session, _ = backend()
+    live.recover(step("craft", item="x", count=1), 2)
+    assert ("key", "q") in session.calls
+    assert ("close_guis",) in session.calls
+
+
+def test_engine_runs_a_mission_against_the_live_backend():
+    """End to end with fakes: the engine verifies from the backend's reads."""
+    state = FakeState(inventory={"stone-furnace": 1}, pose=(10.0, 10.0))
+    live, session, _ = backend(state=state)
+    placed = EntityView(
+        ptr=9, cls="Furnace", name="stone-furnace", x=12.0, y=10.0, direction=0, contents={}
+    )
+
+    def place(step_):
+        state.entities.append(placed)
+        state.inventory["stone-furnace"] -= 1
+        return "clicked"
+
+    live.do_place = place
+    mission = m.Mission(
+        name="t",
+        steps=[
+            m.Step(
+                id="p1",
+                kind="place",
+                params={"entity": "stone-furnace", "x": 12.0, "y": 10.0},
+                expect=[
+                    m.entity_at("stone-furnace", 12.0, 10.0),
+                    m.item_delta("stone-furnace", at_most=-1),
+                ],
+            )
+        ],
+    )
+    report = Engine(live, log=lambda *_: None).run(mission)
+    assert report.ok
+    assert report.results[0].delta["inventory"] == {"stone-furnace": -1}
+    assert report.results[0].delta["entities"]["added"][0]["name"] == "stone-furnace"
+
+
+def test_autosave_research_without_saves_returns_nothing(tmp_path):
+    reader = actions.AutosaveResearch(tmp_path, log=lambda *_: None)
+    assert reader() is None
+
+
+def test_autosave_research_caches(tmp_path, monkeypatch):
+    saves = tmp_path / "saves"
+    saves.mkdir()
+    (saves / "_autosave1.zip").write_bytes(b"not really a save")
+    calls = {"n": 0}
+
+    def fake_dump(save, outdir):
+        calls["n"] += 1
+        return {"research": {"researched": ["automation"], "current": "logistics"}}
+
+    import live.oracle
+
+    monkeypatch.setattr(live.oracle, "dump_map", fake_dump)
+    reader = actions.AutosaveResearch(tmp_path, min_interval=1e6, log=lambda *_: None)
+    assert reader() == (frozenset({"automation"}), "logistics")
+    assert reader() == (frozenset({"automation"}), "logistics")
+    assert calls["n"] == 1  # the second call came from the cache
+
+
+def test_autosave_research_survives_an_oracle_failure(tmp_path, monkeypatch):
+    saves = tmp_path / "saves"
+    saves.mkdir()
+    (saves / "_autosave1.zip").write_bytes(b"x")
+    import live.oracle
+
+    monkeypatch.setattr(
+        live.oracle, "dump_map", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+    )
+    logs: list[str] = []
+    reader = actions.AutosaveResearch(tmp_path, log=logs.append)
+    assert reader() is None
+    assert any("research read failed" in line for line in logs)

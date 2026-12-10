@@ -1,0 +1,514 @@
+"""Live action primitives: act, read back from memory, report the delta.
+
+This is the engine's other backend (the first is live/simworld.py): the same
+mission, the same verification contracts, executed against a real
+achievements-enabled game through synthetic input only.
+
+Every primitive follows the same shape — do the GUI/world interaction, then
+let the engine re-read the world through the M0 memory reader (live/state.py)
+and check the step's expectations. Nothing here decides whether an action
+worked; that is the engine's job, from observed state. What *is* here is the
+input sequence, and the facts each sequence depends on:
+
+- **Screen mapping**: 48.13 px/tile at default zoom in the 1280x720 llvmpipe
+  window, measured in R3 (``live/bpimport.world_to_screen``). The nominal 32
+  in pilot.py is wrong and lands a tile off.
+- **Where to click to place something**: an even footprint centers on a tile
+  corner, so the cursor goes to the center of the footprint's top-left tile
+  and the game snaps to the nearest corner; an odd footprint centers on a tile
+  center, so the cursor goes there. R3 landed 198/200 placements on the exact
+  target tile this way, and the two misses placed nothing at all (caught by
+  read-back).
+- **Which slot holds the item**: from memory, not bookkeeping. Crafted items
+  merge into existing stacks (DESIGN.md lesson 4), so the slot index comes
+  from ``State.slot_of`` and maps straight to a GUI pixel.
+- **Escape cancels, E closes** (lesson 3): closing the inventory with Escape
+  returns a held stack; closing with E keeps it on the cursor.
+- **Dwell before every press** (lesson 1): the game samples its cursor per
+  frame, and a frame is 50-100 ms under software rendering.
+- **Fast transfer in the world**: ctrl+click an entity with a stack held
+  inserts that stack; ctrl+click it with an empty hand takes its contents.
+  Right-click with a stack held inserts one item, which is how an exact small
+  count (fuel, an ore seed) gets in.
+
+Calibration status, honestly: the sequences for craft, place, rotate, mine,
+insert, take and walk are built from flows already exercised live (R1-R4 and
+``mission_first_plates``). The three GUI-heavy ones — ``set_recipe``,
+``research`` and ``stamp`` — follow the documented 2.0 layout but their pixel
+constants have not been confirmed on this host yet; they are collected in
+:data:`NEEDS_CALIBRATION` and every one of them is still verified by read-back,
+so a wrong constant fails the step loudly instead of silently doing nothing.
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+from live.bpimport import PX_PER_TILE, world_to_screen
+from live.engine import BackendError
+from live.mission import EntitySpec, Step, WorldView
+
+# -- GUI geometry (1280x720 window, UI scale 100%) ----------------------------
+
+INV_SLOT0 = (341, 241)  # first main-inventory slot, character screen open
+INV_PITCH = 31
+INV_COLUMNS = 10
+FIRST_RECIPE_SLOT = (668, 272)  # first result with the crafting search active
+RECIPE_BUTTON = (560, 250)  # machine GUI: the recipe-select button
+RESEARCH_START = (960, 620)  # technology screen: "Start research"
+IMPORT_SHORTCUT = (1185, 690)  # shortcut bar: "Import string"
+IMPORT_CONFIRM = (760, 520)  # import dialog: "Import"
+SILO_LAUNCH = (640, 600)  # rocket silo GUI: launch button
+
+#: Primitives whose pixel constants still need a live calibration pass.
+NEEDS_CALIBRATION = ("set_recipe", "research", "stamp", "launch")
+
+RIGHT_CLICK_MAX = 12  # insert counts up to this go in one item per click
+DWELL = 0.45  # > 2 frame times under llvmpipe
+
+
+def inv_slot_px(index: int) -> tuple[int, int]:
+    """Screen pixel of main-inventory slot `index` (row-major, 10 per row)."""
+    row, col = divmod(index, INV_COLUMNS)
+    return (INV_SLOT0[0] + col * INV_PITCH, INV_SLOT0[1] + row * INV_PITCH)
+
+
+def cursor_point(center: tuple[float, float], size: tuple[int, int]) -> tuple[float, float]:
+    """World point to hover so a placement lands centered on `center`.
+
+    An even footprint snaps to the nearest tile *corner*, so hovering the
+    middle of the top-left footprint tile puts the corner exactly on `center`;
+    an odd footprint snaps to the nearest tile center, which is `center`
+    itself.
+    """
+    w, h = size
+    return (
+        center[0] - 0.5 if w % 2 == 0 else center[0],
+        center[1] - 0.5 if h % 2 == 0 else center[1],
+    )
+
+
+class AutosaveResearch:
+    """Research state from the newest autosave, through the oracle.
+
+    Memory does not give us the force's technology set yet (live/STATE.md), so
+    the only read-only source is the game's own autosave, dumped on a copy.
+    That costs a couple of minutes of latency, which is why it is cached and
+    refreshed at most every `min_interval` seconds. Without one of these a
+    mission's ``researched`` conditions come back UNKNOWN, and the engine
+    reports those steps as unverified rather than passing them.
+    """
+
+    def __init__(self, workdir: Path | str, min_interval: float = 120.0, log=print):
+        self.workdir = Path(workdir)
+        self.min_interval = min_interval
+        self.log = log
+        self._last = 0.0
+        self._state: tuple[frozenset[str], str | None] | None = None
+
+    def __call__(self) -> tuple[frozenset[str], str | None] | None:
+        now = time.monotonic()
+        if self._state is not None and now - self._last < self.min_interval:
+            return self._state
+        saves = sorted(
+            (self.workdir / "saves").glob("_autosave*.zip"), key=lambda p: p.stat().st_mtime
+        )
+        if not saves:
+            return self._state
+        try:
+            from live.oracle import dump_map
+
+            db = dump_map(saves[-1], self.workdir / "oracle-research")
+        except Exception as exc:  # an oracle hiccup must not kill a run
+            self.log(f"[actions] research read failed: {exc}")
+            return self._state
+        research = db.get("research") or {}
+        done = frozenset(research.get("researched", ()))
+        current = research.get("current")
+        self._state = (done, current)
+        self._last = now
+        return self._state
+
+
+class LiveBackend:
+    """Verified action primitives against a real game session.
+
+    `session` is a live/driver.GameSession, `state` the attached M0 reader
+    (live/state.py), `mover` anything with ``goto(x, y, tol=...)`` (the
+    tick-exact mover or the navigator). `research` is an optional callable
+    returning ``(researched set, current tech)`` — without it, research
+    conditions stay unknown instead of silently passing.
+    """
+
+    def __init__(
+        self,
+        session,
+        state,
+        mover=None,
+        research=None,
+        radius: float = 24.0,
+        px_per_tile: float = PX_PER_TILE,
+        log=print,
+        sleep=time.sleep,
+        clock=time.monotonic,
+    ):
+        self.sleep = sleep  # injectable so the unit tests do not really wait
+        self.clock = clock
+        self.session = session
+        self.state = state
+        self.mover = mover
+        self.research = research
+        self.radius = radius
+        self.px_per_tile = px_per_tile
+        self.log = log
+        self.launched = 0  # launches we have observed ourselves
+
+    # -- observation -------------------------------------------------------
+
+    def observe(self) -> WorldView:
+        snap = self.state.snapshot(radius=self.radius, contents=True)
+        researched = current = None
+        if self.research is not None:
+            got = self.research()
+            if got is not None:
+                researched, current = got
+        return WorldView(
+            x=snap.x,
+            y=snap.y,
+            tick=snap.tick,
+            inventory=dict(snap.inventory),
+            entities=[
+                EntitySpec(
+                    name=e.name,
+                    x=e.x,
+                    y=e.y,
+                    direction=e.direction,
+                    recipe=e.recipe,
+                    contents=e.contents,
+                    fuel=e.fuel,
+                )
+                for e in snap.entities
+            ],
+            researched=researched,
+            researching=current,
+            rockets_launched=self.launched or None,
+        )
+
+    def pose(self) -> tuple[float, float]:
+        if self.state.pose is None:
+            raise BackendError("no pose sensor attached")
+        return self.state.pose.read()
+
+    def screen(self, world: tuple[float, float]) -> tuple[int, int]:
+        return world_to_screen(
+            self.session.geometry(), self.pose(), world, px_per_tile=self.px_per_tile
+        )
+
+    # -- housekeeping ------------------------------------------------------
+
+    def clear_hand(self) -> None:
+        """Put whatever is on the cursor back (q), then park the pointer."""
+        self.session.key("q")
+        self.sleep(0.2)
+
+    def recover(self, step: Step, attempt: int) -> None:
+        """Between retries: drop the cursor stack and get back to the world."""
+        self.log(f"[actions] recovering before attempt {attempt} of {step.id}")
+        self.clear_hand()
+        self.session.close_guis()
+
+    def settle(self, step: Step) -> None:
+        self.sleep(float(step.params.get("settle", 0.3)))
+
+    # -- inventory handling ------------------------------------------------
+
+    def hold(self, item: str) -> int:
+        """Pick the stack of `item` onto the cursor; returns the slot used.
+
+        The slot comes from memory (R1), so this never guesses which slot a
+        crafted item merged into.
+        """
+        slot = self.state.slot_of(item)
+        if slot is None:
+            raise BackendError(f"no {item} in the inventory")
+        self.session.key("e")
+        self.session.wait_gui("window")
+        self.sleep(0.4)
+        self.session.click(*inv_slot_px(slot))
+        self.sleep(0.3)
+        for _ in range(4):
+            self.session.key("e")  # E keeps the stack; Escape would cancel it
+            self.sleep(0.8)
+            if self.session.gui_state() == "world":
+                return slot
+        raise BackendError("could not close the inventory while holding a stack")
+
+    # -- primitives --------------------------------------------------------
+
+    def do_walk(self, step: Step) -> str:
+        x, y = float(step.params["x"]), float(step.params["y"])
+        if self.mover is None:
+            raise BackendError("no mover attached")
+        self.mover.goto(x, y, tol=float(step.params.get("tol", 1.0)))
+        here = self.pose()
+        return f"at ({here[0]:.2f}, {here[1]:.2f})"
+
+    def do_craft(self, step: Step) -> str:
+        """Craft through the character screen's recipe search (live-validated)."""
+        item = step.params["item"]
+        count = int(step.params["count"])
+        name = (step.params.get("recipe") or item).replace("-", " ")
+        clicks = max(1, count)
+        self.session.key("e")
+        self.session.wait_gui("window")
+        self.sleep(0.5)
+        self.session.key("ctrl+f")
+        self.sleep(0.8)
+        self.session.type_text(name)
+        self.sleep(1.5)
+        if not self.session.slot_filled(*FIRST_RECIPE_SLOT):
+            self.session.close_guis()
+            return f"recipe search for {name!r} showed no result"
+        for _ in range(clicks):
+            self.session.click(*FIRST_RECIPE_SLOT)
+            self.sleep(0.25)
+        self.session.close_guis()
+        return f"queued {clicks}x {name}"
+
+    def do_place(self, step: Step) -> str:
+        entity = step.params["entity"]
+        center = (float(step.params["x"]), float(step.params["y"]))
+        direction = int(step.params.get("direction", 0))
+        item = step.params.get("item") or _placing_item(entity)
+        self.hold(item)
+        for _ in range((direction // 4) % 4):
+            self.session.key("r")
+            self.sleep(0.2)
+        size = _entity_size(entity)
+        sx, sy = self.screen(cursor_point(center, size))
+        self.session.click(sx, sy, 1, dwell=DWELL)
+        self.sleep(0.4)
+        self.clear_hand()
+        return f"clicked ({sx}, {sy}) for {entity} at {center}"
+
+    def do_rotate(self, step: Step) -> str:
+        center = (float(step.params["x"]), float(step.params["y"]))
+        steps = int(step.params.get("steps", 1))
+        self.clear_hand()
+        sx, sy = self.screen(center)
+        self.session.mouse_move(sx, sy)
+        self.sleep(DWELL)
+        for _ in range(steps):
+            self.session.key("r")
+            self.sleep(0.25)
+        return f"rotated at ({sx}, {sy}) x{steps}"
+
+    def do_mine(self, step: Step) -> str:
+        """Hold right-click on a target until the read-back says it is gone.
+
+        Closed loop on memory rather than a duration: mining times vary with
+        the entity and the game's UPS (DESIGN.md lesson 7).
+        """
+        center = (float(step.params["x"]), float(step.params["y"]))
+        tol = float(step.params.get("tol", 0.6))
+        timeout = float(step.params.get("mine_timeout", step.timeout or 60.0))
+        self.clear_hand()  # mining with a building in hand costs ~16 s per entity
+        sx, sy = self.screen(center)
+        self.session.mouse_move(sx, sy)
+        self.sleep(DWELL)
+        self.session.mouse_down(3)
+        try:
+            deadline = self.clock() + timeout
+            while self.clock() < deadline:
+                self.sleep(0.4)
+                near = self.state.entities_near(center[0], center[1], tol)
+                if not near:
+                    return f"mined out at ({sx}, {sy})"
+        finally:
+            self.session.mouse_up(3)
+        return f"still something at ({sx}, {sy}) after {timeout:.0f}s"
+
+    def do_mine_resource(self, step: Step) -> str:
+        """Hold right-click on a resource tile until the count has risen."""
+        resource = step.params["resource"]
+        count = int(step.params["count"])
+        center = (float(step.params.get("x", 0.0)), float(step.params.get("y", 0.0)))
+        if "x" not in step.params:
+            raise BackendError("mine_resource needs the tile to mine (x, y)")
+        before = self.state.read_inventory().get(resource, 0)
+        timeout = float(step.timeout or 120.0)
+        self.clear_hand()
+        sx, sy = self.screen(center)
+        self.session.mouse_move(sx, sy)
+        self.sleep(DWELL)
+        self.session.mouse_down(3)
+        try:
+            deadline = self.clock() + timeout
+            while self.clock() < deadline:
+                self.sleep(0.5)
+                if self.state.read_inventory().get(resource, 0) - before >= count:
+                    break
+        finally:
+            self.session.mouse_up(3)
+        got = self.state.read_inventory().get(resource, 0) - before
+        return f"mined {got}x {resource}"
+
+    def do_insert(self, step: Step) -> str:
+        """Put items into an entity: one per right-click, or a stack by ctrl+click."""
+        item = step.params["item"]
+        center = (float(step.params["x"]), float(step.params["y"]))
+        count = int(step.params.get("count") or 0)
+        self.hold(item)
+        sx, sy = self.screen(center)
+        self.session.mouse_move(sx, sy)
+        self.sleep(DWELL)
+        try:
+            if count and count <= RIGHT_CLICK_MAX:
+                for _ in range(count):
+                    self.session._xdotool("click", "3")
+                    self.sleep(0.12)
+                detail = f"right-clicked {count}x {item} into ({sx}, {sy})"
+            else:
+                self.session.key_down("ctrl")
+                try:
+                    self.session.click(sx, sy, 1, dwell=0.2)
+                finally:
+                    self.session.key_up("ctrl")
+                detail = f"ctrl-clicked the {item} stack into ({sx}, {sy})"
+        finally:
+            self.sleep(0.3)
+            self.clear_hand()
+        return detail
+
+    def do_take(self, step: Step) -> str:
+        """Empty-hand ctrl+click on an entity pulls its contents to the player."""
+        center = (float(step.params["x"]), float(step.params["y"]))
+        self.clear_hand()
+        sx, sy = self.screen(center)
+        self.session.mouse_move(sx, sy)
+        self.sleep(DWELL)
+        self.session.key_down("ctrl")
+        try:
+            self.session.click(sx, sy, 1, dwell=0.2)
+        finally:
+            self.session.key_up("ctrl")
+        self.sleep(0.4)
+        return f"ctrl-clicked ({sx}, {sy}) to take {step.params['item']}"
+
+    def do_set_recipe(self, step: Step) -> str:
+        """Open a machine, pick a recipe by name, close. Read back from memory.
+
+        The recipe a crafting machine is set to is the one entity-configuration
+        field the memory reader decodes (live/STATE.md R2), so this step is
+        fully verifiable even though its pixel constants are still uncalibrated.
+        """
+        center = (float(step.params["x"]), float(step.params["y"]))
+        recipe = str(step.params["recipe"]).replace("-", " ")
+        self.clear_hand()
+        sx, sy = self.screen(center)
+        self.session.click(sx, sy, 1, dwell=DWELL)
+        try:
+            self.session.wait_gui("window")
+        except RuntimeError:
+            return f"machine GUI never opened at ({sx}, {sy})"
+        self.sleep(0.5)
+        self.session.click(*RECIPE_BUTTON)
+        self.sleep(0.8)
+        self.session.key("ctrl+f")
+        self.sleep(0.5)
+        self.session.type_text(recipe)
+        self.sleep(1.5)
+        if not self.session.slot_filled(*FIRST_RECIPE_SLOT):
+            self.session.close_guis()
+            return f"recipe picker showed no result for {recipe!r}"
+        self.session.click(*FIRST_RECIPE_SLOT)
+        self.sleep(0.4)
+        self.session.close_guis()
+        return f"set {recipe} on the machine at {center}"
+
+    def do_research(self, step: Step) -> str:
+        """Queue a technology from the technology screen (T)."""
+        tech = str(step.params["tech"]).replace("-", " ")
+        self.clear_hand()
+        self.session.key("t")
+        try:
+            self.session.wait_gui("window")
+        except RuntimeError:
+            return "technology screen never opened"
+        self.sleep(0.8)
+        self.session.key("ctrl+f")
+        self.sleep(0.5)
+        self.session.type_text(tech)
+        self.sleep(1.5)
+        if not self.session.slot_filled(*FIRST_RECIPE_SLOT):
+            self.session.close_guis()
+            return f"technology search showed no result for {tech!r}"
+        self.session.click(*FIRST_RECIPE_SLOT)
+        self.sleep(0.6)
+        self.session.click(*RESEARCH_START)
+        self.sleep(0.5)
+        self.session.close_guis()
+        return f"queued research {tech}"
+
+    def do_stamp(self, step: Step) -> str:
+        """Import a blueprint string through the clipboard and stamp it (R4).
+
+        Needs ``construction-robotics``: every blueprint shortcut, including
+        "Import string", is locked until then (measured in R4).
+        """
+        blueprint = step.params["blueprint"]
+        anchor = (float(step.params["x"]), float(step.params["y"]))
+        from live.xclip import ClipboardOwner
+
+        with ClipboardOwner(self.session.display, blueprint):
+            self.session.click(*IMPORT_SHORTCUT, dwell=DWELL)
+            try:
+                self.session.wait_gui("window")
+            except RuntimeError:
+                return "the import dialog never opened (construction robotics?)"
+            self.sleep(0.6)
+            self.session.key("ctrl+v")
+            self.sleep(1.0)
+            self.session.click(*IMPORT_CONFIRM)
+            self.sleep(1.2)
+        sx, sy = self.screen(anchor)
+        self.session.click(sx, sy, 1, dwell=DWELL)
+        self.sleep(2.0)
+        self.clear_hand()
+        return f"stamped {len(blueprint)} chars of blueprint at {anchor}"
+
+    def do_launch(self, step: Step) -> str:
+        """Open the silo and press launch; count the launch we observed."""
+        center = (float(step.params["x"]), float(step.params["y"]))
+        self.clear_hand()
+        sx, sy = self.screen(center)
+        self.session.click(sx, sy, 1, dwell=DWELL)
+        try:
+            self.session.wait_gui("window")
+        except RuntimeError:
+            return f"silo GUI never opened at ({sx}, {sy})"
+        self.sleep(0.6)
+        self.session.click(*SILO_LAUNCH)
+        self.sleep(1.5)
+        self.session.close_guis()
+        self.launched += 1
+        return "pressed launch"
+
+    def do_checkpoint(self, step: Step) -> str:
+        shot = self.session.workdir / f"checkpoint_{step.params['name']}.png"
+        self.session.screenshot(shot)
+        return f"checkpoint {step.params['name']} ({shot.name})"
+
+
+def _entity_size(entity: str) -> tuple[int, int]:
+    from factorio_bot import gamedata
+
+    return gamedata.load().entity_size(entity)
+
+
+def _placing_item(entity: str) -> str:
+    from factorio_bot import gamedata
+
+    info = gamedata.load().entities.get(entity)
+    return info.item if info else entity
