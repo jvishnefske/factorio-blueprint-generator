@@ -107,9 +107,10 @@ verified by read-back, `pytest -m slow`):
 | M2 | 71 | 9.5 min | all verified, 100 iron plates |
 | M3 | 172 | 38 min | all verified, first two technologies |
 | M5 | 1769 | 3.2 h | all verified, red science **at the planned rate** |
-| M8 | ~4400 | ~12 h | all verified, blue science at rate, 29-33 technologies, the
-  mall and the first roboport standing |
-| M10 | ~7300 | — | **strands in M9** (see below) |
+| M8 | ~4400-8700 | 12-17 h | all verified: blue science at rate, 33 technologies, the
+  mall built and the first roboport standing |
+| M4 | +~40 | — | all verified: a blueprint stamped and built by construction bots |
+| M10 | ~8900 | — | **strands in M9** (see below) |
 
 Live, through the same engine: boot, tick lock, pose lock, the M0 reader,
 then **walk, tree mining and crafting verified against memory**; the first
@@ -118,21 +119,33 @@ instead" — the compiler had walked onto its own build site), now fixed.
 
 ### The open failure, precisely
 
-M9 strands on a hand craft whose ingredients the compiler *projected* it still
-had. The compiler's stock is a static projection; the factory's item pool is
-shared and dynamic, so after thousands of steps the two disagree. Mining,
-smelting and plates are already immune (they top themselves up, and plates are
-taken from the monitor chest, which is a runtime check). Hand-crafted
-intermediates are not.
+M9 waits for 25 iron plates to show up in the monitor chest and times out.
+The *structure* of the end game works - the mall delivers a `rocket-silo` and
+a `space-platform-starter-pack` onto the bus, the roboports are built, the
+blueprint pipeline runs - but the base never has an iron plate spare for hand
+crafting, so the steps that need plates in hand stall.
 
-The fix is a **runtime repair**, not more compile-time arithmetic: when a
-craft's read-back shows a shortfall, re-derive the shopping list from the
-observed inventory and splice in the steps that fill it. The engine already
-detects the condition precisely (`craft` fails with `item_delta` short), which
-is the hard part; what is missing is a replanning hook. An attempt to
-pre-empt it by re-crafting every intermediate unconditionally just moved the
-failure earlier, which is the evidence that the repair has to be driven by
-observation rather than by the projection.
+What the chase down to this point established (each fixed in turn, each
+visible only by executing the mission):
+
+| cause | symptom |
+|---|---|
+| per-pack smelteries | later science starved; the shared pool drains to the first consumer |
+| unbounded machine input buffers | same, finer grain |
+| no output backpressure | 13 000 spare belts while blue science ran at a third of plan |
+| hardware with no hand route | the mall needed an electric furnace to build electric furnaces |
+| blueprint stamped before a roboport | a field of ghosts nobody could build |
+| power sized per module | 18 MW of factory on a 6 MW plant - and inserters are electric, so machines *starved* rather than merely slowed |
+| steel columns not counted as iron consumers | 5 iron plates each; the base ate every plate it made |
+| ore demand not accumulated | the drills only ever grew for the newest module |
+
+What is left is the same shape as the last two rows: the plate budget for
+*hand* crafting competes with the factory's own consumption, and the compiler
+sizes it with a flat one-plate-per-second allowance instead of from the
+mission's own hand-craft bill. The next step is to total that bill while
+compiling (it is already known - every `craft` step's base materials are
+computed) and size the smeltery from it, plus a runtime repair when a craft's
+read-back still comes up short.
 
 ## Known gaps, in one place
 

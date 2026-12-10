@@ -290,13 +290,20 @@ def test_mine_resource_needs_a_tile():
         live.do_mine_resource(step("mine_resource", resource="coal", count=1))
 
 
-def test_insert_small_counts_use_one_right_click_each():
+def test_insert_uses_the_fast_transfer_that_works_live():
+    """Ctrl+click with a stack held: the only transfer proven on the game.
+
+    One-item-per-right-click did nothing live, so the count on an insert step
+    is a floor the read-back checks, not an amount this controls.
+    """
     state = FakeState(inventory={"coal": 10}, pose=(0.0, 0.0))
     live, session, _ = backend(state=state)
     detail = live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=3))
-    assert session.calls.count(("xdotool", "click", "3")) == 3
-    assert ("key_down", "ctrl") not in session.calls
-    assert "right-clicked 3x coal" in detail
+    assert ("key_down", "ctrl") in session.calls and ("key_up", "ctrl") in session.calls
+    assert ("xdotool", "click", "3") not in session.calls
+    assert "ctrl-clicked" in detail
+    # The cursor is parked on the target before the press, as placement does.
+    assert ("move", *live.screen((2.0, 0.0))) in session.calls
 
 
 def test_insert_large_counts_ctrl_click_the_whole_stack():
@@ -459,3 +466,32 @@ def test_autosave_research_survives_an_oracle_failure(tmp_path, monkeypatch):
     reader = actions.AutosaveResearch(tmp_path, log=logs.append)
     assert reader() is None
     assert any("research read failed" in line for line in logs)
+
+
+def test_settle_pose_releases_movement_keys_and_waits_for_stillness():
+    state = FakeState(pose=(0.0, 0.0))
+    live, session, _ = backend(state=state)
+    moves = iter([(1.0, 0.0), (1.4, 0.0), (1.4, 0.0)])
+    state.pose.read = lambda: next(moves, (1.4, 0.0))
+    where = live.settle_pose()
+    assert where == (1.4, 0.0)
+    for key in ("w", "a", "s", "d"):
+        assert ("key_up", key) in session.calls
+
+
+def test_settle_pose_gives_up_loudly():
+    state = FakeState(pose=(0.0, 0.0))
+    logs: list[str] = []
+    session, st = FakeSession(), state
+    clock = {"t": 0.0}
+    live = actions.LiveBackend(
+        session,
+        st,
+        log=logs.append,
+        sleep=lambda s: clock.__setitem__("t", clock["t"] + s),
+        clock=lambda: clock["t"],
+    )
+    drift = iter(range(100))
+    st.pose.read = lambda: (next(drift) * 1.0, 0.0)
+    live.settle_pose(tries=3)
+    assert any("never settled" in line for line in logs)

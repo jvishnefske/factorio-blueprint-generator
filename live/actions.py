@@ -28,8 +28,9 @@ input sequence, and the facts each sequence depends on:
   frame, and a frame is 50-100 ms under software rendering.
 - **Fast transfer in the world**: ctrl+click an entity with a stack held
   inserts that stack; ctrl+click it with an empty hand takes its contents.
-  Right-click with a stack held inserts one item, which is how an exact small
-  count (fuel, an ore seed) gets in.
+  Both are stack-granular - an *exact* insert count is still an open
+  calibration item (one-item-per-right-click did nothing live), so an insert
+  step's count is a floor the read-back checks, not an amount it controls.
 
 Calibration status, honestly: the sequences for craft, place, rotate, mine,
 insert, take and walk are built from flows already exercised live (R1-R4 and
@@ -62,10 +63,10 @@ IMPORT_CONFIRM = (760, 520)  # import dialog: "Import"
 SILO_LAUNCH = (640, 600)  # rocket silo GUI: launch button
 
 #: Primitives whose pixel constants still need a live calibration pass.
-NEEDS_CALIBRATION = ("set_recipe", "research", "stamp", "launch")
+NEEDS_CALIBRATION = ("set_recipe", "research", "stamp", "launch", "insert-exact-count")
 
-RIGHT_CLICK_MAX = 12  # insert counts up to this go in one item per click
 DWELL = 0.45  # > 2 frame times under llvmpipe
+PLACE_SETTLE = 0.8  # extra dwell after the inventory closes, before a placement
 
 
 def inv_slot_px(index: int) -> tuple[int, int]:
@@ -201,9 +202,32 @@ class LiveBackend:
         return self.state.pose.read()
 
     def screen(self, world: tuple[float, float]) -> tuple[int, int]:
+        """Screen pixel for a world position, from a *settled* pose.
+
+        Every world click is mapped from where the character is, so a pose
+        that is still changing puts the cursor on the wrong tile. Live runs
+        showed exactly that: a placement consumed its item and the chest
+        turned up somewhere else (and once the character itself had wandered
+        onto the build site). Releasing the movement keys and waiting for two
+        agreeing reads costs a fraction of a second.
+        """
         return world_to_screen(
-            self.session.geometry(), self.pose(), world, px_per_tile=self.px_per_tile
+            self.session.geometry(), self.settle_pose(), world, px_per_tile=self.px_per_tile
         )
+
+    def settle_pose(self, tol: float = 0.03, tries: int = 12) -> tuple[float, float]:
+        """Release any held movement key and wait until the pose stops moving."""
+        for key in ("w", "a", "s", "d"):
+            self.session.key_up(key)
+        last = self.pose()
+        for _ in range(tries):
+            self.sleep(0.15)
+            now = self.pose()
+            if abs(now[0] - last[0]) < tol and abs(now[1] - last[1]) < tol:
+                return now
+            last = now
+        self.log(f"[actions] pose never settled (last {last})")
+        return last
 
     # -- housekeeping ------------------------------------------------------
 
@@ -287,6 +311,14 @@ class LiveBackend:
             self.sleep(0.2)
         size = _entity_size(entity)
         sx, sy = self.screen(cursor_point(center, size))
+        # Park the cursor on the target and let the game sample it there for
+        # several frames before pressing. Closing the inventory leaves the
+        # pointer on a slot, and at llvmpipe frame times a click too soon
+        # after the warp registers at that old position - which places the
+        # building next to the character instead of on the target (seen live:
+        # the item was consumed and the read-back found the character).
+        self.session.mouse_move(sx, sy)
+        self.sleep(PLACE_SETTLE)
         self.session.click(sx, sy, 1, dwell=DWELL)
         self.sleep(0.4)
         self.clear_hand()
@@ -358,24 +390,22 @@ class LiveBackend:
         """Put items into an entity: one per right-click, or a stack by ctrl+click."""
         item = step.params["item"]
         center = (float(step.params["x"]), float(step.params["y"]))
-        count = int(step.params.get("count") or 0)
         self.hold(item)
         sx, sy = self.screen(center)
         self.session.mouse_move(sx, sy)
-        self.sleep(DWELL)
+        self.sleep(PLACE_SETTLE)
         try:
-            if count and count <= RIGHT_CLICK_MAX:
-                for _ in range(count):
-                    self.session._xdotool("click", "3")
-                    self.sleep(0.12)
-                detail = f"right-clicked {count}x {item} into ({sx}, {sy})"
-            else:
-                self.session.key_down("ctrl")
-                try:
-                    self.session.click(sx, sy, 1, dwell=0.2)
-                finally:
-                    self.session.key_up("ctrl")
-                detail = f"ctrl-clicked the {item} stack into ({sx}, {sy})"
+            # Ctrl+click with a stack held is the transfer that has actually
+            # been exercised live (the first-plates mission fed a furnace this
+            # way). One-item-per-right-click did nothing on the real game, so
+            # the count is a *floor*: the step verifies that at least `count`
+            # left the inventory and that the entity now holds some.
+            self.session.key_down("ctrl")
+            try:
+                self.session.click(sx, sy, 1, dwell=DWELL)
+            finally:
+                self.session.key_up("ctrl")
+            detail = f"ctrl-clicked the {item} stack into ({sx}, {sy})"
         finally:
             self.sleep(0.3)
             self.clear_hand()

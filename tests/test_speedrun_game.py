@@ -85,7 +85,20 @@ def test_m1_primitives_live(tmp_path):
                 if attempt == 2:
                     raise
                 time.sleep(5)
-        pose = pose_find(session, xi, tick)
+        # The pose lock needs an unobstructed hold in each direction and a
+        # steady host; it occasionally loses every candidate. Retry with a
+        # reposition between attempts rather than failing the whole run.
+        pose = None
+        for attempt in range(3):
+            try:
+                pose = pose_find(session, xi, tick)
+                break
+            except RuntimeError as exc:
+                print(f"[m1-live] pose lock attempt {attempt + 1} failed: {exc}")
+                if attempt == 2:
+                    raise
+                session.hold(key, 2.5)
+                time.sleep(1.5)
         state = State.attach(
             session,
             pose=pose,

@@ -528,7 +528,10 @@ class Compiler:
         cx, cy = self.gd.entity_center(entity, tile[0], tile[1])
         item = self.gd.entities[entity].item if entity in self.gd.entities else entity
         w, h = self.gd.entity_size(entity)
-        self.walk_to(cx, cy, reach=7.0, tol=2.0, stand_off=2.0 + max(w, h) / 2)
+        # Stand well clear and arrive accurately: the walk's tolerance has to
+        # be smaller than the stand-off, or the character can end up on the
+        # build site anyway (its collision then blocks the placement).
+        self.walk_to(cx, cy, reach=7.0, tol=1.0, stand_off=3.0 + max(w, h) / 2)
         params: dict = {"entity": entity, "x": cx, "y": cy, "direction": direction}
         if connected:
             params["connected"] = True
@@ -536,7 +539,10 @@ class Compiler:
             "place",
             params,
             [
-                m.entity_at(entity, cx, cy, 0.6, direction=direction),
+                # Only assert a direction when we asked for one: a chest has
+                # no direction to store, and the memory reader correctly
+                # reports None - which is UNKNOWN, not a pass (seen live).
+                m.entity_at(entity, cx, cy, 0.6, direction=direction or None),
                 m.item_delta(item, at_most=-1),
             ],
             tag=tag,

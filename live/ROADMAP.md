@@ -201,8 +201,9 @@ inserters and pipes (see `live/SPEEDRUN.md`).
 | M5 | 1728 | all verified, 3.1 h modelled, red packs **at the planned rate** |
 | M6 | ~2400 | all verified, green packs at rate |
 | M7 | ~2700 | all verified, crude flowing, chemistry built and configured |
-| M8 | 4430 | **all verified**, 12.4 h modelled, blue packs at rate, 29 technologies |
-| M4, M9, M10 | ~5100 | see `live/runs/sim/` for the latest full-run report |
+| M8 | 4430-8700 | **all verified**, 12-17 h modelled, blue packs at rate, 33 technologies, the mall built and a roboport standing |
+| M4 | +13 | **all verified**: a blueprint stamped and built by construction bots |
+| M9, M10 | 8935 total | **8753 of 8754 attempted steps verified**; strands waiting for iron plates to hand-craft with (`live/runs/sim/m10-offline-run.json`) |
 
 The whole run is about 5100 steps: ~2200 placements, ~390 inserts, ~320 hand crafts,
 ~220 waits, ~180 takes, ~165 resource-mining bursts, ~110 clearings, 40 recipe settings,
@@ -220,18 +221,41 @@ of plan), late hardware with no hand route (an electric furnace needs plastic), 
 needed an electric furnace to build the electric furnaces, and a blueprint stamped before
 any roboport existed to build its ghosts.
 
-### First live run of a compiled mission (2026-12-10)
+### Live runs of a compiled mission (2026-12-10)
 
-M1 compiled against the real map (oracle dump of a fresh seed-424242 save) and run through
-the engine on a real game: boot, tick lock (12 s), pose lock (10 s) and the M0 reader all
-came up, then **walk, tree mining (closed loop on the memory reader) and crafting through
-the search dialog verified**, and the first placement *failed* — with a diagnosis that
-could only come from read-back: "no wooden-chest within 0.6 of (4.5, 4.5) (found character
-instead)". The compiler was walking the character onto its own build site, where its
-collision box blocks the placement. Fixed with a stand-off on every action that hovers a
-tile. Two further attempts hit the pose lock's own sensitivity to CPU contention (tick
-bursts while a simulator run shared the host), which is DESIGN.md lesson 14 showing up
-again: the live runs need the host to themselves.
+Eight `-m game` runs of the compiled M1 mission against a real game, each one compiled
+against the *real* map (oracle dump of a fresh seed-424242 save) and executed through the
+engine. Raw results: `live/runs/m1/m1-live-runs.json`.
+
+**Verified live, by read-back:** boot and intro dismissal, the tick lock, the pose lock,
+the M0 state attach, **walk** (tick-exact mover, checked against the pose sensor), **tree
+mining** (closed loop on the memory entity reader), **crafting** through the character
+screen's recipe search (checked by the inventory delta), and **placement on the exact
+target tile** (checked by the entity reader).
+
+**Found live — five bugs no offline run could have shown:**
+
+1. The compiler walked the character *onto* its own build site; the character's collision
+   blocks the placement. The read-back said it exactly: "no wooden-chest within 0.6 of
+   (4.5, 4.5) (found character instead)". Fixed with a stand-off on every action that
+   hovers a tile.
+2. A placement click issued right after the inventory closes registers at the *old* cursor
+   position (the inventory slot): the item is consumed and the building appears next to the
+   character. Fixed by parking the cursor on the target and letting the game sample it for
+   several frames before pressing (DESIGN.md lesson 1, one layer deeper).
+3. Asserting `direction=0` on a wooden chest is unverifiable — its class stores no
+   direction, so the memory reader returns None and the engine honestly reported the step
+   *unverified*. The compiler now only asserts a direction when it asked for one.
+4. A world click mapped from a *drifting* pose lands on the wrong tile. Fixed by releasing
+   the movement keys and waiting for two agreeing pose reads before mapping any click.
+5. Inserting one item per right-click does nothing on the real game. Switched to the
+   ctrl+click fast transfer that `mission_first_plates` had already proven; an *exact*
+   insert count is now an open calibration item.
+
+**Still open:** the tick and pose locks are flaky run to run (3 of 8 runs lost one of them,
+one of those while a simulator run shared the host — DESIGN.md lesson 14). A multi-hour run
+needs them to re-lock reliably, which is R11's territory. insert, take, rotate and the
+furnace recipe read-back have not yet run live.
 
 ## 7. Method (how we avoid fooling ourselves)
 
