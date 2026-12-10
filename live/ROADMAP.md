@@ -198,15 +198,27 @@ inserters and pipes (see `live/SPEEDRUN.md`).
 | M1 | 31 | all verified, 1.3 min modelled; also **run live** (see below) |
 | M2 | 71 | all verified, 9.5 min modelled, 100 iron plates collected |
 | M3 | 157 | all verified, 38 min modelled, `automation` + `electric-mining-drill` researched |
-| M5 | ~900 | all verified, 2.0 h modelled, red packs on the bus |
-| M6 | ~1950 | all verified, green packs on the bus |
-| M7 | ~2000 | all verified, crude flowing, chemistry built and configured |
-| M8 | ~3900 | blue packs flowing, 29 technologies researched |
-| M4, M9, M10 | 4974 total | see `live/runs/` for the latest full-run report |
+| M5 | 1728 | all verified, 3.1 h modelled, red packs **at the planned rate** |
+| M6 | ~2400 | all verified, green packs at rate |
+| M7 | ~2700 | all verified, crude flowing, chemistry built and configured |
+| M8 | 4430 | **all verified**, 12.4 h modelled, blue packs at rate, 29 technologies |
+| M4, M9, M10 | ~5100 | see `live/runs/sim/` for the latest full-run report |
 
-The whole run is 4974 steps: 2195 placements, 385 inserts, 320 hand crafts, 219 waits,
-179 takes, 165 resource-mining bursts, 107 clearings, 40 recipe settings, 28 researches,
-5 blueprint stamps, 11 checkpoints and one launch.
+The whole run is about 5100 steps: ~2200 placements, ~390 inserts, ~320 hand crafts,
+~220 waits, ~180 takes, ~165 resource-mining bursts, ~110 clearings, 40 recipe settings,
+28 researches, 5 blueprint stamps, 11 checkpoints and one launch.
+
+Each milestone from M5 on ends with a **rate check** (`production_delta` over a 10-minute
+window at 85% of the planned rate), which is the roadmap's "within 15% of plan" exit test
+expressed as a verifiable condition rather than a note.
+
+Six plan-level bugs came out of running it offline, each of which would have cost a live
+evening: a per-pack smeltery that starved the later science (the shared pool drains to the
+first consumer), machines with unbounded input buffers (same cause, finer grain), machines
+with no output backpressure (13 000 spare transport belts while blue science ran at a third
+of plan), late hardware with no hand route (an electric furnace needs plastic), a mall that
+needed an electric furnace to build the electric furnaces, and a blueprint stamped before
+any roboport existed to build its ghosts.
 
 ### First live run of a compiled mission (2026-12-10)
 

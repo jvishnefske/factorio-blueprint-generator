@@ -383,6 +383,9 @@ class Compiler:
         self.lab_sites: list[tuple[float, float]] = []
         self.rocket_modules: list[Module] = []
         self.has_roboport = False
+        # Mining capacity already installed, per resource, so a later
+        # milestone only adds what it is actually short of.
+        self.mining_rate: dict[str, float] = {}
         self.modules: list[Module] = []
         # One steam plant, extended as the factory's draw grows.
         self.power_plant: dict | None = None
@@ -1364,9 +1367,21 @@ class Compiler:
         mod.smelt_recipe = plate
         return mod
 
-    def mining_module(self, resource: str, rate: float, drill: str = "electric-mining-drill"):
-        """Drills on a patch, belted onto the bus. Returns the rate achieved."""
+    def mining_module(self, resource: str, rate: float, drill: str | None = None):
+        """Drills on a patch, belted onto the bus. Returns the rate installed.
+
+        The drill follows the resource: a fluid patch needs a pumpjack, and a
+        mining drill refuses to go down on one at all. Capacity already
+        installed for this resource counts, so asking twice does not build
+        twice.
+        """
         minable = self.gd.minables[resource]
+        if drill is None:
+            drill = "pumpjack" if minable.category == "basic-fluid" else "electric-mining-drill"
+        have = self.mining_rate.get(resource, 0.0)
+        if have >= rate - 1e-9:
+            return have
+        rate -= have
         per_drill = self.gd.drills[drill]["mining_speed"] / minable.mining_time
         per_drill *= max(1.0, minable.results[0].amount if minable.results else 1.0)
         count = max(1, int(math.ceil(rate / per_drill)))
@@ -1392,16 +1407,18 @@ class Compiler:
         for tile in tiles:
             self.place(drill, tile, connected=True, tag=f"drill-{resource}")
         self.layout_gaps.append(name)
+        installed = have + count * per_drill
+        self.mining_rate[resource] = installed
         self.modules.append(
             Module(
                 name=name,
                 entities=[],
                 layout_complete=False,
                 outputs={resource: count * per_drill},
-                note=f"{count}x {drill} on {resource} ({count * per_drill:.2f}/s)",
+                note=f"{count}x {drill} on {resource} (+{count * per_drill:.2f}/s)",
             )
         )
-        return count * per_drill
+        return installed
 
     def power_module(self, watts: float) -> None:
         """Grow the steam plant until it can serve `watts`, fuelled off the bus.
@@ -1643,7 +1660,7 @@ class Compiler:
         """
         self._milestone = "M7"
         crude = plan.factory.raw_inputs.get("crude-oil", 10.0)
-        self.mining_module("crude-oil", crude, drill="pumpjack")
+        self.mining_module("crude-oil", crude)
         self.wait_for([m.researched("oil-processing")], timeout=900.0, poll=15.0)
         self.researched.add("oil-processing")
         self.research_available(plan, {"automation-science-pack", "logistic-science-pack"})
