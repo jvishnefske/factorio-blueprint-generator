@@ -1728,6 +1728,11 @@ class Compiler:
             inputs=frozenset({*PLATES, "iron-ore", "copper-ore", "coal", "stone", "water"}),
             machine_overrides=self.smelter_overrides(),
         )
+        # The mall is the first thing to need stone (concrete for the silo), so
+        # its raw inputs get their own drills - nothing before it mined any.
+        for ore, ore_rate in sorted(self.ore_needs([mall]).items()):
+            if ore != FUEL:
+                self.mining_module(ore, ore_rate)
         self.power_module(self.power_for([mall, *self.rocket_modules]))
         self.build_module(mall, near=(chest[0] - 60, chest[1] + 40))
         # A roboport has to exist before any module is stamped rather than
