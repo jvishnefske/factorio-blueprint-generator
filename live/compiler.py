@@ -381,6 +381,7 @@ class Compiler:
         self.furnace_pool: dict[str, list[tuple[float, float]]] = {}
         self.smelteries: dict[str, Module] = {}
         self.lab_sites: list[tuple[float, float]] = []
+        self.rocket_modules: list[Module] = []
         self.modules: list[Module] = []
         # One steam plant, extended as the factory's draw grows.
         self.power_plant: dict | None = None
@@ -1675,6 +1676,60 @@ class Compiler:
             plan,
             {"automation-science-pack", "logistic-science-pack", "chemical-science-pack"},
         )
+        self.build_mall(plan)
+
+    def build_mall(self, plan) -> Module:
+        """Build what the rest of the run needs and hands cannot make.
+
+        By this point the hardware itself is machine-only (an electric furnace
+        needs advanced circuits, which need plastic), and the blueprint
+        pipeline needs a roboport before a stamped module can ever be built.
+        So the rocket modules are *planned* here, the mall is sized to produce
+        what they are built from plus the roboports, the silo and the launch
+        cargo, and a roboport goes down as soon as there is one.
+        """
+        chest = self.bus_chest()
+        self.rocket_modules = self.plan_rocket_modules()
+        hardware: dict[str, int] = {"roboport": 2}
+        for mod in self.rocket_modules:
+            for item, count in self.module_items(mod).items():
+                hardware[item] = hardware.get(item, 0) + count
+        targets = {item: count / 1800.0 for item, count in self.machine_only(hardware).items()}
+        targets["rocket-silo"] = 1 / 3600.0
+        targets[LAUNCH_CARGO] = 1 / 3600.0
+        self.notes.append(f"mall builds: {sorted(targets)}")
+        mall = self.fluid_module(
+            "mall",
+            targets,
+            inputs=frozenset({*PLATES, "iron-ore", "copper-ore", "coal", "stone", "water"}),
+        )
+        self.power_module(self.power_for([mall, *self.rocket_modules]))
+        self.build_module(mall, near=(chest[0] - 60, chest[1] + 40))
+        # A roboport has to exist before any module is stamped rather than
+        # hand-placed, and its *coverage* is not modelled offline: a live run
+        # needs one within range of every stamped block.
+        self.obtain("roboport", 1, timeout=7200.0)
+        tile = self.sites.reserve(4, 4, near=(chest[0] + 6, chest[1] + 6))
+        self.clear_block(tile[0], tile[1], 4, 4)
+        self.place("roboport", tile, connected=True, tag="roboport")
+        self.layout_gaps.append("roboport-coverage")
+        return mall
+
+    def plan_rocket_modules(self) -> list[Module]:
+        """Plan (do not build) a module per solid rocket-part ingredient."""
+        recipe = self.gd.recipes["rocket-part"]
+        parts = self.gd.silos["rocket-silo"]["rocket_parts_required"]
+        rate = parts / 1800.0
+        return [
+            self.module_from_target(
+                f"rocket-{ingredient.name}",
+                ingredient.name,
+                rate * ingredient.amount,
+                inputs=frozenset({*PLATES, "sulfuric-acid", "plastic-bar"}),
+            )
+            for ingredient in recipe.ingredients
+            if not self.gd.is_fluid(ingredient.name)
+        ]
 
     # -- M4 (late, by necessity): the blueprint pipeline -------------------
 
@@ -1690,11 +1745,7 @@ class Compiler:
         if "construction-robotics" not in self.researched:
             self.notes.append("M4 skipped: construction-robotics is not in the goal set")
             return
-        self.acquire({"roboport": 1})
         chest = self.bus_chest()
-        tile = self.sites.reserve(4, 4, near=(chest[0] + 6, chest[1] + 6))
-        self.clear_block(tile[0], tile[1], 4, 4)
-        self.place("roboport", tile, connected=True, tag="roboport")
         demo = Module(
             name="bp-demo",
             entities=[Entity(name="stone-furnace", x=1.0 + 2 * i, y=1.0) for i in range(10)],
@@ -1722,36 +1773,8 @@ class Compiler:
         packs = {"automation-science-pack", "logistic-science-pack", "chemical-science-pack"}
         self.research_available(plan, packs)
         chest = self.bus_chest()
-        parts = self.gd.silos["rocket-silo"]["rocket_parts_required"]
-        recipe = self.gd.recipes["rocket-part"]
-        # One rocket's worth of each part ingredient, at a rate that finishes
-        # the rocket in about half an hour.
-        rate = parts / 1800.0
-        mods = [
-            self.module_from_target(
-                f"rocket-{ingredient.name}",
-                ingredient.name,
-                rate * ingredient.amount,
-                inputs=frozenset({*PLATES, "sulfuric-acid", "plastic-bar"}),
-            )
-            for ingredient in recipe.ingredients
-            if not self.gd.is_fluid(ingredient.name)
-        ]
-        hardware: dict[str, int] = {}
-        for mod in mods:
-            for item, count in self.module_items(mod).items():
-                hardware[item] = hardware.get(item, 0) + count
-        mall_targets = {item: count / 1800.0 for item, count in self.machine_only(hardware).items()}
-        mall_targets["rocket-silo"] = 1 / 3600.0
-        mall_targets[LAUNCH_CARGO] = 1 / 3600.0
-        self.notes.append(f"mall: {sorted(mall_targets)}")
-        mall = self.fluid_module(
-            "mall",
-            mall_targets,
-            inputs=frozenset({*PLATES, "iron-ore", "copper-ore", "coal", "stone", "water"}),
-        )
-        self.power_module(self.power_for([mall, *mods]))
-        self.build_module(mall, near=(chest[0] - 60, chest[1] + 40))
+        mods = self.rocket_modules or self.plan_rocket_modules()
+        self.power_module(self.power_for(mods))
         for mod in mods:
             self.build_module(mod, near=(chest[0] + 60, chest[1] + 40))
         self.checkpoint(
