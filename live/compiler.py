@@ -1297,12 +1297,27 @@ class Compiler:
             resources=self.gd.planet_resources(self.cfg.planet),
         )
 
+    def smelter_overrides(self) -> dict[str, str]:
+        """Force smelting onto stone furnaces in a module we must build by hand.
+
+        At full tech the LP picks the electric furnace, which needs advanced
+        circuits, which need plastic - so the mall that is supposed to *make*
+        machine-only hardware would itself need machine-only hardware. A stone
+        furnace is five hand-mined stone and crafts the same recipes.
+        """
+        return {
+            name: "stone-furnace"
+            for name, recipe in self.gd.recipes.items()
+            if recipe.category == "smelting"
+        }
+
     def fluid_module(
         self,
         name: str,
         targets: dict[str, float],
         inputs: frozenset[str] = frozenset(),
         categories: tuple[str, ...] | None = None,
+        machine_overrides: dict[str, str] | None = None,
     ) -> Module:
         """A module the layout engine cannot route: the fluid chains.
 
@@ -1317,6 +1332,7 @@ class Compiler:
             targets,
             inputs=inputs,
             resources=self.gd.planet_resources(self.cfg.planet),
+            machine_overrides=machine_overrides,
         )
         if sol.status != "optimal":
             raise CompileError(f"{name}: LP {sol.status}")
@@ -1702,6 +1718,7 @@ class Compiler:
             "mall",
             targets,
             inputs=frozenset({*PLATES, "iron-ore", "copper-ore", "coal", "stone", "water"}),
+            machine_overrides=self.smelter_overrides(),
         )
         self.power_module(self.power_for([mall, *self.rocket_modules]))
         self.build_module(mall, near=(chest[0] - 60, chest[1] + 40))
