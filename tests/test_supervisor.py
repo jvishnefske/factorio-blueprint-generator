@@ -4,6 +4,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from factorio_bot import gamedata  # noqa: E402
@@ -384,6 +386,29 @@ def test_observe_and_extra_failures_do_not_kill_the_report(tmp_path):
     assert "extra_error" in json.loads((tmp_path / "r.json").read_text())
     world.observe_error = True
     assert sup._observe() is None
+
+
+def test_an_interrupted_run_still_writes_a_truthful_report(tmp_path):
+    world = World({"stone-furnace": 2})
+    original = world.do_place
+
+    def do_place(step):
+        if step.id == "m1-0002-place":
+            raise KeyboardInterrupt
+        return original(step)
+
+    world.do_place = do_place
+    steps = [place_step(), place_step("m1-0002-place", x=9.0)]
+    mission = m.Mission(name="t", steps=steps)
+    engine = Engine(world, journal=tmp_path / "journal.jsonl", log=quiet, sleep=quiet)
+    sup = sv.Supervisor(engine, mission, log=quiet, report_path=tmp_path / "report.json")
+    with pytest.raises(KeyboardInterrupt):
+        sup.run()
+    report = json.loads((tmp_path / "report.json").read_text())
+    assert report["complete"] is False
+    assert report["verified_steps"] == 1
+    assert report["stopped_at"] == "m1-0002-place"
+    assert report["stop_reason"] == "interrupted by the operator"
 
 
 # -- a game that dies -------------------------------------------------------------

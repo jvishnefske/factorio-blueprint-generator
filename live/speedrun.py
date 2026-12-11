@@ -401,6 +401,9 @@ def cmd_run(args) -> int:
         )
         outcome = supervisor.run(resume=True)
         say(f"[speedrun] {outcome.summary()}")
+    except KeyboardInterrupt:
+        say(f"[speedrun] interrupted; the report so far is in {report_path}")
+        return 130
     finally:
         rig.close()
         try:

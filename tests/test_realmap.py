@@ -89,3 +89,72 @@ def test_m2_on_the_real_map_executes_in_the_simulator(tmp_path):
     bad = [(r.step_id, r.detail) for r in report.results if r.status != "verified"]
     assert not bad, bad[:5]
     assert world.inventory.get("iron-plate", 0) >= 100
+
+
+# -- the first steam plant, on the real shoreline --------------------------------
+
+
+def m3_plant():
+    mission = compile_real("M3")
+    placed = {}
+    for step in mission.steps:
+        if step.kind == "place" and step.milestone == "M3":
+            placed.setdefault(step.params["entity"], []).append(step)
+    return mission, placed
+
+
+def test_the_steam_plant_is_connected_by_the_prototypes_fluid_ports():
+    """Pump -> pipe -> boiler -> engine, by the 2.0.77 connection positions.
+
+    pump (1x1, north): output to the tile south of it. Boiler (3x2) facing
+    south: water ports at the west/east ends of its north row, steam out of
+    the middle of its south side. Engine (3x5 vertical): ports at both ends.
+    The first plan had no pipe and gaps between all three.
+    """
+    _mission, placed = m3_plant()
+    pump = placed["offshore-pump"][0].params
+    pipe = placed["pipe"][0].params
+    boiler = placed["boiler"][0].params
+    engine = placed["steam-engine"][0].params
+    # pump output: one tile south of the pump
+    assert (pipe["x"], pipe["y"]) == (pump["x"], pump["y"] + 1)
+    # boiler turned south (8): west water port is the tile at (cx-2, cy-0.5)
+    assert boiler["direction"] == 8
+    assert (boiler["x"] - 2, boiler["y"] - 0.5) == (pipe["x"], pipe["y"])
+    # boiler steam outlet: the tile at (cx, cy+1.5), which is the engine's
+    # northmost tile (its north port is at (ex, ey-2))
+    assert (boiler["x"], boiler["y"] + 1.5) == (engine["x"], engine["y"] - 2)
+
+
+def test_the_steam_plant_stands_on_land_with_water_north_of_the_pump():
+    terrain = real_map()
+    _mission, placed = m3_plant()
+    pump = placed["offshore-pump"][0].params
+    px, py = int(pump["x"] // 1), int(pump["y"] // 1)
+    assert (pump["x"], pump["y"]) == (px + 0.5, py + 0.5)  # a 1x1 building
+    assert (px, py - 1) in terrain.water and (px, py - 2) in terrain.water
+    seen: set = set()
+    for name in ("offshore-pump", "pipe", "boiler", "steam-engine", "lab", "small-electric-pole"):
+        for step in placed[name]:
+            tiles = set(footprint(GD, name, step.params["x"], step.params["y"]))
+            assert not (tiles & terrain.water), f"{step.id} is in the water"
+            assert not (tiles & seen), f"{step.id} overlaps another building"
+            seen |= tiles
+
+
+def test_one_pole_powers_both_the_engine_and_the_lab():
+    _mission, placed = m3_plant()
+    reach = GD.poles["small-electric-pole"]["supply_area"]
+    engine = set(footprint(GD, "steam-engine", *xy(placed["steam-engine"][0])))
+    lab = set(footprint(GD, "lab", *xy(placed["lab"][0])))
+
+    def covers(pole, tiles):
+        px, py = xy(pole)
+        return any(abs(tx + 0.5 - px) <= reach and abs(ty + 0.5 - py) <= reach for tx, ty in tiles)
+
+    poles = placed["small-electric-pole"]
+    assert any(covers(p, engine) and covers(p, lab) for p in poles)
+
+
+def xy(step):
+    return (step.params["x"], step.params["y"])

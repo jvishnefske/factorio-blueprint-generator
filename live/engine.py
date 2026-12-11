@@ -323,6 +323,7 @@ class Engine:
         mission: Mission,
         resume: bool = False,
         on_step=None,
+        before_step=None,
     ) -> RunReport:
         """Execute a whole mission. `resume` skips steps a journal already verified."""
         mission.validate()
@@ -357,6 +358,8 @@ class Engine:
                     continue
 
             self.log(f"[engine] {step.describe()}")
+            if before_step is not None:
+                before_step(step)
             result = self.run_step(step)
             report.results.append(result)
             if on_step is not None:

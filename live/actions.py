@@ -57,19 +57,27 @@ INV_PITCH = 31
 INV_COLUMNS = 10
 FIRST_RECIPE_SLOT = (668, 272)  # first result with the crafting search active
 RECIPE_BUTTON = (560, 250)  # machine GUI: the recipe-select button
-RESEARCH_START = (960, 620)  # technology screen: "Start research"
+RESEARCH_START = (390, 348)  # technology screen: "Start research" (measured live)
+TECH_SEARCH = (425, 378)  # technology screen: the list's search button
+TECH_FIRST_RESULT = (70, 425)  # first tile of the (filtered) technology list
+TECH_RESULT_PITCH = 54  # tiles are 54 px apart
+TECH_CANDIDATES = 4  # search results to try before giving up
+RESEARCH_CONFIRM = 400.0  # seconds to wait for an autosave that shows the research
 IMPORT_SHORTCUT = (1185, 690)  # shortcut bar: "Import string"
 IMPORT_CONFIRM = (760, 520)  # import dialog: "Import"
 SILO_LAUNCH = (640, 600)  # rocket silo GUI: launch button
 
 #: Primitives whose pixel constants still need a live calibration pass.
-NEEDS_CALIBRATION = ("set_recipe", "research", "stamp", "launch")
+NEEDS_CALIBRATION = ("set_recipe", "stamp", "launch")
 
 DWELL = 0.45  # > 2 frame times under llvmpipe
 PLACE_SETTLE = 0.8  # extra dwell after the inventory closes, before a placement
 DROP_HOLD = 0.09  # seconds the drop key stays down: longer than one frame
 DROP_GAP = 0.11  # and up for as long again, so every press is its own event
 INSERT_ROUNDS = 4  # re-count and top up this many times before giving up
+CRAFT_STALL = 45.0  # seconds without a new item before a craft wait gives up
+MINE_STALL = 6.0  # seconds without a new item before a resource tile counts as empty
+RESOURCE_REACH = 2.5  # tiles; the character's resource reach is 2.7
 
 
 def inv_slot_px(index: int) -> tuple[int, int]:
@@ -116,6 +124,8 @@ class AutosaveResearch:
         #: The last full progress dump (research, production, launch count,
         #: game tick), or None before the first autosave has been read.
         self.progress: dict | None = None
+        #: Wall-clock time the autosave behind `progress` was written.
+        self.progress_time = 0.0
 
     def newest_autosave(self) -> Path | None:
         saves = sorted(
@@ -146,6 +156,7 @@ class AutosaveResearch:
             self.log(f"[actions] research read failed: {exc}")
             return self._state
         self.progress = db
+        self.progress_time = seen[1]
         self._seen = seen
         self._state = (frozenset(db.get("researched", ())), db.get("current"))
         self._last = now
@@ -174,9 +185,11 @@ class LiveBackend:
         log=print,
         sleep=time.sleep,
         clock=time.monotonic,
+        wall=time.time,
     ):
         self.sleep = sleep  # injectable so the unit tests do not really wait
         self.clock = clock
+        self.wall = wall  # wall-clock time, comparable with a save file's mtime
         self.session = session
         self.state = state
         self.mover = mover
@@ -318,8 +331,13 @@ class LiveBackend:
         """Craft through the character screen's recipe search (live-validated)."""
         item = step.params["item"]
         count = int(step.params["count"])
-        name = (step.params.get("recipe") or item).replace("-", " ")
-        clicks = max(1, count)
+        recipe = step.params.get("recipe") or item
+        name = recipe.replace("-", " ")
+        # One click is one *craft*, and a craft can make several items (two
+        # cables, two belts): clicking once per item would spend twice the
+        # plates the plan budgeted.
+        clicks = max(1, -(-count // _result_amount(recipe, item)))
+        before = self.state.read_inventory().get(item, 0)
         self.session.key("e")
         self.session.wait_gui("window")
         self.sleep(0.5)
@@ -334,7 +352,28 @@ class LiveBackend:
             self.session.click(*FIRST_RECIPE_SLOT)
             self.sleep(0.25)
         self.session.close_guis()
-        return f"queued {clicks}x {name}"
+        return self._await_crafted(item, before, count, clicks, float(step.timeout or 600.0))
+
+    def _await_crafted(self, item: str, before: int, count: int, clicks: int, timeout: float):
+        """Wait for the hand-crafting queue to deliver, watching the inventory.
+
+        Queueing is instant and crafting is not (a science pack takes five
+        seconds). Reading back straight after the clicks fails the step, and
+        the retry queues the whole order a second time.
+        """
+        deadline = self.clock() + timeout
+        last, last_change = before, self.clock()
+        while self.clock() < deadline:
+            now = self.state.read_inventory().get(item, 0)
+            if now - before >= count:
+                return f"crafted {now - before}x {item} ({clicks} crafts)"
+            if now != last:
+                last, last_change = now, self.clock()
+            elif self.clock() - last_change > CRAFT_STALL:
+                break  # nothing has come out for a long time: the queue is stuck or empty
+            self.sleep(0.5)
+        got = self.state.read_inventory().get(item, 0) - before
+        return f"queued {clicks} crafts of {item} but only {got}/{count} arrived"
 
     def do_place(self, step: Step) -> str:
         entity = step.params["entity"]
@@ -405,29 +444,64 @@ class LiveBackend:
         return f"still something at ({sx}, {sy}) after {timeout:.0f}s"
 
     def do_mine_resource(self, step: Step) -> str:
-        """Hold right-click on a resource tile until the count has risen."""
+        """Hold right-click on resource tiles until the count has risen.
+
+        The tile the mission names is where to *start*. A tile at the edge of
+        a patch can hold a dozen ore: live, a 13-ore order emptied one at 12
+        and then held the button on bare ground until the timeout, twice. So
+        the tiles within reach are read from memory, and when one stops
+        yielding the cursor moves on to the next.
+        """
         resource = step.params["resource"]
         count = int(step.params["count"])
-        center = (float(step.params.get("x", 0.0)), float(step.params.get("y", 0.0)))
         if "x" not in step.params:
             raise BackendError("mine_resource needs the tile to mine (x, y)")
+        center = (float(step.params["x"]), float(step.params.get("y", 0.0)))
         before = self.state.read_inventory().get(resource, 0)
-        timeout = float(step.timeout or 120.0)
+        deadline = self.clock() + float(step.timeout or 120.0)
         self.clear_hand()
-        sx, sy = self.screen(center)
-        self.session.mouse_move(sx, sy)
-        self.sleep(DWELL)
-        self.session.mouse_down(3)
-        try:
-            deadline = self.clock() + timeout
-            while self.clock() < deadline:
-                self.sleep(0.5)
-                if self.state.read_inventory().get(resource, 0) - before >= count:
-                    break
-        finally:
-            self.session.mouse_up(3)
+        tried = 0
+        for tile in self.resource_tiles(resource, center):
+            if self.clock() >= deadline:
+                break
+            tried += 1
+            sx, sy = self.screen(tile)
+            self.session.mouse_move(sx, sy)
+            self.sleep(DWELL)
+            self.session.mouse_down(3)
+            try:
+                last = self.state.read_inventory().get(resource, 0)
+                last_change = self.clock()
+                while self.clock() < deadline:
+                    self.sleep(0.5)
+                    now = self.state.read_inventory().get(resource, 0)
+                    if now - before >= count:
+                        return f"mined {now - before}x {resource} from {tried} tile(s)"
+                    if now != last:
+                        last, last_change = now, self.clock()
+                    elif self.clock() - last_change > MINE_STALL:
+                        break  # this tile is empty (or was never reachable)
+            finally:
+                self.session.mouse_up(3)
         got = self.state.read_inventory().get(resource, 0) - before
-        return f"mined {got}x {resource}"
+        return f"mined {got}/{count}x {resource} from {tried} tile(s)"
+
+    def resource_tiles(
+        self, resource: str, center: tuple[float, float]
+    ) -> list[tuple[float, float]]:
+        """Tiles of `resource` the character can mine from where it stands.
+
+        The requested tile first, then the others within reach, nearest to it
+        first - read from memory, so a tile that has been mined out is simply
+        no longer in the list on the next call.
+        """
+        here = self.pose()
+        seen = self.state.entities_near(here[0], here[1], RESOURCE_REACH)
+        tiles = sorted(
+            {(e.x, e.y) for e in seen if e.name == resource},
+            key=lambda t: (t[0] - center[0]) ** 2 + (t[1] - center[1]) ** 2,
+        )
+        return tiles or [center]
 
     def do_insert(self, step: Step) -> str:
         """Put `count` of an item into an entity - that many, not a stackful.
@@ -543,28 +617,62 @@ class LiveBackend:
         return f"set {recipe} on the machine at {center}"
 
     def do_research(self, step: Step) -> str:
-        """Queue a technology from the technology screen (T)."""
-        tech = str(step.params["tech"]).replace("-", " ")
-        self.clear_hand()
-        self.session.key("t")
-        try:
-            self.session.wait_gui("window")
-        except RuntimeError:
-            return "technology screen never opened"
-        self.sleep(0.8)
-        self.session.key("ctrl+f")
-        self.sleep(0.5)
-        self.session.type_text(tech)
-        self.sleep(1.5)
-        if not self.session.slot_filled(*FIRST_RECIPE_SLOT):
+        """Queue a technology from the technology screen (T), and confirm it.
+
+        The screen's search matches substrings, so the first result is not
+        necessarily the technology asked for: "automation" lists the science
+        pack, Automation, Automation 2 and Automation 3 (measured live,
+        live/runs/m3/gui-probes.json). The only way to know which one a click
+        started is to ask the game, so each candidate is started and then
+        checked against what the next autosave says the labs are on.
+        """
+        tech = str(step.params["tech"])
+        name = tech.replace("-", " ")
+        timeout = float(step.params.get("confirm_timeout", RESEARCH_CONFIRM))
+        detail = f"no search result for {name!r}"
+        for index in range(TECH_CANDIDATES):
+            self.clear_hand()
+            self.session.key("t")
+            try:
+                self.session.wait_gui("window")
+            except RuntimeError:
+                return "technology screen never opened"
+            self.sleep(0.8)
+            self.session.click(*TECH_SEARCH)
+            self.sleep(0.6)
+            self.session.type_text(name)
+            self.sleep(1.5)
+            slot = (TECH_FIRST_RESULT[0] + index * TECH_RESULT_PITCH, TECH_FIRST_RESULT[1])
+            if not self.session.slot_filled(*slot):
+                self.session.close_guis()
+                return detail
+            started = self.wall()
+            self.session.click(*slot)
+            self.sleep(0.6)
+            self.session.click(*RESEARCH_START)
+            self.sleep(0.5)
             self.session.close_guis()
-            return f"technology search showed no result for {tech!r}"
-        self.session.click(*FIRST_RECIPE_SLOT)
-        self.sleep(0.6)
-        self.session.click(*RESEARCH_START)
-        self.sleep(0.5)
-        self.session.close_guis()
-        return f"queued research {tech}"
+            verdict = self._await_research(tech, started, timeout)
+            detail = f"result {index + 1} for {name!r}: {verdict}"
+            if not verdict.startswith("other:"):
+                return detail
+        return detail
+
+    def _await_research(self, tech: str, started: float, timeout: float) -> str:
+        """What the game says the labs are doing, from an autosave after `started`."""
+        refresh = getattr(self.research, "refresh", None)
+        if refresh is None:
+            return "queued (no research reader attached: unverifiable)"
+        deadline = self.clock() + timeout
+        while self.clock() < deadline:
+            got = refresh()
+            if got is not None and getattr(self.research, "progress_time", 0.0) > started:
+                done, current = got
+                if current == tech or tech in done:
+                    return f"confirmed ({'researching' if current == tech else 'researched'})"
+                return f"other: the labs are on {current!r}"
+            self.sleep(10.0)
+        return f"queued, but no autosave confirmed it within {timeout:.0f}s"
 
     def do_stamp(self, step: Step) -> str:
         """Import a blueprint string through the clipboard and stamp it (R4).
@@ -645,6 +753,15 @@ class LiveBackend:
 def _identity(entity) -> tuple[str, float, float]:
     """What makes an observed entity "the same one" across two reads."""
     return (entity.name, round(entity.x, 3), round(entity.y, 3))
+
+
+def _result_amount(recipe: str, item: str) -> int:
+    """How many of `item` one craft of `recipe` yields (1 when unknown)."""
+    from factorio_bot import gamedata
+
+    info = gamedata.load().recipes.get(recipe)
+    amount = info.result_amount(item) if info else 0
+    return max(1, int(amount or 1))
 
 
 def _entity_size(entity: str) -> tuple[int, int]:

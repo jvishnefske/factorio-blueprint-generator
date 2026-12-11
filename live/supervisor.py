@@ -294,6 +294,7 @@ class Supervisor:
         self.log = log
         self.outcome = Outcome(mission=mission.name, total_steps=len(mission.steps))
         self._per_step: dict[str, int] = {}
+        self._current: str | None = None  # the step the engine is on right now
         self._since_health = 0
         self._last_of: dict[str, str] = {}
         for step in mission.steps:
@@ -315,7 +316,11 @@ class Supervisor:
             self.outcome.first_tick = now
         self.outcome.last_tick = now
 
+    def _before_step(self, step: Step) -> None:
+        self._current = step.id
+
     def _on_step(self, step: Step, result: StepResult) -> None:
+        self._current = None
         self.outcome.results[step.id] = result
         self._note_tick()
         if result.status == VERIFIED:
@@ -515,8 +520,31 @@ class Supervisor:
         self._note_tick()
         if resume:
             self._adopt_journal()
+        try:
+            self._loop(resume)
+        except KeyboardInterrupt:
+            # An operator's Ctrl-C still gets a truthful report: what was
+            # verified up to this point, and that the run did not finish.
+            self.outcome.stopped_at = self._current or "(between steps)"
+            self.outcome.stop_reason = "interrupted by the operator"
+            self.outcome.finished = time.time()
+            self.write_report()
+            self.log(f"[supervisor] {self.outcome.summary()}")
+            raise
+        self._note_tick()
+        view = self._observe()
+        if view is not None:
+            self.outcome.rockets_launched = view.rockets_launched
+        self.outcome.finished = time.time()
+        self.write_report()
+        self.log(f"[supervisor] {self.outcome.summary()}")
+        return self.outcome
+
+    def _loop(self, resume: bool) -> None:
         while True:
-            report: RunReport = self.engine.run(self.mission, resume=resume, on_step=self._on_step)
+            report: RunReport = self.engine.run(
+                self.mission, resume=resume, on_step=self._on_step, before_step=self._before_step
+            )
             resume = True  # every later round continues from the journal
             if report.aborted_at is None:
                 self.outcome.stopped_at = None
@@ -531,11 +559,3 @@ class Supervisor:
                 self.outcome.stopped_at = step.id
                 self.log(f"[supervisor] giving up at {step.id}: {self.outcome.stop_reason}")
                 break
-        self._note_tick()
-        view = self._observe()
-        if view is not None:
-            self.outcome.rockets_launched = view.rockets_launched
-        self.outcome.finished = time.time()
-        self.write_report()
-        self.log(f"[supervisor] {self.outcome.summary()}")
-        return self.outcome

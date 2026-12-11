@@ -203,13 +203,65 @@ def test_hold_refuses_when_memory_says_the_item_is_not_there():
 # -- primitives ----------------------------------------------------------------
 
 
-def test_craft_searches_the_recipe_and_clicks_the_result():
-    live, session, _ = backend()
-    detail = live.do_craft(step("craft", item="stone-furnace", count=2))
+def crafting_state(item, per_read=1, start=0, after_reads=0):
+    """A FakeState whose inventory gains `per_read` of `item` on each read,
+    once `after_reads` reads have gone by - a crafting queue delivering."""
+    state = FakeState(inventory={item: start} if start else {})
+    real = state.read_inventory
+    seen = {"n": 0}
+
+    def read():
+        seen["n"] += 1
+        if seen["n"] > after_reads + 1:  # the first read is the "before"
+            state.inventory[item] = state.inventory.get(item, 0) + per_read
+        return real()
+
+    state.read_inventory = read
+    return state
+
+
+def test_craft_searches_the_recipe_clicks_and_waits_for_the_items():
+    state = crafting_state("stone-furnace")
+    live, session, _ = backend(state=state)
+    detail = live.do_craft(step("craft", item="stone-furnace", count=2, timeout=60.0))
     assert ("type", "stone furnace") in session.calls
     assert session.calls.count(("click", *actions.FIRST_RECIPE_SLOT, 1)) == 2
-    assert "queued 2x stone furnace" in detail
+    assert "crafted 2x stone-furnace (2 crafts)" in detail
     assert ("close_guis",) in session.calls
+
+
+def test_craft_clicks_once_per_craft_not_once_per_item():
+    """A craft of copper cable makes two. Thirty clicks for thirty cables
+    would have spent thirty plates where the plan budgeted fifteen."""
+    state = crafting_state("copper-cable", per_read=2)
+    live, session, _ = backend(state=state)
+    detail = live.do_craft(step("craft", item="copper-cable", count=30, timeout=60.0))
+    assert session.calls.count(("click", *actions.FIRST_RECIPE_SLOT, 1)) == 15
+    assert "crafted 30x copper-cable (15 crafts)" in detail
+    assert actions._result_amount("copper-cable", "copper-cable") == 2
+    assert actions._result_amount("no-such-recipe", "x") == 1
+
+
+def test_craft_waits_out_a_slow_queue_instead_of_failing_the_read_back():
+    """The items arrive seconds after the clicks; the step must still be
+    reported as crafted, or the engine's retry queues the order again."""
+    state = crafting_state("automation-science-pack", after_reads=20)
+    live, _, _ = backend(state=state)
+    detail = live.do_craft(step("craft", item="automation-science-pack", count=3, timeout=600.0))
+    assert "crafted 3x" in detail
+
+
+def test_craft_reports_a_queue_that_never_delivers():
+    live, session, _ = backend(state=FakeState(inventory={}))
+    detail = live.do_craft(step("craft", item="stone-furnace", count=2, timeout=600.0))
+    assert "only 0/2 arrived" in detail
+
+
+def test_craft_wait_is_bounded_by_the_step_timeout():
+    state = crafting_state("iron-gear-wheel", after_reads=10**9)
+    live, _, _ = backend(state=state)
+    detail = live.do_craft(step("craft", item="iron-gear-wheel", count=1, timeout=5.0))
+    assert "only 0/1 arrived" in detail
 
 
 def test_craft_reports_an_empty_search_instead_of_clicking():
@@ -311,6 +363,67 @@ def test_mine_resource_stops_once_the_count_has_risen():
     )
     assert ("down", 3) in session.calls and ("up", 3) in session.calls
     assert "iron-ore" in detail
+
+
+def test_mine_resource_moves_to_the_next_tile_when_one_runs_dry():
+    """Live: an edge tile held 12 ore, the order was 13, and the button stayed
+    down on bare ground until the timeout. The next tile in reach has more."""
+    ore = [
+        EntityView(ptr=1, cls="ResourceEntity", name="iron-ore", x=1.5, y=0.5),
+        EntityView(ptr=2, cls="ResourceEntity", name="iron-ore", x=1.5, y=1.5),
+        EntityView(ptr=3, cls="ResourceEntity", name="coal", x=0.5, y=1.5),
+        EntityView(ptr=4, cls="ResourceEntity", name="iron-ore", x=9.5, y=9.5),  # out of reach
+    ]
+    state = FakeState(inventory={}, entities=ore, pose=(0.5, 0.5))
+    live, session, _ = backend(state=state)
+    assert live.resource_tiles("iron-ore", (1.5, 0.5)) == [(1.5, 0.5), (1.5, 1.5)]
+
+    yields = {(1.5, 0.5): 2, (1.5, 1.5): 50}  # ore left in each tile
+    where = {"tile": None}
+    real_move = session.mouse_move
+
+    def mouse_move(x, y):
+        real_move(x, y)
+        for tile in yields:
+            if live.screen(tile) == (x, y):
+                where["tile"] = tile
+
+    session.mouse_move = mouse_move
+    real_read = state.read_inventory
+    held = {"down": False}
+    session.mouse_down = lambda b: held.__setitem__("down", True)
+    session.mouse_up = lambda b: held.__setitem__("down", False)
+
+    def read():
+        tile = where["tile"]
+        if held["down"] and tile is not None and yields[tile] > 0:
+            yields[tile] -= 1
+            state.inventory["iron-ore"] = state.inventory.get("iron-ore", 0) + 1
+        return real_read()
+
+    state.read_inventory = read
+    detail = live.do_mine_resource(
+        step("mine_resource", resource="iron-ore", count=5, x=1.5, y=0.5, timeout=120.0)
+    )
+    assert "mined 5x iron-ore from 2 tile(s)" in detail
+    assert yields == {(1.5, 0.5): 0, (1.5, 1.5): 47}
+    assert held["down"] is False
+
+
+def test_mine_resource_reports_a_patch_that_is_out_of_ore():
+    ore = [EntityView(ptr=1, cls="ResourceEntity", name="iron-ore", x=1.5, y=0.5)]
+    state = FakeState(inventory={}, entities=ore, pose=(0.5, 0.5))
+    live, session, _ = backend(state=state)
+    detail = live.do_mine_resource(
+        step("mine_resource", resource="iron-ore", count=5, x=1.5, y=0.5, timeout=600.0)
+    )
+    assert "mined 0/5x iron-ore from 1 tile(s)" in detail
+    assert ("up", 3) in session.calls
+
+
+def test_resource_tiles_falls_back_to_the_requested_tile():
+    live, _, _ = backend(state=FakeState(pose=(0.0, 0.0)))
+    assert live.resource_tiles("coal", (3.5, 4.5)) == [(3.5, 4.5)]
 
 
 def test_mine_resource_needs_a_tile():
@@ -423,13 +536,87 @@ def test_set_recipe_reports_a_machine_gui_that_never_opened():
     assert "never opened" in detail
 
 
+class FakeResearch:
+    """A scripted research reader: each refresh() is the next autosave's answer."""
+
+    def __init__(self, answers, times=None):
+        self.answers = list(answers)
+        self.times = list(times or [])
+        self.progress_time = 0.0
+        self.progress = None
+        self.refreshes = 0
+
+    def refresh(self):
+        self.refreshes += 1
+        if not self.answers:
+            return None
+        done, current = self.answers.pop(0)
+        self.progress_time = self.times.pop(0) if self.times else 1e12
+        return (frozenset(done), current)
+
+    def __call__(self):
+        return None
+
+
 def test_research_opens_the_tech_screen_and_starts_it():
     live, session, _ = backend()
     detail = live.do_research(step("research", tech="electric-mining-drill"))
     assert ("key", "t") in session.calls
+    assert ("click", *actions.TECH_SEARCH, 1) in session.calls
     assert ("type", "electric mining drill") in session.calls
+    assert ("click", *actions.TECH_FIRST_RESULT, 1) in session.calls
     assert ("click", *actions.RESEARCH_START, 1) in session.calls
-    assert "queued research" in detail
+    assert "unverifiable" in detail  # no reader attached: said, not assumed
+
+
+def test_research_is_confirmed_from_what_the_game_says_the_labs_are_on():
+    research = FakeResearch([((), "automation")])
+    live, session, _ = backend(research=research)
+    detail = live.do_research(step("research", tech="automation"))
+    assert "result 1 for 'automation': confirmed (researching)" in detail
+    assert session.calls.count(("key", "t")) == 1
+
+
+def test_research_tries_the_next_search_result_when_the_first_was_another_tech():
+    """Searching "automation" also lists Automation 2: if the labs turn out
+    to be on that, the next result is started instead."""
+    research = FakeResearch([((), "automation-2"), ((), "automation")])
+    live, session, _ = backend(research=research)
+    detail = live.do_research(step("research", tech="automation"))
+    assert "result 2 for 'automation': confirmed" in detail
+    second = (
+        actions.TECH_FIRST_RESULT[0] + actions.TECH_RESULT_PITCH,
+        actions.TECH_FIRST_RESULT[1],
+    )
+    assert ("click", *second, 1) in session.calls
+
+
+def test_research_accepts_a_technology_that_already_finished():
+    live, _, _ = backend(research=FakeResearch([(("automation",), None)]))
+    assert "confirmed (researched)" in live.do_research(step("research", tech="automation"))
+
+
+def test_research_ignores_an_autosave_older_than_the_click():
+    """An autosave written before the click cannot know about it."""
+    research = FakeResearch([((), None), ((), "automation")], times=[50.0, 500.0])
+    live, _, _ = backend(research=research, wall=lambda: 100.0)
+    detail = live.do_research(step("research", tech="automation"))
+    assert "confirmed" in detail and research.refreshes == 2
+
+
+def test_research_reports_when_no_autosave_confirms_in_time():
+    live, _, _ = backend(research=FakeResearch([]))
+    detail = live.do_research(step("research", tech="automation", confirm_timeout=30.0))
+    assert "no autosave confirmed it within 30s" in detail
+
+
+def test_research_reports_an_empty_search_and_a_screen_that_never_opened():
+    session = FakeSession(slot_filled=False)
+    live, _, _ = backend(session=session)
+    assert "no search result" in live.do_research(step("research", tech="nonsense"))
+    session = FakeSession(gui_states=["fail"])
+    live, _, _ = backend(session=session)
+    assert "never opened" in live.do_research(step("research", tech="automation"))
 
 
 def test_checkpoint_takes_a_screenshot(tmp_path):

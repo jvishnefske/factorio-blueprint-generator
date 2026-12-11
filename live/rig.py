@@ -110,7 +110,9 @@ class LiveRig:
             precheck=self.suite.precheck,
         )
         if self.want_research and self.research is None:
-            self.research = AutosaveResearch(game_dir, log=self.log)
+            # Rate limit well under the autosave interval: a dump only happens
+            # when a *new* autosave exists, so this just bounds the latency.
+            self.research = AutosaveResearch(game_dir, min_interval=20.0, log=self.log)
         self.backend = LiveBackend(
             self.session,
             self.state,

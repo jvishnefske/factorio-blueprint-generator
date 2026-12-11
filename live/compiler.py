@@ -1183,25 +1183,22 @@ class Compiler:
         self.wait_for([m.researched("electronics")], timeout=300.0, poll=10.0)
         self.researched.add("electronics")
 
-        # Power: pump on the shore, boiler, engine. Coal by hand for now.
-        shore = self._shore_site()
-        kit = {"offshore-pump": 1, "boiler": 1, "steam-engine": 1, "small-electric-pole": 5}
+        # Power: pump on the shore, a pipe, boiler, engine. Coal by hand for now.
+        plant = self.steam_plant_layout(self._shore_site())
+        kit = {
+            "offshore-pump": 1,
+            "pipe": 1,
+            "boiler": 1,
+            "steam-engine": 1,
+            "small-electric-pole": len(plant["poles"]),
+        }
         self.supply(kit)
-        pump_tile = shore
-        pump = self.place("offshore-pump", pump_tile, tag="power")
-        boiler_tile = (shore[0] + 3, shore[1])
-        self.clear_block(boiler_tile[0], boiler_tile[1], 3, 2)
-        self.sites.reserve_tiles(
-            (boiler_tile[0] + i, boiler_tile[1] + j) for i in range(3) for j in range(2)
-        )
-        boiler = self.place("boiler", boiler_tile, tag="power")
-        engine_tile = (shore[0] + 7, shore[1])
-        self.clear_block(engine_tile[0], engine_tile[1], 3, 5)
-        self.sites.reserve_tiles(
-            (engine_tile[0] + i, engine_tile[1] + j) for i in range(3) for j in range(5)
-        )
-        self.place("steam-engine", engine_tile, tag="power")
-        self.power_plant = {"shore": shore, "next_x": engine_tile[0] + 4, "pump": pump}
+        pump = self.place("offshore-pump", plant["pump"], tag="power")
+        self.place("pipe", plant["pipe"], tag="power")
+        boiler = self.place("boiler", plant["boiler"], direction=plant["boiler_dir"], tag="power")
+        self.place("steam-engine", plant["engine"], tag="power")
+        shore = plant["pump"]
+        self.power_plant = {"shore": shore, "next_x": plant["lab"][0] + 5, "pump": pump}
         self.power_capacity = self.gd.generator_power("steam-engine")
         self.ensure_fuel(40)
         self.insert(boiler, FUEL, 40)
@@ -1209,13 +1206,8 @@ class Compiler:
 
         # The lab: crafting one is what triggers the red science pack tech.
         self.supply({"lab": 1})
-        lab_tile = self.sites.reserve(3, 3, near=(engine_tile[0] + 6, engine_tile[1]))
-        self.clear_block(lab_tile[0], lab_tile[1], 3, 3)
-        lab = self.place("lab", lab_tile, tag="lab")
-        for i in range(4):  # poles from the engine to the lab
-            pole_tile = self.sites.reserve(
-                1, 1, near=(engine_tile[0] + 2 + 2 * i, engine_tile[1] + 1), pad=0
-            )
+        lab = self.place("lab", plant["lab"], tag="lab")
+        for pole_tile in plant["poles"]:
             self.place("small-electric-pole", pole_tile, tag="pole")
         self.wait_for([m.researched("automation-science-pack")], timeout=300.0, poll=10.0)
         self.researched.add("automation-science-pack")
@@ -1231,21 +1223,68 @@ class Compiler:
             [m.researched("automation"), m.researched("electric-mining-drill")],
         )
 
+    #: Footprint of the first steam plant relative to the pump tile (0, 0),
+    #: which has water to its north: everything else is south and east of it.
+    STEAM_PLANT_W = 9
+    STEAM_PLANT_H = 8
+
     def _shore_site(self) -> tuple[int, int]:
-        """A land tile touching water with room beside it for a steam plant."""
-        for tile in sorted(self.terrain.water):
-            for dx, dy in ((1, 0), (0, 1), (-1, 0), (0, -1)):
-                cand = (tile[0] + dx, tile[1] + dy)
-                if cand in self.terrain.water:
-                    continue
-                if not self.sites.is_free(cand[0], cand[1], 12, 6, avoid_resources=True):
-                    continue
-                self.sites.reserve_tiles(
-                    (cand[0] + i, cand[1] + j) for i in range(2) for j in range(2)
-                )
-                self.clear_block(cand[0], cand[1], 2, 2)
-                return cand
-        raise CompileError("no shoreline with room for a steam plant")
+        """The pump tile of a steam plant: land, water to the north, room south.
+
+        The offshore pump is a 1x1 building on a ground tile that needs water
+        on the tile it faces (and the one beyond); with the default rotation it
+        faces north and hands its water to the tile south of it. So the plant
+        hangs south of a north shore, and the whole block has to be land that
+        nobody else has claimed.
+        """
+        water = self.terrain.water
+        candidates = sorted(
+            (t for t in water if (t[0], t[1] + 1) not in water),
+            key=lambda t: (t[0] - self.pos[0]) ** 2 + (t[1] - self.pos[1]) ** 2,
+        )
+        for wx, wy in candidates:
+            pump = (wx, wy + 1)
+            if (wx, wy - 1) not in water:
+                continue  # one row of water is a pond's edge, not a shore
+            if not self.sites.is_free(
+                pump[0], pump[1], self.STEAM_PLANT_W, self.STEAM_PLANT_H, avoid_resources=True
+            ):
+                continue
+            self.sites.reserve_tiles(
+                (pump[0] + i, pump[1] + j)
+                for i in range(self.STEAM_PLANT_W)
+                for j in range(self.STEAM_PLANT_H)
+            )
+            self.clear_block(pump[0], pump[1], self.STEAM_PLANT_W, self.STEAM_PLANT_H)
+            return pump
+        raise CompileError("no north shore with room for a steam plant south of it")
+
+    def steam_plant_layout(self, pump: tuple[int, int]) -> dict:
+        """Where every piece of the first steam plant goes, as top-left tiles.
+
+        Derived from the prototypes' fluid connections (2.0.77), not from how
+        the pieces look side by side - the first plan put pump, boiler and
+        engine in a row with gaps and no pipe, which connects nothing:
+
+        - pump (1x1, facing north): output on its south side;
+        - a pipe on the tile south of the pump turns the water east;
+        - boiler (3x2) turned to face *south*: its water connections are then
+          on the west and east ends of its northern row, so the west one meets
+          the pipe; its steam leaves from the middle of the south side;
+        - steam engine (3x5, vertical) directly south of the boiler: its north
+          connection is the tile under the boiler's steam outlet;
+        - a pole beside the engine whose supply area also reaches the lab.
+        """
+        px, py = pump
+        return {
+            "pump": (px, py),
+            "pipe": (px, py + 1),
+            "boiler": (px + 1, py + 1),  # tiles x+1..x+3, y+1..y+2
+            "boiler_dir": 8,
+            "engine": (px + 1, py + 3),  # tiles x+1..x+3, y+3..y+7
+            "poles": [(px + 4, py + 5), (px + 4, py + 3)],
+            "lab": (px + 6, py + 4),  # tiles x+6..x+8, y+4..y+6
+        }
 
     # -- modules: a blueprint's worth of entities with a home on the map ---
 

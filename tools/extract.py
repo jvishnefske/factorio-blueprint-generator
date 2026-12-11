@@ -13,8 +13,19 @@ import sys
 _SKIP_SECTIONS = {"recipe", "technology", "fluid"}
 
 
-def _tiles(collision_box, axis):
-    lo, hi = collision_box[0][axis], collision_box[1][axis]
+def _tiles(proto, axis):
+    """Footprint of a prototype along one axis, in tiles.
+
+    The prototype's own ``tile_width``/``tile_height`` wins when present: the
+    offshore pump's collision box is 1.2 x 1.35 (it reaches over the water),
+    which rounds up to 2x2, but the game places it on a 1x1 grid - and a
+    placement aimed at the center of a 2x2 would hover a tile corner.
+    """
+    explicit = proto.get(("tile_width", "tile_height")[axis])
+    if explicit:
+        return int(explicit)
+    box = proto["collision_box"]
+    lo, hi = box[0][axis], box[1][axis]
     return math.ceil(hi - lo)
 
 
@@ -206,8 +217,8 @@ def extract(raw):
                 "fuel_categories": source.get(
                     "fuel_categories", ["chemical"] if source.get("type") == "burner" else []
                 ),
-                "width": _tiles(proto["collision_box"], 0),
-                "height": _tiles(proto["collision_box"], 1),
+                "width": _tiles(proto, 0),
+                "height": _tiles(proto, 1),
                 "fluid_ports": _fluid_ports(proto),
                 "fixed_recipe": proto.get("fixed_recipe"),
             }
@@ -250,8 +261,8 @@ def extract(raw):
         poles[name] = {
             "supply_area": proto["supply_area_distance"],
             "wire_reach": proto["maximum_wire_distance"],
-            "width": _tiles(proto["collision_box"], 0),
-            "height": _tiles(proto["collision_box"], 1),
+            "width": _tiles(proto, 0),
+            "height": _tiles(proto, 1),
         }
     out["poles"] = poles
 
@@ -293,8 +304,8 @@ def extract(raw):
             "speed": proto.get("researching_speed", 1),
             "inputs": proto.get("inputs", []),
             "energy_usage": _watts(proto.get("energy_usage")),
-            "width": _tiles(proto["collision_box"], 0),
-            "height": _tiles(proto["collision_box"], 1),
+            "width": _tiles(proto, 0),
+            "height": _tiles(proto, 1),
         }
     out["labs"] = labs
 
@@ -379,8 +390,8 @@ def extract(raw):
             entry = {
                 "section": section,
                 "item": place_result_items[name],
-                "width": _tiles(proto["collision_box"], 0),
-                "height": _tiles(proto["collision_box"], 1),
+                "width": _tiles(proto, 0),
+                "height": _tiles(proto, 1),
             }
             spec = _minable(proto)
             if spec:
@@ -408,8 +419,8 @@ def extract(raw):
             "energy_usage": _watts(proto.get("energy_usage")),
             "fuel_categories": source.get("fuel_categories", []),
             "module_slots": proto.get("module_slots", 0) or 0,
-            "width": _tiles(proto["collision_box"], 0),
-            "height": _tiles(proto["collision_box"], 1),
+            "width": _tiles(proto, 0),
+            "height": _tiles(proto, 1),
             "output_offset": proto.get("vector_to_place_result", [0, 0]),
         }
     out["drills"] = drills
@@ -425,8 +436,8 @@ def extract(raw):
             "fuel_categories": source.get("fuel_categories", []),
             "input_fluid": (proto.get("fluid_box") or {}).get("filter"),
             "output_fluid": (proto.get("output_fluid_box") or {}).get("filter"),
-            "width": _tiles(proto["collision_box"], 0),
-            "height": _tiles(proto["collision_box"], 1),
+            "width": _tiles(proto, 0),
+            "height": _tiles(proto, 1),
         }
     out["boilers"] = boilers
 
@@ -439,8 +450,8 @@ def extract(raw):
             "effectivity": proto.get("effectivity", 1),
             "maximum_temperature": proto.get("maximum_temperature", 165),
             "minimum_temperature": box.get("minimum_temperature", 0),
-            "width": _tiles(proto["collision_box"], 0),
-            "height": _tiles(proto["collision_box"], 1),
+            "width": _tiles(proto, 0),
+            "height": _tiles(proto, 1),
         }
     out["generators"] = generators
 
@@ -448,8 +459,8 @@ def extract(raw):
         name: {
             "pumping_speed": proto.get("pumping_speed", 0),
             "fluid": (proto.get("fluid_box") or {}).get("filter", "water"),
-            "width": _tiles(proto["collision_box"], 0),
-            "height": _tiles(proto["collision_box"], 1),
+            "width": _tiles(proto, 0),
+            "height": _tiles(proto, 1),
         }
         for name, proto in raw.get("offshore-pump", {}).items()
     }
@@ -457,8 +468,8 @@ def extract(raw):
     out["solar_panels"] = {
         name: {
             "production": _watts(proto.get("production")),
-            "width": _tiles(proto["collision_box"], 0),
-            "height": _tiles(proto["collision_box"], 1),
+            "width": _tiles(proto, 0),
+            "height": _tiles(proto, 1),
         }
         for name, proto in raw.get("solar-panel", {}).items()
     }
@@ -473,8 +484,8 @@ def extract(raw):
             "energy_usage": _watts(proto.get("energy_usage")),
             "active_energy_usage": _watts(proto.get("active_energy_usage")),
             "module_slots": proto.get("module_slots", 0) or 0,
-            "width": _tiles(proto["collision_box"], 0),
-            "height": _tiles(proto["collision_box"], 1),
+            "width": _tiles(proto, 0),
+            "height": _tiles(proto, 1),
         }
         for name, proto in raw.get("rocket-silo", {}).items()
     }

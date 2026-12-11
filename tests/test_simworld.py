@@ -202,7 +202,10 @@ def test_drill_cannot_be_placed_off_its_resource():
 def test_offshore_pump_must_touch_water():
     world = sw.SimWorld(inventory={"offshore-pump": 2})
     clear(world, -6, -6, 6, 6)
-    assert "must touch water" in act(world, "place", entity="offshore-pump", x=2.0, y=2.0)
+    # The pump sits on a 1x1 grid (the prototype's own tile size), so its
+    # center is a tile center.
+    assert GD.entity_size("offshore-pump") == (1, 1)
+    assert "must touch water" in act(world, "place", entity="offshore-pump", x=2.5, y=2.5)
     shore = max(sorted(world.map.water))
     center = GD.entity_center("offshore-pump", shore[0] + 1, shore[1])
     world.x, world.y = center
