@@ -403,3 +403,46 @@ def test_suite_release_keys_lets_go_of_every_movement_key():
     suite = make_suite(clock, FakeTick(clock))
     suite.release_keys()
     assert sorted(suite.session.released) == ["a", "ctrl", "d", "s", "shift", "w"]
+
+
+# -- the scan's own filters (live/ticksensor.py) ---------------------------------
+
+
+def test_scan_accepts_a_bursty_tick_that_a_rate_band_would_reject():
+    """A loaded host: 0.25 s with 2 ticks, then a catch-up. Over the scan's
+    window the counter still simply moved - which is all the scan asks."""
+    import numpy as np
+
+    from live import ticksensor as ts
+
+    prev = np.array([1000.0, 1000.0, 1000.0, 1000.0])
+    cur = np.array([1002.0, 1060.0, 1000.0, 1900.0])  # crawl, normal, frozen, absurd
+    assert ts.advanced_mask(prev, cur, 1.0).tolist() == [True, True, False, False]
+    # the old 15-90/s band would have dropped the crawling (real) mirror
+    assert not (ts.RATE_LO_HZ <= (1002.0 - 1000.0) / 1.0 <= ts.RATE_HI_HZ)
+
+
+def test_scan_pause_filter_wants_frozen_then_counting():
+    import numpy as np
+
+    from live import ticksensor as ts
+
+    p0 = np.array([500.0, 500.0, 500.0, np.nan])
+    p1 = np.array([500.0, 507.0, 500.0, 500.0])  # tick, frame counter, dead cell, garbage
+    run = np.array([530.0, 540.0, 500.0, 530.0])
+    assert ts.pause_mask(p0, p1, run).tolist() == [True, False, False, False]
+
+
+def test_tick_cluster_is_the_largest_agreeing_group():
+    import numpy as np
+
+    from live import ticksensor as ts
+
+    addrs = np.array([10, 20, 30, 40, 50, 60], dtype=np.int64)
+    vals = np.array([7000.0, 7000.0, 7000.0, 14000.0, 14000.0, np.nan])
+    cluster, value = ts.tick_cluster(addrs, vals)
+    assert cluster.tolist() == [10, 20, 30] and value == 7000.0
+    lone, value = ts.tick_cluster(addrs[:2], np.array([1.0, 2.0]))
+    assert len(lone) == 0 and value is None
+    none, value = ts.tick_cluster(addrs[:1], np.array([np.nan]))
+    assert len(none) == 0 and value is None

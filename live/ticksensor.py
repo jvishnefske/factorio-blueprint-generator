@@ -50,10 +50,54 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 # Raw int32 counter interpretation (scale 1.0: value == ticks).
 TICK_ENC = Encoding("int32", "i", "<i4", 4, 1.0)
-# Plausible tick rate band while refining (UPS can sag under llvmpipe).
+# Plausible tick rate band for a *running* sensor (UPS can sag under llvmpipe).
 RATE_LO_HZ = 15.0
 RATE_HI_HZ = 90.0
 MAX_TICK = 2**31 - 1
+
+# The band the SCAN accepts is much wider, on purpose. On a shared host the
+# simulation runs in bursts (nothing for a few hundred ms, then a catch-up),
+# and a scan that demanded 15-90 ticks/s over each 0.25 s window threw the
+# real mirrors away: five scans in a row kept 3-14 candidates out of ~1500,
+# none of them the tick (live, load average 14-25 from other jobs). Rate was
+# never what identifies the tick anyway. What does: it freezes exactly when
+# the menu pauses the simulation, runs again afterwards, and ~140 cells agree
+# on its value. So the scan only asks "did it move, and not absurdly fast".
+SCAN_LO_HZ = 1.0
+SCAN_HI_HZ = 400.0
+SCAN_WINDOW_S = 1.0  # long enough to span a burst
+MIN_CLUSTER = 3  # agreeing cells before a value is believed to be the tick
+
+
+def advanced_mask(prev, cur, elapsed: float, lo_hz: float = SCAN_LO_HZ, hi_hz: float = SCAN_HI_HZ):
+    """Candidates whose value rose by a plausible number of ticks in `elapsed`."""
+    delta = cur - prev
+    return np.isfinite(cur) & (delta >= max(1.0, elapsed * lo_hz)) & (delta <= elapsed * hi_hz)
+
+
+def pause_mask(v_pause0, v_pause1, v_run):
+    """Frozen across the pause, and counting again after it.
+
+    Frame and render counters keep moving while the menu is up; anything that
+    stays frozen after the menu closes was not the simulation's clock either.
+    """
+    return np.isfinite(v_pause0) & (v_pause0 == v_pause1) & (v_run - v_pause1 >= 1.0)
+
+
+def tick_cluster(addrs, values, min_size: int = MIN_CLUSTER):
+    """(addresses, value) of the largest group of cells holding the same value.
+
+    Real tick mirrors all hold the same number at one instant. Returns
+    (empty array, None) when no group reaches `min_size`.
+    """
+    finite = np.isfinite(values)
+    if not finite.any():
+        return addrs[:0], None
+    uniq, counts = np.unique(values[finite], return_counts=True)
+    best = int(np.argmax(counts))
+    if counts[best] < min_size:
+        return addrs[:0], None
+    return addrs[values == uniq[best]], uniq[best]
 
 
 @dataclass
@@ -172,7 +216,7 @@ class TickSensor:
         with stopped(pid):
             snap_a = snapshot_all(mem_fd, regions)
         wall0 = time.monotonic()
-        time.sleep(0.6)
+        time.sleep(SCAN_WINDOW_S)
         elapsed = time.monotonic() - wall0
         with stopped(pid):
             cands = diff_against(
@@ -180,8 +224,8 @@ class TickSensor:
                 snap_a,
                 (TICK_ENC,),
                 sign=+1,
-                lo=elapsed * RATE_LO_HZ,
-                hi=elapsed * RATE_HI_HZ,
+                lo=max(1.0, elapsed * SCAN_LO_HZ),
+                hi=elapsed * SCAN_HI_HZ,
                 max_coord=MAX_TICK,
                 min_val=0.0,
             )
@@ -189,33 +233,31 @@ class TickSensor:
         addrs, vals = cands[TICK_ENC.name]
         log(f"[tick] pass 1: {len(addrs)} candidates after {elapsed:.2f}s")
 
-        # timed refinement: delta must keep tracking elapsed wall time
+        # refinement: it must keep counting (see SCAN_LO_HZ for why not "at 60/s")
         for i in range(refine_passes):
             if len(addrs) == 0:
                 raise RuntimeError("tick scan lost all candidates")
             wall0 = time.monotonic()
-            time.sleep(0.25 + 0.2 * i)
+            time.sleep(SCAN_WINDOW_S)
             elapsed = time.monotonic() - wall0
             cur = read_values(mem_fd, addrs, TICK_ENC)
-            delta = cur - vals
-            keep = (
-                np.isfinite(cur) & (delta >= elapsed * RATE_LO_HZ) & (delta <= elapsed * RATE_HI_HZ)
-            )
+            keep = advanced_mask(vals, cur, elapsed)
             addrs, vals = addrs[keep], cur[keep]
             log(f"[tick] refine {i + 1}: {len(addrs)} candidates")
+        if len(addrs) == 0:
+            raise RuntimeError("tick scan lost all candidates")
 
         # pause discriminator: simulation freezes, rendering does not
         pause()
-        time.sleep(0.8)  # menu opening animation / input latency
+        time.sleep(1.2)  # menu opening animation / input latency / a slow frame
         v_pause0 = read_values(mem_fd, addrs, TICK_ENC)
-        time.sleep(0.6)
+        time.sleep(0.8)
         v_pause1 = read_values(mem_fd, addrs, TICK_ENC)
-        frozen = np.isfinite(v_pause0) & (v_pause0 == v_pause1)
         unpause()
-        time.sleep(0.6)
+        time.sleep(SCAN_WINDOW_S)
         v_run = read_values(mem_fd, addrs, TICK_ENC)
-        advancing = frozen & (v_run - v_pause1 >= 0.5 * 0.6 * RATE_LO_HZ)
-        n_frame_counters = int(len(addrs) - frozen.sum())
+        advancing = pause_mask(v_pause0, v_pause1, v_run)
+        n_frame_counters = int(len(addrs) - (np.isfinite(v_pause0) & (v_pause0 == v_pause1)).sum())
         addrs, vals = addrs[advancing], v_run[advancing]
         log(
             f"[tick] pause check: {len(addrs)} frozen-then-advancing "
@@ -228,9 +270,9 @@ class TickSensor:
         # largest equal-value cluster from one consistent (stopped) read
         with stopped(pid):
             final_vals = read_values(mem_fd, addrs, TICK_ENC)
-        values, counts = np.unique(final_vals[np.isfinite(final_vals)], return_counts=True)
-        best_val = values[np.argmax(counts)]
-        cluster = addrs[final_vals == best_val]
+        cluster, best_val = tick_cluster(addrs, final_vals)
+        if best_val is None:
+            raise RuntimeError("no group of cells agrees on a tick value")
         log(f"[tick] value cluster: {len(cluster)} mirrors at tick={int(best_val)}")
 
         sensor = cls(

@@ -35,8 +35,8 @@ from live.state import CONTROLLER_CHARACTER_OFF, ENT_POS_OFF, FIXED_SCALE
 
 # Plausible simulation rates. The game targets 60 UPS; under software
 # rendering it sags, and an autosave stalls it for a moment.
-RATE_LO_HZ = 10.0
-RATE_HI_HZ = 120.0
+RATE_LO_HZ = 5.0
+RATE_HI_HZ = 240.0
 
 MIRROR_QUORUM = 3  # cells that must agree before one is trusted as the tick
 
@@ -88,13 +88,23 @@ def tick_rate(tick, sample_s: float = 0.5, sleep=time.sleep, clock=time.monotoni
     return (k1 - k0) / (t1 - t0)
 
 
-def tick_healthy(tick, sample_s: float = 0.5, sleep=time.sleep, clock=time.monotonic) -> bool:
-    """True when the counter is advancing at a rate a running game could have."""
-    try:
-        rate = tick_rate(tick, sample_s, sleep=sleep, clock=clock)
-    except (OSError, struct.error):
-        return False
-    return RATE_LO_HZ <= rate <= RATE_HI_HZ
+def tick_healthy(
+    tick, sample_s: float = 0.5, sleep=time.sleep, clock=time.monotonic, tries: int = 3
+) -> bool:
+    """True when the counter is advancing at a rate a running game could have.
+
+    Sampled up to `tries` times: on a busy host the simulation stalls for a
+    few hundred milliseconds and catches up, and one unlucky window is not a
+    dead sensor.
+    """
+    for _ in range(tries):
+        try:
+            rate = tick_rate(tick, sample_s, sleep=sleep, clock=clock)
+        except (OSError, struct.error):
+            return False
+        if RATE_LO_HZ <= rate <= RATE_HI_HZ:
+            return True
+    return False
 
 
 def acquire_tick(
