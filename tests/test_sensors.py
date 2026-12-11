@@ -271,6 +271,105 @@ def test_suite_ensure_relocks_the_tick_in_place(monkeypatch):
     assert suite.relocks == 1
 
 
+class MirrorMemory:
+    """addr -> ticks/second; a dead cell reads 0 forever."""
+
+    def __init__(self, clock, rates):
+        self.clock = clock
+        self.rates = rates
+
+    def read_at(self, addr):
+        rate = self.rates.get(addr)
+        if rate is None:
+            return None
+        return int(5000 + self.clock.now * rate) if rate else 0
+
+
+def mirror_suite(clock, rates, mirrors):
+    tick = FakeTick(clock, ups=0.0)
+    tick.addr = mirrors[0]
+    tick.mirrors = list(mirrors)
+    mem = MirrorMemory(clock, rates)
+    suite = sensors.SensorSuite(
+        session=FakeGuiSession(),
+        tick=tick,
+        pose=sensors.CharacterPose(character_memory(0, 0).read, 0x1000),
+        state=FakeState(),
+        find_tick=lambda session: (_ for _ in ()).throw(AssertionError("no rescan expected")),
+        sleep=clock.sleep,
+        clock=clock,
+        log=lambda *_: None,
+        read_at=mem.read_at,
+    )
+    return suite, tick
+
+
+def test_promote_mirror_moves_to_the_largest_group_still_counting(monkeypatch):
+    """The live failure: the first mirror was freed and read 0; the rest ran on."""
+    clock = FakeClock()
+    rates = {0x10: 0.0, 0x20: 60.0, 0x30: 60.0, 0x40: 60.0, 0x50: 30.0, 0x60: None}
+    suite, tick = mirror_suite(clock, rates, [0x10, 0x20, 0x30, 0x40, 0x50, 0x60])
+    assert suite.promote_mirror() is True
+    assert tick.addr == 0x20
+    assert tick.mirrors == [0x20, 0x30, 0x40]
+    assert suite.promotions == 1
+
+
+def test_promote_mirror_fails_when_nothing_counts():
+    clock = FakeClock()
+    suite, tick = mirror_suite(clock, {0x10: 0.0, 0x20: 0.0}, [0x10, 0x20])
+    assert suite.promote_mirror() is False
+    assert tick.addr == 0x10
+    suite.tick.mirrors = [0x10]
+    assert suite.promote_mirror() is False  # no other mirror to ask
+
+
+def test_ensure_prefers_a_live_mirror_over_a_rescan(monkeypatch):
+    clock = FakeClock()
+    suite, tick = mirror_suite(clock, {0x10: 0.0, 0x20: 60.0, 0x30: 60.0}, [0x10, 0x20, 0x30])
+    monkeypatch.setattr(FakeTick, "by_addr", {0x20: 60.0})
+    assert suite.ensure() is True
+    assert tick.addr == 0x20
+    assert suite.relocks == 0 and suite.promotions == 1
+
+
+def test_precheck_is_cheap_when_the_tick_moves_and_repairs_when_it_does_not(monkeypatch):
+    clock = FakeClock()
+    healthy = make_suite(clock, FakeTick(clock, ups=60.0))
+    assert healthy.precheck() is True
+    assert clock.now < 0.1  # one short sample, no full health pass
+    suite, tick = mirror_suite(clock, {0x10: 0.0, 0x20: 60.0}, [0x10, 0x20])
+    monkeypatch.setattr(FakeTick, "by_addr", {0x20: 60.0})
+    assert suite.precheck() is True
+    assert tick.addr == 0x20
+
+
+def test_tick_alive_is_false_when_the_read_faults():
+    clock = FakeClock()
+    suite = make_suite(clock, FakeTick(clock))
+
+    def boom():
+        raise OSError("gone")
+
+    suite.tick.read = boom
+    assert suite.tick_alive() is False
+
+
+def test_default_mirror_read_uses_the_tick_sensors_memory_handle(tmp_path):
+    clock = FakeClock()
+    suite = make_suite(clock, FakeTick(clock))
+    blob = tmp_path / "mem"
+    blob.write_bytes(struct.pack("<II", 7, 1234))
+    import os
+
+    suite.tick.mem_fd = os.open(blob, os.O_RDONLY)
+    try:
+        assert suite._read_tick_at(4) == 1234
+        assert suite._read_tick_at(4096) is None  # short read past the end
+    finally:
+        os.close(suite.tick.mem_fd)
+
+
 def test_suite_ensure_is_false_when_the_pose_cannot_be_read():
     clock = FakeClock()
     suite = make_suite(clock, FakeTick(clock), pose_ok=False)

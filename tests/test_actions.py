@@ -555,6 +555,17 @@ def test_autosave_research_survives_an_oracle_failure(tmp_path, monkeypatch):
     assert any("research read failed" in line for line in logs)
 
 
+def test_recover_releases_everything_and_checks_the_sensors_first():
+    checked = []
+    live, session, _ = backend(health=lambda: checked.append(len(session.calls)) or True)
+    live.recover(step("walk", x=1, y=1), 2)
+    for key in ("w", "a", "s", "d", "ctrl", "shift"):
+        assert ("key_up", key) in session.calls
+    assert ("up", 3) in session.calls  # a mining hold must not stay down either
+    assert checked and checked[0] <= session.calls.index(("key", "q"))
+    assert session.calls[-1] == ("close_guis",)
+
+
 def test_settle_pose_releases_movement_keys_and_waits_for_stillness():
     state = FakeState(pose=(0.0, 0.0))
     live, session, _ = backend(state=state)

@@ -167,6 +167,7 @@ class LiveBackend:
         research=None,
         radius: float = 24.0,
         px_per_tile: float = PX_PER_TILE,
+        health=None,
         log=print,
         sleep=time.sleep,
         clock=time.monotonic,
@@ -180,6 +181,7 @@ class LiveBackend:
         self.radius = radius
         self.px_per_tile = px_per_tile
         self.log = log
+        self.health = health  # () -> bool: check and repair the sensors
         self.launch_presses = 0  # times we pressed launch - a belief, never evidence
 
     # -- observation -------------------------------------------------------
@@ -265,6 +267,11 @@ class LiveBackend:
     def recover(self, step: Step, attempt: int) -> None:
         """Between retries: drop the cursor stack and get back to the world."""
         self.log(f"[actions] recovering before attempt {attempt} of {step.id}")
+        for key in ("w", "a", "s", "d", "ctrl", "shift"):
+            self.session.key_up(key)  # nothing a dead attempt held may stay down
+        self.session.mouse_up(3)
+        if self.health is not None:
+            self.health()
         self.clear_hand()
         self.session.close_guis()
 

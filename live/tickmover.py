@@ -62,6 +62,16 @@ def measured_model(cardinal_raw: int = CARDINAL_RAW, diagonal_raw: int = DIAGONA
     return StepModel(steps=steps)
 
 
+def leg_timeout(ticks: int, min_ups: float = 15.0, slack_s: float = 3.0) -> float:
+    """Seconds to wait for `ticks` game ticks before calling the sensor dead.
+
+    Generous for a game crawling at `min_ups` (an autosave, a burst), but
+    proportional: a dead tick sensor with a direction held walks the character
+    at 9 tiles a second for as long as this lasts.
+    """
+    return max(0, ticks) / min_ups + slack_s
+
+
 def schedule(legs: list[Leg], start_tick: int) -> list[tuple[int, frozenset[str]]]:
     """(tick, key set to apply at that tick) boundaries for a leg chain.
 
@@ -147,7 +157,9 @@ class TickMover:
         start = self.tick.read() + 1  # first boundary: the next tick
         try:
             for bound_tick, keys in schedule(legs, start):
-                now = self.tick.wait(bound_tick)
+                # Keys stay down until this returns, so the wait is bounded by
+                # how long the leg should take, not by a flat half minute.
+                now = self.tick.wait(bound_tick, timeout=leg_timeout(bound_tick - self.tick.read()))
                 held, _ = self.xi.set_keys(set(keys), held)
                 if keys:  # the final release is not a leg
                     reports.append(

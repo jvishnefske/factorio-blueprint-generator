@@ -1,8 +1,11 @@
 """Unit tests for live/livenav.py: the obstacle grid read from live memory."""
 
+import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -59,14 +62,29 @@ def test_blocked_from_tiles_offsets_by_the_window_origin():
     assert livenav.blocked_from_tiles(rows, -5, 10) == {(-4, 10), (-5, 11)}
 
 
-def test_nearest_free_returns_the_cell_itself_when_clear():
-    assert livenav.nearest_free((1, 1), set()) == (1, 1)
+def test_nearest_free_returns_the_point_itself_when_clear():
+    assert livenav.nearest_free((1.2, 1.7), set()) == (1.2, 1.7)
 
 
 def test_nearest_free_finds_the_closest_gap_or_nothing():
     wall = {(x, y) for x in range(-2, 3) for y in range(-2, 3)}
-    assert livenav.nearest_free((0, 0), wall, radius=3) in {(3, 0), (-3, 0), (0, 3), (0, -3)}
-    assert livenav.nearest_free((0, 0), wall, radius=2) is None
+    spot = livenav.nearest_free((0.5, 0.5), wall, radius=3)
+    assert spot in {(3.3, 0.5), (-2.3, 0.5), (0.5, 3.3), (0.5, -2.3)}
+    assert livenav.nearest_free((0.5, 0.5), wall, radius=2) is None
+
+
+def test_nearest_free_measures_from_the_point_not_the_cell_index():
+    """The live case: target (18.83, -41.05) in a tree's cell. The cell to the
+    west is 1.5 tiles away at its center; the one to the south is 0.4 away."""
+    blocked = {(18, -42)}
+    spot = livenav.nearest_free((18.83, -41.05), blocked)
+    assert spot == (18.7, -40.7)
+    assert ((spot[0] - 18.83) ** 2 + (spot[1] + 41.05) ** 2) ** 0.5 < 0.5
+
+
+def test_clamp_into_keeps_a_margin_from_the_cell_edges():
+    assert livenav.clamp_into((5.0, 5.0), (7, 3)) == (7.3, 3.7)
+    assert livenav.clamp_into((7.5, 3.5), (7, 3)) == (7.5, 3.5)
 
 
 def test_walk_window_covers_both_ends_with_padding():
@@ -170,8 +188,21 @@ def test_goto_aims_at_the_nearest_free_cell_when_the_target_is_blocked():
     nav.goto(8.5, 0.5, tol=1.5)
     gx, gy = mover.calls[0][0], mover.calls[0][1]
     assert (gx, gy) != (8.5, 0.5)
-    assert abs(gx - 8.5) + abs(gy - 0.5) == 1.0  # an adjacent free cell
+    assert (math.floor(gx), math.floor(gy)) != (8, 0)  # not the tree's cell
+    assert math.hypot(gx - 8.5, gy - 0.5) < 1.0  # but right next to it
     assert any("is blocked" in line for line in logs)
+
+
+def test_goto_refuses_a_timed_walk_on_a_dead_tick_sensor():
+    nav, mover, _ = make_nav()
+    nav.precheck = lambda: False
+    with pytest.raises(RuntimeError, match="tick sensor"):
+        nav.goto(8.5, 0.5)
+    assert mover.calls == []
+    checked = []
+    nav.precheck = lambda: checked.append(1) or True
+    nav.goto(8.5, 0.5)
+    assert checked == [1]
 
 
 def test_goto_retries_with_a_fresh_grid_when_the_walk_falls_short():

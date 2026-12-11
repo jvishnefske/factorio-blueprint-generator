@@ -110,3 +110,11 @@ class TestNearestFree:
         blocked = {(x, y) for x in range(-5, 6) for y in range(-5, 6)}
         m = self._mover(blocked)
         assert m._nearest_free((0, 0)) == (0, 0)
+
+
+def test_leg_timeout_scales_with_the_leg_and_never_waits_half_a_minute_for_a_tap():
+    from live.tickmover import leg_timeout
+
+    assert leg_timeout(1) < 4.0
+    assert leg_timeout(600) == 600 / 15.0 + 3.0
+    assert leg_timeout(-5) == 3.0  # a boundary already passed

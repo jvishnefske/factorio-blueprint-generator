@@ -87,21 +87,40 @@ def blocked_from_tiles(mask_rows, x0: int, y0: int) -> set[tuple[int, int]]:
     return out
 
 
+CELL_MARGIN = 0.3  # how far inside a free cell to aim, away from its edges
+
+
+def clamp_into(point: tuple[float, float], cell: tuple[int, int]) -> tuple[float, float]:
+    """The spot inside `cell` (with a margin) that is closest to `point`."""
+    return (
+        min(max(point[0], cell[0] + CELL_MARGIN), cell[0] + 1 - CELL_MARGIN),
+        min(max(point[1], cell[1] + CELL_MARGIN), cell[1] + 1 - CELL_MARGIN),
+    )
+
+
 def nearest_free(
-    cell: tuple[int, int], blocked: set[tuple[int, int]], radius: int = 6
-) -> tuple[int, int] | None:
-    """The unblocked cell closest to `cell` within `radius`, or None."""
+    point: tuple[float, float], blocked: set[tuple[int, int]], radius: int = 6
+) -> tuple[float, float] | None:
+    """Where to stand instead of `point` when its cell is blocked.
+
+    The free cell is chosen by how close one can actually get to `point`
+    inside it, not by cell index: the first version picked a cell whose
+    center was 1.52 tiles from a target with a 1.5 tolerance while the cell
+    on the other side offered 0.4.
+    """
+    cell = (math.floor(point[0]), math.floor(point[1]))
     if cell not in blocked:
-        return cell
+        return point
     best, best_d = None, None
     for dx in range(-radius, radius + 1):
         for dy in range(-radius, radius + 1):
             cand = (cell[0] + dx, cell[1] + dy)
             if cand in blocked:
                 continue
-            d = dx * dx + dy * dy
+            spot = clamp_into(point, cand)
+            d = (spot[0] - point[0]) ** 2 + (spot[1] - point[1]) ** 2
             if best_d is None or d < best_d:
-                best, best_d = cand, d
+                best, best_d = spot, d
     return best
 
 
@@ -119,7 +138,8 @@ def walk_window(
 class LiveNav:
     """A mover that routes around what the game says is in the way."""
 
-    def __init__(self, mover, state, pad: int = 24, size_of=None, log=None):
+    def __init__(self, mover, state, pad: int = 24, size_of=None, log=None, precheck=None):
+        self.precheck = precheck  # () -> bool: is the tick counter trustworthy?
         self.mover = mover
         self.state = state
         self.pad = pad
@@ -160,6 +180,12 @@ class LiveNav:
         """Walk to (x, y), re-reading the obstacles before each attempt."""
         report = None
         for attempt in range(1, attempts + 1):
+            # The mover holds keys until a tick count is reached. With a dead
+            # tick sensor that is thirty seconds of walking in a straight line
+            # (seen live: 60 tiles off course), so the counter is checked - and
+            # repaired - before every attempt.
+            if self.precheck is not None and not self.precheck():
+                raise RuntimeError("tick sensor is not counting; refusing a timed walk")
             here = self.mover.pose.read()
             if math.hypot(x - here[0], y - here[1]) <= tol:
                 break
@@ -168,12 +194,11 @@ class LiveNav:
             # needs its own cell free.
             blocked.discard((math.floor(here[0]), math.floor(here[1])))
             gx, gy = x, y
-            goal_cell = (math.floor(x), math.floor(y))
-            if goal_cell in blocked:
-                free = nearest_free(goal_cell, blocked)
+            if (math.floor(x), math.floor(y)) in blocked:
+                free = nearest_free((x, y), blocked)
                 if free is not None:
-                    gx, gy = free[0] + 0.5, free[1] + 0.5
-                    self.log(f"[nav] ({x:.1f}, {y:.1f}) is blocked; aiming at ({gx}, {gy})")
+                    gx, gy = free
+                    self.log(f"[nav] ({x:.1f}, {y:.1f}) is blocked; aiming at ({gx:.2f}, {gy:.2f})")
             self.mover.blocked = blocked
             report = self.mover.goto(gx, gy, tol=min(tol, 0.5))
             self.last_report = report

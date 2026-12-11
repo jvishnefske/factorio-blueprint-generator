@@ -96,16 +96,29 @@ class LiveRig:
         self.log(f"[rig] pose from the character entity: {self.pose.read()}")
         self.tick = acquire_tick(self.session, prepare=self.session.close_guis, log=self.log)
         self.state.tick = self.tick
+        self.suite = SensorSuite(self.session, self.tick, self.pose, self.state, log=self.log)
+        # The scan reads the first of ~140 mirrors, and that one may be a
+        # short-lived copy: settle on the group that is still counting.
+        time.sleep(2.0)
+        self.suite.promote_mirror()
         self.mover = TickMover(self.xi, self.tick, self.pose, log=self.log)
         self.nav = LiveNav(
-            self.mover, self.state, size_of=gamedata.load().entity_size, log=self.log
+            self.mover,
+            self.state,
+            size_of=gamedata.load().entity_size,
+            log=self.log,
+            precheck=self.suite.precheck,
         )
         if self.want_research and self.research is None:
             self.research = AutosaveResearch(game_dir, log=self.log)
         self.backend = LiveBackend(
-            self.session, self.state, mover=self.nav, research=self.research, log=self.log
+            self.session,
+            self.state,
+            mover=self.nav,
+            research=self.research,
+            log=self.log,
+            health=self.suite.ensure,
         )
-        self.suite = SensorSuite(self.session, self.tick, self.pose, self.state, log=self.log)
 
     def alive(self) -> bool:
         game = getattr(self.session, "game", None)

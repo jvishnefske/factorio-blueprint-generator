@@ -27,6 +27,7 @@ Everything here is read-only towards the game, like the sensors it wraps.
 
 from __future__ import annotations
 
+import os
 import struct
 import time
 
@@ -146,7 +147,10 @@ class SensorSuite:
         sleep=time.sleep,
         clock=time.monotonic,
         log=print,
+        read_at=None,
     ):
+        self._read_at = read_at  # addr -> u32 | None; default reads the tick's mem_fd
+        self.promotions = 0
         self.session = session
         self.tick = tick
         self.pose = pose
@@ -177,6 +181,61 @@ class SensorSuite:
         """Let go of everything a dead step may have left held."""
         for key in (*MOVE_KEYS, *MODIFIER_KEYS):
             self.session.key_up(key)
+
+    def _read_tick_at(self, addr: int) -> int | None:
+        try:
+            (value,) = struct.unpack("<I", os.pread(self.tick.mem_fd, 4, addr))
+        except (OSError, struct.error, AttributeError):
+            return None
+        return value
+
+    def promote_mirror(self, sample_s: float = 0.3) -> bool:
+        """Move the tick sensor onto a mirror that is still counting.
+
+        The scan finds ~140 cells holding the tick and reads the first. Live,
+        that first cell was freed within a minute (it read 0 from then on)
+        while the others kept counting - so before paying for a new scan, ask
+        the mirrors we already know. The winner is taken from the largest
+        group that agrees on the value, which is what a real tick mirror does.
+        """
+        read_at = self._read_at or self._read_tick_at
+        mirrors = [a for a in getattr(self.tick, "mirrors", []) if a != self.tick.addr]
+        if not mirrors:
+            return False
+        first = {a: read_at(a) for a in mirrors}
+        t0 = self.clock()
+        self.sleep(sample_s)
+        elapsed = max(self.clock() - t0, 1e-6)
+        groups: dict[int, list[int]] = {}
+        for addr in mirrors:
+            before, now = first[addr], read_at(addr)
+            if before is None or now is None:
+                continue
+            if RATE_LO_HZ <= (now - before) / elapsed <= RATE_HI_HZ:
+                groups.setdefault(now, []).append(addr)
+        if not groups:
+            return False
+        alive = max(groups.values(), key=len)
+        self.tick.addr = alive[0]
+        self.tick.mirrors = alive
+        self.promotions += 1
+        self.log(f"[sensors] tick moved to mirror 0x{alive[0]:x} ({len(alive)} still counting)")
+        return True
+
+    def tick_alive(self, sample_s: float = 0.06) -> bool:
+        """A fast check that the tick moved at all (before trusting a walk to it)."""
+        try:
+            k0 = self.tick.read()
+            self.sleep(sample_s)
+            return self.tick.read() > k0
+        except (OSError, struct.error):
+            return False
+
+    def precheck(self) -> bool:
+        """Called before anything that is timed on the tick counter."""
+        if self.tick_alive() or self.tick_alive(0.25):
+            return True
+        return self.ensure()
 
     def relock_tick(self) -> None:
         """Re-scan for the tick and move the existing sensor onto the result.
@@ -217,7 +276,10 @@ class SensorSuite:
                 self.session.close_guis()
             except RuntimeError as exc:
                 self.log(f"[sensors] could not get back to the world view: {exc}")
-            if not tick_healthy(self.tick, sleep=self.sleep, clock=self.clock):
+            if not tick_healthy(self.tick, sleep=self.sleep, clock=self.clock) and not (
+                self.promote_mirror()
+                and tick_healthy(self.tick, sleep=self.sleep, clock=self.clock)
+            ):
                 try:
                     self.relock_tick()
                 except SensorError as exc:
