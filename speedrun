@@ -1,0 +1,26 @@
+#!/bin/sh
+# The speedrun, one command, no arguments: a fresh map, a real game on a
+# private display, played towards a rocket launch under supervision.
+#
+#   ./speedrun            # the run
+#   ./speedrun sim        # any other live/speedrun.py command passes through
+#
+# live/ needs numpy, scipy and python-xlib. If the python on PATH has them it
+# is used as is; otherwise (NixOS) the same command is re-run inside a
+# nix-shell that provides them.
+set -eu
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+cd "$here"
+if python3 -c 'import numpy, scipy, Xlib' 2>/dev/null; then
+    exec python3 live/speedrun.py "$@"
+fi
+if ! command -v nix-shell >/dev/null 2>&1; then
+    echo "speedrun: need python3 with numpy, scipy and python-xlib (or nix-shell)" >&2
+    exit 2
+fi
+args=""
+for arg in "$@"; do
+    args="$args '$(printf '%s' "$arg" | sed "s/'/'\\\\''/g")'"
+done
+exec nix-shell -p "python3.withPackages(p:[p.numpy p.scipy p.xlib])" \
+    --run "python live/speedrun.py$args"

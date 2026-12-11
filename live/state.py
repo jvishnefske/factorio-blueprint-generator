@@ -79,6 +79,10 @@ RECIPE_CLASSES = frozenset({"Furnace", "AssemblingMachine"})
 # character's main inventory (R1). Scanning the first ENT_SCAN_BYTES of an
 # entity for those vptrs locates them without knowing each class's layout.
 ENT_SCAN_BYTES = 0x400
+# A burner machine's fuel is not embedded in the entity: the entity points at
+# a heap ``Burner`` (energy source) object, and that embeds the inventories.
+BURNER_CLASSES = frozenset({"Burner"})
+BURNER_SCAN_BYTES = 0x100
 INVENTORY_VTABLE_HINT = "Inventory"
 FUEL_SLOTS_MAX = 3  # a burner's fuel inventory is one or two slots
 
@@ -138,6 +142,25 @@ def scan_inventory_offsets(blob: bytes, class_of, base: int) -> list[int]:
             continue
         name = class_of(vptr - base)
         if name and INVENTORY_VTABLE_HINT in name:
+            offsets.append(off)
+    return offsets
+
+
+def scan_pointer_offsets(blob: bytes, pointee_class, wanted: frozenset[str]) -> list[int]:
+    """Byte offsets in an entity holding a pointer to an object of a `wanted` class.
+
+    `pointee_class(ptr) -> str | None` names the class of whatever a pointer
+    points at (by its vtable). This is how the *fuel* of a burner machine is
+    found: the entity does not embed that inventory, it points at a separate
+    ``Burner`` object which does (live: ``MiningDrill+0x298 -> Burner``,
+    ``Burner+0x20`` = the fuel ``InventoryWithFilters``).
+    """
+    offsets = []
+    for off in range(0, max(0, len(blob) - 7), 8):
+        (ptr,) = struct.unpack_from("<Q", blob, off)
+        if not _plausible_ptr(ptr):
+            continue
+        if pointee_class(ptr) in wanted:
             offsets.append(off)
     return offsets
 
@@ -380,6 +403,11 @@ class State:
         # class vptr -> (class name, direction byte offset | None, unknown-getter flag)
         self._class_cache: dict[int, tuple[str, int | None, bool]] = {}
         self._inv_offsets: dict[int, list[int]] = {}
+        # (class vptr, prototype ptr) -> offsets of Burner* in the entity. Keyed
+        # by prototype too: a stone furnace and an electric furnace share a
+        # class, and only one of them burns anything.
+        self._burner_ptr_offsets: dict[tuple[int, int], list[int]] = {}
+        self._burner_inv_offsets: list[int] | None = None
         self._fuels: frozenset[str] | None = None
 
     # -- construction ----------------------------------------------------------
@@ -620,31 +648,95 @@ class State:
             out.append((off, aggregate_inventory(stacks, self.item_name)))
         return out
 
+    def _class_at(self, ptr: int) -> str | None:
+        """Class of the object `ptr` points at, by its vtable (None if unreadable)."""
+        try:
+            vptr = self._read_u64(ptr)
+        except OSError:
+            return None
+        return self.vtables.lookup(vptr - self.base) if _plausible_ptr(vptr) else None
+
+    def burner_pointer_offsets(self, ptr: int, vptr: int) -> list[int]:
+        """Offsets of ``Burner*`` fields in this entity, cached per prototype."""
+        try:
+            proto = self._read_u64(ptr + ENT_PROTO_OFF)
+        except OSError:
+            return []
+        key = (vptr, proto)
+        cached = self._burner_ptr_offsets.get(key)
+        if cached is not None:
+            return cached
+        try:
+            blob = self._read(ptr, ENT_SCAN_BYTES)
+        except OSError:
+            return []
+        offsets = scan_pointer_offsets(blob, self._class_at, BURNER_CLASSES)
+        self._burner_ptr_offsets[key] = offsets
+        return offsets
+
+    def burner_inventories(self, ptr: int, vptr: int) -> list[dict[str, int]]:
+        """What the entity's burner(s) hold, one dict per inventory."""
+        out: list[dict[str, int]] = []
+        for off in self.burner_pointer_offsets(ptr, vptr):
+            try:
+                burner = self._read_u64(ptr + off)
+                if not _plausible_ptr(burner):
+                    continue
+                if self._burner_inv_offsets is None:
+                    blob = self._read(burner, BURNER_SCAN_BYTES)
+                    self._burner_inv_offsets = scan_inventory_offsets(
+                        blob, self.vtables.lookup, self.base
+                    )
+            except OSError:
+                continue
+            for inv_off in self._burner_inv_offsets:
+                items = self._inventory_items(burner + inv_off)
+                if items is not None:
+                    out.append(items[1])
+        return out
+
+    def _inventory_items(self, inv_addr: int) -> tuple[int, dict[str, int]] | None:
+        """(slot count, name -> count) of the Inventory object at `inv_addr`."""
+        try:
+            arr = self._read_u64(inv_addr + INV_SLOTS_OFF)
+            if not arr:
+                return None
+            n = self._read_u64(arr - 8)
+            if not 0 < n <= MAX_SLOTS:
+                return None
+            stacks = decode_stacks(self._read(arr, n * SLOT_BYTES))
+        except OSError:
+            return None
+        return n, aggregate_inventory(stacks, self.item_name)
+
     def entity_contents(self, ptr: int, vptr: int) -> tuple[dict[str, int], dict[str, int]]:
         """(everything the entity holds, just its fuel).
 
-        The fuel inventory is not labelled in memory, so it is identified the
-        way the game's own layout implies: a one- or two-slot inventory whose
-        items have a fuel value.
+        Two places hold items. Inventories embedded in the entity itself
+        (ore, plates, a chest's slots) - there the fuel inventory is not
+        labelled, so it is identified the way the layout implies: a one- to
+        three-slot inventory whose items all have a fuel value. And the
+        ``Burner`` object the entity points at, whose inventory is fuel by
+        construction; a burner drill keeps its coal only there, which is why
+        a live insert into one read back as "holds coal=0" with five coal
+        visibly inside.
         """
         contents: dict[str, int] = {}
         fuel: dict[str, int] = {}
         for off in self.inventory_offsets(ptr, vptr):
-            try:
-                arr = self._read_u64(ptr + off + INV_SLOTS_OFF)
-                if not arr:
-                    continue
-                n = self._read_u64(arr - 8)
-                if not 0 < n <= MAX_SLOTS:
-                    continue
-                stacks = decode_stacks(self._read(arr, n * SLOT_BYTES))
-            except OSError:
+            got = self._inventory_items(ptr + off)
+            if got is None:
                 continue
-            items = aggregate_inventory(stacks, self.item_name)
+            n, items = got
             for name, count in items.items():
                 contents[name] = contents.get(name, 0) + count
             if n <= FUEL_SLOTS_MAX and items and all(self.is_fuel(i) for i in items):
                 for name, count in items.items():
+                    fuel[name] = fuel.get(name, 0) + count
+        for items in self.burner_inventories(ptr, vptr):
+            for name, count in items.items():
+                contents[name] = contents.get(name, 0) + count
+                if self.is_fuel(name):
                     fuel[name] = fuel.get(name, 0) + count
         return contents, fuel
 

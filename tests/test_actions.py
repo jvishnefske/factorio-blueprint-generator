@@ -259,6 +259,34 @@ def test_mine_holds_right_click_until_the_entity_is_gone():
     assert "mined out" in detail
 
 
+def test_mine_stops_when_the_tree_is_gone_even_though_a_stump_took_its_place():
+    """Live: felling a tree leaves a stump on the same spot. Waiting for an
+    empty tile held the mining button for the full timeout, every tree."""
+    tree = EntityView(ptr=1, cls="Tree", name="tree-04", x=3.5, y=0.5)
+    stump = EntityView(ptr=2, cls="Corpse", name="tree-04-stump", x=3.5, y=0.5)
+    state = FakeState(entities=[tree])
+    live, session, _ = backend(state=state)
+    original = state.entities_near
+    calls = {"n": 0}
+
+    def felled(x, y, radius, contents=False):
+        calls["n"] += 1
+        if calls["n"] >= 3:
+            state.entities = [stump]
+        return original(x, y, radius, contents)
+
+    state.entities_near = felled
+    detail = live.do_mine(step("mine", x=3.5, y=0.5, tol=0.5, mine_timeout=60.0))
+    assert "mined out" in detail
+    assert calls["n"] == 3  # it did not wait out the timeout
+
+
+def test_mine_with_nothing_there_does_not_hold_the_button():
+    live, session, _ = backend(state=FakeState(entities=[]))
+    assert "nothing to mine" in live.do_mine(step("mine", x=3.5, y=0.5))
+    assert ("down", 3) not in session.calls
+
+
 def test_mine_reports_a_target_that_never_disappears():
     tree = EntityView(ptr=1, cls="Tree", name="tree-01", x=3.5, y=0.5)
     live, session, _ = backend(state=FakeState(entities=[tree]))
@@ -291,29 +319,84 @@ def test_mine_resource_needs_a_tile():
         live.do_mine_resource(step("mine_resource", resource="coal", count=1))
 
 
-def test_insert_uses_the_fast_transfer_that_works_live():
-    """Ctrl+click with a stack held: the only transfer proven on the game.
-
-    One-item-per-right-click did nothing live, so the count on an insert step
-    is a floor the read-back checks, not an amount this controls.
-    """
+def test_insert_of_the_whole_holding_ctrl_clicks_the_stack():
+    """Asking for at least what we hold: one ctrl+click hands the stack over."""
     state = FakeState(inventory={"coal": 10}, pose=(0.0, 0.0))
     live, session, _ = backend(state=state)
-    detail = live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=3))
+    detail = live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=10))
     assert ("key_down", "ctrl") in session.calls and ("key_up", "ctrl") in session.calls
-    assert ("xdotool", "click", "3") not in session.calls
+    assert ("key_down", "z") not in session.calls
     assert "ctrl-clicked" in detail
     # The cursor is parked on the target before the press, as placement does.
     assert ("move", *live.screen((2.0, 0.0))) in session.calls
 
 
-def test_insert_large_counts_ctrl_click_the_whole_stack():
+def test_insert_without_a_count_means_everything():
     state = FakeState(inventory={"coal": 80}, pose=(0.0, 0.0))
     live, session, _ = backend(state=state)
-    detail = live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=50))
+    detail = live.do_insert(step("insert", x=2.0, y=0.0, item="coal"))
     assert ("key_down", "ctrl") in session.calls
-    assert ("key_up", "ctrl") in session.calls
     assert "ctrl-clicked" in detail
+
+
+def dropping_state(inventory, lose_first=0):
+    """A FakeState whose inventory loses one item per Z press (after `lose_first`
+    presses the game swallowed), the way the real drop key behaves."""
+    state = FakeState(inventory=inventory, pose=(0.0, 0.0))
+    state.lost = lose_first
+    return state
+
+
+def drop_backend(state, item="coal"):
+    live, session, _ = backend(state=state)
+    original = session.key_up
+
+    def key_up(keysym):
+        original(keysym)
+        if keysym == "z":
+            if state.lost > 0:
+                state.lost -= 1
+            elif state.inventory.get(item, 0) > 0:
+                state.inventory[item] -= 1
+
+    session.key_up = key_up
+    return live, session
+
+
+def test_insert_of_part_of_a_stack_drops_exactly_that_many():
+    """Live: ctrl+click fuelled the drill with all six coal and left none for
+    the furnace. A partial insert is one drop-key press per item."""
+    state = dropping_state({"coal": 6})
+    live, session = drop_backend(state)
+    detail = live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=3))
+    assert session.calls.count(("key_down", "z")) == 3
+    assert ("key_down", "ctrl") not in session.calls
+    assert state.inventory["coal"] == 3
+    assert "dropped 3/3x coal" in detail
+    assert ("key", "q") in session.calls  # the rest of the stack goes back
+
+
+def test_insert_recounts_and_tops_up_when_the_game_swallows_a_press():
+    state = dropping_state({"coal": 6}, lose_first=1)
+    live, session = drop_backend(state)
+    detail = live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=3))
+    assert state.inventory["coal"] == 3
+    assert session.calls.count(("key_down", "z")) == 4  # 3, then 1 more
+    assert "dropped 3/3x" in detail
+
+
+def test_insert_gives_up_after_bounded_rounds_and_reports_what_moved():
+    state = dropping_state({"coal": 6}, lose_first=10**6)
+    live, session = drop_backend(state)
+    detail = live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=2))
+    assert "dropped 0/2x" in detail
+    assert session.calls.count(("key_down", "z")) == 2 * actions.INSERT_ROUNDS
+
+
+def test_insert_with_nothing_to_insert_is_a_backend_error():
+    live, _, _ = backend(state=FakeState(inventory={}, pose=(0.0, 0.0)))
+    with pytest.raises(BackendError, match="no coal"):
+        live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=3))
 
 
 def test_take_uses_an_empty_hand_ctrl_click():

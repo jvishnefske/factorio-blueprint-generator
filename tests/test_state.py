@@ -235,3 +235,118 @@ def test_scan_inventory_offsets_finds_embedded_inventories():
     struct.pack_into("<Q", blob, 0x30, 1 << 50)  # non-canonical, rejected
     assert scan_inventory_offsets(bytes(blob), class_of, base) == [0x10, 0x28]
     assert scan_inventory_offsets(b"", class_of, base) == []
+
+
+# -- burner fuel: the inventory behind a pointer --------------------------------
+
+
+def test_scan_pointer_offsets_finds_pointers_to_wanted_classes():
+    from live.state import scan_pointer_offsets
+
+    blob = bytearray(0x40)
+    struct.pack_into("<Q", blob, 0x08, 0x7000_0000_1000)  # -> Burner
+    struct.pack_into("<Q", blob, 0x18, 0x7000_0000_2000)  # -> something else
+    struct.pack_into("<Q", blob, 0x28, 5)  # not a pointer at all
+    struct.pack_into("<Q", blob, 0x38, 0x7000_0000_3000)  # -> Burner
+    classes = {0x7000_0000_1000: "Burner", 0x7000_0000_2000: "Targeter", 0x7000_0000_3000: "Burner"}
+    asked = []
+
+    def pointee_class(ptr):
+        asked.append(ptr)
+        return classes.get(ptr)
+
+    assert scan_pointer_offsets(bytes(blob), pointee_class, frozenset({"Burner"})) == [0x08, 0x38]
+    assert 5 not in asked  # implausible pointers are never dereferenced
+    assert scan_pointer_offsets(b"", pointee_class, frozenset({"Burner"})) == []
+
+
+class SparseMemory:
+    """Byte-addressable fake process memory built from (addr, bytes) writes."""
+
+    def __init__(self):
+        self.mem: dict[int, int] = {}
+
+    def write(self, addr: int, data: bytes) -> None:
+        for i, b in enumerate(data):
+            self.mem[addr + i] = b
+
+    def u64(self, addr: int, value: int) -> None:
+        self.write(addr, struct.pack("<Q", value))
+
+    def read(self, addr: int, size: int) -> bytes:
+        if addr not in self.mem:
+            raise OSError(f"unmapped {addr:#x}")
+        return bytes(self.mem.get(addr + i, 0) for i in range(size))
+
+
+def burner_drill_state():
+    """The layout measured live: MiningDrill+0x198 an embedded Inventory (the
+    mined ore), MiningDrill+0x298 -> Burner, Burner+0x20 the fuel inventory."""
+    import live.state as st
+
+    base = 0x5E00_0000_0000
+    vt = {"MiningDrill": 0x100, "Inventory": 0x400, "InventoryWithFilters": 0x500, "Burner": 0x600}
+    vtables = st.VTableIndex([(addr, 0x80, name) for name, addr in vt.items()])
+    mem = SparseMemory()
+    ent, burner, proto = 0x7B00_0000_1000, 0x5E6C_0000_2000, 0x5E6C_0000_9000
+    ore_arr, fuel_arr = 0x7B00_0000_5008, 0x7B00_0000_6008
+    mem.write(ent, bytes(st.ENT_SCAN_BYTES))
+    mem.u64(ent, base + vt["MiningDrill"] + 0x10)
+    mem.u64(ent + st.ENT_PROTO_OFF, proto)
+    mem.u64(ent + 0x198, base + vt["Inventory"] + 0x10)
+    mem.u64(ent + 0x198 + st.INV_SLOTS_OFF, ore_arr)
+    mem.u64(ent + 0x298, burner)
+    mem.write(burner, bytes(st.BURNER_SCAN_BYTES))
+    mem.u64(burner, base + vt["Burner"] + 0x10)
+    mem.u64(burner + 0x20, base + vt["InventoryWithFilters"] + 0x10)
+    mem.u64(burner + 0x20 + st.INV_SLOTS_OFF, fuel_arr)
+    mem.u64(proto, 0)  # the prototype is not an object the scan cares about
+    for arr, item_id, count in ((ore_arr, 7, 1), (fuel_arr, 9, 5)):
+        mem.u64(arr - 8, 1)
+        mem.write(arr, struct.pack("<IHB", count, item_id, 0).ljust(st.SLOT_BYTES, b"\0"))
+
+    state = object.__new__(st.State)
+    state.base = base
+    state.vtables = vtables
+    state._read = mem.read
+    state._inv_offsets = {}
+    state._burner_ptr_offsets = {}
+    state._burner_inv_offsets = None
+    state._fuels = frozenset({"coal", "wood"})
+    state.item_name = {7: "iron-ore", 9: "coal"}.get
+    return state, mem, ent, base + vt["MiningDrill"] + 0x10, burner
+
+
+def test_entity_contents_reads_the_fuel_from_the_burner_object():
+    """Live: five coal sat in a burner drill and the read-back said coal=0,
+    because the fuel inventory is in the Burner the drill points at."""
+    state, _mem, ent, vptr, _burner = burner_drill_state()
+    contents, fuel = state.entity_contents(ent, vptr)
+    assert contents == {"iron-ore": 1, "coal": 5}
+    assert fuel == {"coal": 5}
+
+
+def test_burner_offsets_are_cached_per_prototype():
+    state, mem, ent, vptr, burner = burner_drill_state()
+    assert state.burner_pointer_offsets(ent, vptr) == [0x298]
+    assert state._burner_inv_offsets is None  # not scanned until a burner is read
+    state.burner_inventories(ent, vptr)
+    assert state._burner_inv_offsets == [0x20]
+    assert len(state._burner_ptr_offsets) == 1
+    # same class, another prototype (an electric machine): its own cache entry
+    other = 0x7B00_0000_8000
+    mem.write(other, bytes(0x400))
+    mem.u64(other, vptr)
+    mem.u64(other + 0x48, 0x5E6C_0000_A000)
+    assert state.burner_pointer_offsets(other, vptr) == []
+    assert state.entity_contents(other, vptr) == ({}, {})
+    assert len(state._burner_ptr_offsets) == 2
+
+
+def test_entity_contents_survives_a_burner_that_went_away():
+    state, mem, ent, vptr, burner = burner_drill_state()
+    state.burner_pointer_offsets(ent, vptr)
+    mem.u64(ent + 0x298, 0)  # the pointer was cleared between two reads
+    contents, fuel = state.entity_contents(ent, vptr)
+    assert contents == {"iron-ore": 1} and fuel == {}
+    assert state.burner_pointer_offsets(0xDEAD_0000, vptr) == []  # unreadable entity

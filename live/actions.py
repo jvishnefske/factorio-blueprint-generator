@@ -27,10 +27,10 @@ input sequence, and the facts each sequence depends on:
 - **Dwell before every press** (lesson 1): the game samples its cursor per
   frame, and a frame is 50-100 ms under software rendering.
 - **Fast transfer in the world**: ctrl+click an entity with a stack held
-  inserts that stack; ctrl+click it with an empty hand takes its contents.
-  Both are stack-granular - an *exact* insert count is still an open
-  calibration item (one-item-per-right-click did nothing live), so an insert
-  step's count is a floor the read-back checks, not an amount it controls.
+  inserts that whole stack; ctrl+click it with an empty hand takes its
+  contents. For an *exact* count the drop key (Z) hands one item to the entity
+  under the cursor per press (one-item-per-right-click did nothing live); the
+  insert primitive counts those presses against memory.
 
 Calibration status, honestly: the sequences for craft, place, rotate, mine,
 insert, take and walk are built from flows already exercised live (R1-R4 and
@@ -63,10 +63,13 @@ IMPORT_CONFIRM = (760, 520)  # import dialog: "Import"
 SILO_LAUNCH = (640, 600)  # rocket silo GUI: launch button
 
 #: Primitives whose pixel constants still need a live calibration pass.
-NEEDS_CALIBRATION = ("set_recipe", "research", "stamp", "launch", "insert-exact-count")
+NEEDS_CALIBRATION = ("set_recipe", "research", "stamp", "launch")
 
 DWELL = 0.45  # > 2 frame times under llvmpipe
 PLACE_SETTLE = 0.8  # extra dwell after the inventory closes, before a placement
+DROP_HOLD = 0.09  # seconds the drop key stays down: longer than one frame
+DROP_GAP = 0.11  # and up for as long again, so every press is its own event
+INSERT_ROUNDS = 4  # re-count and top up this many times before giving up
 
 
 def inv_slot_px(index: int) -> tuple[int, int]:
@@ -379,6 +382,13 @@ class LiveBackend:
         tol = float(step.params.get("tol", 0.6))
         timeout = float(step.params.get("mine_timeout", step.timeout or 60.0))
         self.clear_hand()  # mining with a building in hand costs ~16 s per entity
+        # What is there *now* is what this step mines. A felled tree leaves a
+        # stump entity on the same spot, and waiting for the tile to be empty
+        # held the button for the whole 90 s timeout on a live run.
+        targets = {_identity(e) for e in self.state.entities_near(center[0], center[1], tol)}
+        targets = {t for t in targets if t[0] != "character"}
+        if not targets:
+            return f"nothing to mine at {center}"
         sx, sy = self.screen(center)
         self.session.mouse_move(sx, sy)
         self.sleep(DWELL)
@@ -387,8 +397,8 @@ class LiveBackend:
             deadline = self.clock() + timeout
             while self.clock() < deadline:
                 self.sleep(0.4)
-                near = self.state.entities_near(center[0], center[1], tol)
-                if not near:
+                near = {_identity(e) for e in self.state.entities_near(center[0], center[1], tol)}
+                if not (near & targets):
                     return f"mined out at ({sx}, {sy})"
         finally:
             self.session.mouse_up(3)
@@ -420,19 +430,56 @@ class LiveBackend:
         return f"mined {got}x {resource}"
 
     def do_insert(self, step: Step) -> str:
-        """Put items into an entity: one per right-click, or a stack by ctrl+click."""
+        """Put `count` of an item into an entity - that many, not a stackful.
+
+        Two transfers exist in the world view with a stack on the cursor:
+        ctrl+click hands over the *whole* stack, and the drop key (Z) hands
+        over exactly one item to the entity under the cursor. The first live
+        M1 run fuelled its drill with ctrl+click, which took all six coal and
+        left none for the furnace two steps later. So: the whole stack when
+        the step asks for at least what we hold, otherwise one Z per item,
+        counted against memory (a press can be lost at llvmpipe frame times;
+        live, two quick presses moved one item).
+        """
         item = step.params["item"]
         center = (float(step.params["x"]), float(step.params["y"]))
+        have = self.state.read_inventory().get(item, 0)
+        want = int(step.params.get("count") or have)
+        if have < 1:
+            raise BackendError(f"no {item} in the inventory")
+        if want >= have:
+            return self._insert_stack(item, center)
+        moved = 0
+        for _round in range(INSERT_ROUNDS):
+            left = want - moved
+            if left <= 0:
+                break
+            self.hold(item)
+            sx, sy = self.screen(center)
+            self.session.mouse_move(sx, sy)
+            self.sleep(PLACE_SETTLE)
+            try:
+                for _ in range(left):
+                    self.session.key_down("z")
+                    self.sleep(DROP_HOLD)
+                    self.session.key_up("z")
+                    self.sleep(DROP_GAP)
+            finally:
+                self.sleep(0.3)
+                self.clear_hand()
+            self.sleep(0.3)
+            # Only after the hand is cleared: the stack on the cursor is not
+            # in the inventory array, so the count is meaningless until then.
+            moved = have - self.state.read_inventory().get(item, 0)
+        return f"dropped {moved}/{want}x {item} into the entity at {center}"
+
+    def _insert_stack(self, item: str, center: tuple[float, float]) -> str:
+        """ctrl+click with the stack held: everything in that stack goes in."""
         self.hold(item)
         sx, sy = self.screen(center)
         self.session.mouse_move(sx, sy)
         self.sleep(PLACE_SETTLE)
         try:
-            # Ctrl+click with a stack held is the transfer that has actually
-            # been exercised live (the first-plates mission fed a furnace this
-            # way). One-item-per-right-click did nothing on the real game, so
-            # the count is a *floor*: the step verifies that at least `count`
-            # left the inventory and that the entity now holds some.
             self.session.key_down("ctrl")
             try:
                 self.session.click(sx, sy, 1, dwell=DWELL)
@@ -593,6 +640,11 @@ class LiveBackend:
         shot = self.session.workdir / f"checkpoint_{step.params['name']}.png"
         self.session.screenshot(shot)
         return f"checkpoint {step.params['name']} ({shot.name})"
+
+
+def _identity(entity) -> tuple[str, float, float]:
+    """What makes an observed entity "the same one" across two reads."""
+    return (entity.name, round(entity.x, 3), round(entity.y, 3))
 
 
 def _entity_size(entity: str) -> tuple[int, int]:
