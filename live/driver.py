@@ -53,6 +53,56 @@ def tool(name: str) -> str:
     return path
 
 
+# -- GUI state from pixels ------------------------------------------------------
+#
+# Measured on the 1280x720 window (live/runs/m3/gui-probes.json). The old probe
+# read ONE pixel in the middle of the "Resume" button and asked for green > 110;
+# that pixel sits on the button's caption, and with the caption's antialiasing
+# it read (62, 109, 65) on a live run - one unit short. The menu was then taken
+# for the world view, "close every GUI" returned with the game still paused
+# behind its menu, and the tick scan that followed could never lock. That is
+# the tick-lock flake of roadmap R11. Every state is now decided by several
+# probes placed on flat color, away from any text.
+
+MENU_GREEN = ((530, 273), (750, 273))  # the Resume button, either side of its caption
+MENU_EXIT = (560, 475)  # the red Exit button
+MENU_TITLE = (640, 236)  # the menu's title bar (frame grey)
+TECH_FRAME = ((800, 47), (640, 675), (36, 360), (1242, 360), (1000, 670))
+WINDOW_TITLE = ((637, 177), (760, 177))  # the character screen's title bar
+GUI_PROBES = (*MENU_GREEN, MENU_EXIT, MENU_TITLE, *TECH_FRAME, *WINDOW_TITLE)
+
+FRAME_GREY = 49  # the GUI frame color is (49, 48, 49)
+
+
+def _is_frame_grey(px: tuple[int, int, int], tol: int = 6) -> bool:
+    r, g, b = px
+    return abs(r - g) <= 4 and abs(r - b) <= 4 and abs(r - FRAME_GREY) <= tol
+
+
+def _is_green(px: tuple[int, int, int]) -> bool:
+    r, g, b = px
+    return g >= 90 and g >= r + 30 and g >= b + 30
+
+
+def _is_red(px: tuple[int, int, int]) -> bool:
+    r, g, b = px
+    return r >= 180 and r >= g + 60 and r >= b + 60
+
+
+def classify_gui(pixels: list[tuple[int, int, int]]) -> str:
+    """ "menu" | "tech" | "window" | "world" from the GUI_PROBES pixels, in order."""
+    by = dict(zip(GUI_PROBES, pixels, strict=True))
+    green = sum(_is_green(by[p]) for p in MENU_GREEN)
+    exit_red = _is_red(by[MENU_EXIT])
+    if green == len(MENU_GREEN) or (exit_red and (green or _is_frame_grey(by[MENU_TITLE]))):
+        return "menu"
+    if sum(_is_frame_grey(by[p]) for p in TECH_FRAME) >= len(TECH_FRAME) - 1:
+        return "tech"
+    if all(_is_frame_grey(by[p]) for p in WINDOW_TITLE):
+        return "window"
+    return "world"
+
+
 class GameSession:
     """One real Factorio GUI instance on a private X display."""
 
@@ -243,24 +293,19 @@ class GameSession:
         return out
 
     def gui_state(self) -> str:
-        """Rough GUI state from pixel probes: "menu" | "window" | "world"."""
-        resume, header, d2 = self.pixels([(640, 273), (637, 177), (700, 210)])
-        r, g, b = resume
-        if g > 110 and g > r + 30 and g > b + 30:
-            return "menu"
-
-        def greyish(px):
-            return abs(px[0] - px[1]) <= 8 and abs(px[0] - px[2]) <= 8 and 30 <= px[0] <= 80
-
-        if greyish(header):
-            return "window"
-        return "world"
+        """GUI state from pixel probes: "menu" | "tech" | "window" | "world"."""
+        return classify_gui(self.pixels(list(GUI_PROBES)))
 
     def wait_gui(self, state: str, timeout: float = 12.0) -> None:
-        """Poll gui_state() until it reports `state` (verified GUI sequencing)."""
+        """Poll gui_state() until it reports `state` (verified GUI sequencing).
+
+        "window" accepts the full-screen technology view too: both are "a GUI
+        is up and taking input".
+        """
+        accept = {"window", "tech"} if state == "window" else {state}
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if self.gui_state() == state:
+            if self.gui_state() in accept:
                 return
             time.sleep(0.6)
         raise RuntimeError(f"GUI never reached state {state!r} (now {self.gui_state()!r})")

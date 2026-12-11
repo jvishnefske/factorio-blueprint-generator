@@ -77,9 +77,7 @@ def test_compile_furthest_falls_back_and_says_why():
     terrain = SimMap.nauvis_like()
     terrain.resources = {t: n for t, n in terrain.resources.items() if n != "stone"}
     said = []
-    mission, reached, shortfall = speedrun.compile_furthest(
-        terrain, co.Config(), "M3", said.append
-    )
+    mission, reached, shortfall = speedrun.compile_furthest(terrain, co.Config(), "M3", said.append)
     assert reached == "M1"
     assert mission.milestones() == ["M1"]
     assert shortfall.startswith("M3: CompileError") and "stone" in shortfall
