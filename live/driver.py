@@ -96,8 +96,7 @@ def hud_panel(px) -> bool:
     a resumed save read (49, 48, 49), one short of the old 50..80 band, and
     the boot waited four minutes for a game that was already up.
     """
-    r, g, b = px
-    return 40 <= min(px) and max(px) <= 85 and max(px) - min(px) <= 10
+    return min(px) >= 40 and max(px) <= 85 and max(px) - min(px) <= 10
 
 
 def ingame_without_dialog(hud, d1, d2) -> bool:
