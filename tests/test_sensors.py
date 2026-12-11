@@ -315,9 +315,29 @@ def test_promote_mirror_moves_to_the_largest_group_still_counting(monkeypatch):
     assert suite.promotions == 1
 
 
+def test_promote_mirror_keeps_a_sensor_that_is_already_with_the_quorum():
+    clock = FakeClock()
+    rates = {0x10: 60.0, 0x20: 60.0, 0x30: 60.0, 0x40: 0.0}
+    suite, tick = mirror_suite(clock, rates, [0x10, 0x20, 0x30, 0x40])
+    assert suite.promote_mirror() is True
+    assert tick.addr == 0x10 and suite.promotions == 0
+    assert tick.mirrors == [0x10, 0x20, 0x30]  # the dead cell is dropped
+
+
+def test_promote_mirror_refuses_a_lone_counter():
+    """Live: with the simulation stalled for a moment, one unrelated cell was
+    the only thing counting. Taking it made the mover overshoot by 5 tiles."""
+    clock = FakeClock()
+    rates = {a: 0.0 for a in range(0x10, 0x100, 0x10)}
+    rates[0x50] = 40.0  # a frame counter, not the tick
+    suite, tick = mirror_suite(clock, rates, sorted(rates))
+    assert suite.promote_mirror() is False
+    assert tick.addr == 0x10 and suite.promotions == 0
+
+
 def test_promote_mirror_fails_when_nothing_counts():
     clock = FakeClock()
-    suite, tick = mirror_suite(clock, {0x10: 0.0, 0x20: 0.0}, [0x10, 0x20])
+    suite, tick = mirror_suite(clock, {0x10: 0.0, 0x20: 0.0, 0x30: 0.0}, [0x10, 0x20, 0x30])
     assert suite.promote_mirror() is False
     assert tick.addr == 0x10
     suite.tick.mirrors = [0x10]
@@ -326,7 +346,8 @@ def test_promote_mirror_fails_when_nothing_counts():
 
 def test_ensure_prefers_a_live_mirror_over_a_rescan(monkeypatch):
     clock = FakeClock()
-    suite, tick = mirror_suite(clock, {0x10: 0.0, 0x20: 60.0, 0x30: 60.0}, [0x10, 0x20, 0x30])
+    rates = {0x10: 0.0, 0x20: 60.0, 0x30: 60.0, 0x40: 60.0}
+    suite, tick = mirror_suite(clock, rates, [0x10, 0x20, 0x30, 0x40])
     monkeypatch.setattr(FakeTick, "by_addr", {0x20: 60.0})
     assert suite.ensure() is True
     assert tick.addr == 0x20
@@ -338,7 +359,8 @@ def test_precheck_is_cheap_when_the_tick_moves_and_repairs_when_it_does_not(monk
     healthy = make_suite(clock, FakeTick(clock, ups=60.0))
     assert healthy.precheck() is True
     assert clock.now < 0.1  # one short sample, no full health pass
-    suite, tick = mirror_suite(clock, {0x10: 0.0, 0x20: 60.0}, [0x10, 0x20])
+    rates = {0x10: 0.0, 0x20: 60.0, 0x30: 60.0, 0x40: 60.0}
+    suite, tick = mirror_suite(clock, rates, [0x10, 0x20, 0x30, 0x40])
     monkeypatch.setattr(FakeTick, "by_addr", {0x20: 60.0})
     assert suite.precheck() is True
     assert tick.addr == 0x20

@@ -78,6 +78,7 @@ INSERT_ROUNDS = 4  # re-count and top up this many times before giving up
 CRAFT_STALL = 45.0  # seconds without a new item before a craft wait gives up
 MINE_STALL = 6.0  # seconds without a new item before a resource tile counts as empty
 RESOURCE_REACH = 2.5  # tiles; the character's resource reach is 2.7
+MINE_RELOCATIONS = 3  # walks to thicker ore before a mining order gives up
 
 
 def inv_slot_px(index: int) -> tuple[int, int]:
@@ -460,31 +461,82 @@ class LiveBackend:
         before = self.state.read_inventory().get(resource, 0)
         deadline = self.clock() + float(step.timeout or 120.0)
         self.clear_hand()
-        tried = 0
-        for tile in self.resource_tiles(resource, center):
-            if self.clock() >= deadline:
-                break
-            tried += 1
-            sx, sy = self.screen(tile)
-            self.session.mouse_move(sx, sy)
-            self.sleep(DWELL)
-            self.session.mouse_down(3)
-            try:
-                last = self.state.read_inventory().get(resource, 0)
-                last_change = self.clock()
-                while self.clock() < deadline:
-                    self.sleep(0.5)
-                    now = self.state.read_inventory().get(resource, 0)
-                    if now - before >= count:
-                        return f"mined {now - before}x {resource} from {tried} tile(s)"
-                    if now != last:
-                        last, last_change = now, self.clock()
-                    elif self.clock() - last_change > MINE_STALL:
-                        break  # this tile is empty (or was never reachable)
-            finally:
-                self.session.mouse_up(3)
+        home = self.pose()
+        tried = moves = 0
+        try:
+            while True:
+                for tile in self.resource_tiles(resource, center):
+                    if self.clock() >= deadline:
+                        break
+                    tried += 1
+                    if self._mine_tile(tile, resource, before, count, deadline):
+                        got = self.state.read_inventory().get(resource, 0) - before
+                        return f"mined {got}x {resource} from {tried} tile(s)"
+                # Everything in reach is empty. Go where the ore is thick.
+                if self.clock() >= deadline or moves >= MINE_RELOCATIONS:
+                    break
+                spot = self.richer_spot(resource)
+                if spot is None or self.mover is None:
+                    break
+                moves += 1
+                self.log(f"[actions] no {resource} left in reach; moving to {spot}")
+                self.mover.goto(spot[0], spot[1], tol=1.0)
+                center = spot
+        finally:
+            if moves and self.mover is not None:
+                # The mission's next step assumes we stand where it sent us.
+                self.mover.goto(home[0], home[1], tol=1.0)
         got = self.state.read_inventory().get(resource, 0) - before
         return f"mined {got}/{count}x {resource} from {tried} tile(s)"
+
+    def _mine_tile(self, tile, resource: str, before: int, count: int, deadline: float) -> bool:
+        """Hold the button on one tile; True once the order is filled."""
+        sx, sy = self.screen(tile)
+        self.session.mouse_move(sx, sy)
+        self.sleep(DWELL)
+        self.session.mouse_down(3)
+        try:
+            last = self.state.read_inventory().get(resource, 0)
+            last_change = self.clock()
+            while self.clock() < deadline:
+                self.sleep(0.5)
+                now = self.state.read_inventory().get(resource, 0)
+                if now - before >= count:
+                    return True
+                if now != last:
+                    last, last_change = now, self.clock()
+                elif self.clock() - last_change > MINE_STALL:
+                    return False  # this tile is empty (or was never reachable)
+        finally:
+            self.session.mouse_up(3)
+        return False
+
+    def richer_spot(self, resource: str, radius: float = 40.0) -> tuple[float, float] | None:
+        """The nearest tile of `resource` that sits *inside* a patch.
+
+        "Inside" is all eight neighbours being the same resource: those tiles
+        are rich, and standing on one puts a dozen more in reach. Read from
+        memory, so a mined-out tile is not offered again.
+        """
+        here = self.pose()
+        tiles = {
+            (e.x, e.y)
+            for e in self.state.entities_near(here[0], here[1], radius)
+            if e.name == resource
+        }
+        inside = [
+            t
+            for t in tiles
+            if all(
+                (t[0] + dx, t[1] + dy) in tiles
+                for dx in (-1.0, 0.0, 1.0)
+                for dy in (-1.0, 0.0, 1.0)
+            )
+        ]
+        pool = inside or sorted(tiles)
+        if not pool:
+            return None
+        return min(pool, key=lambda t: (t[0] - here[0]) ** 2 + (t[1] - here[1]) ** 2)
 
     def resource_tiles(
         self, resource: str, center: tuple[float, float]

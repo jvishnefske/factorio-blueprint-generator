@@ -38,6 +38,8 @@ from live.state import CONTROLLER_CHARACTER_OFF, ENT_POS_OFF, FIXED_SCALE
 RATE_LO_HZ = 10.0
 RATE_HI_HZ = 120.0
 
+MIRROR_QUORUM = 3  # cells that must agree before one is trusted as the tick
+
 MOVE_KEYS = ("w", "a", "s", "d")
 MODIFIER_KEYS = ("ctrl", "shift")
 
@@ -190,17 +192,23 @@ class SensorSuite:
         return value
 
     def promote_mirror(self, sample_s: float = 0.3) -> bool:
-        """Move the tick sensor onto a mirror that is still counting.
+        """Put the tick sensor on a mirror that the others agree with.
 
         The scan finds ~140 cells holding the tick and reads the first. Live,
         that first cell was freed within a minute (it read 0 from then on)
         while the others kept counting - so before paying for a new scan, ask
-        the mirrors we already know. The winner is taken from the largest
-        group that agrees on the value, which is what a real tick mirror does.
+        the mirrors we already know. The winner comes from the largest group
+        of cells that count *and* agree on the value, which is what real tick
+        mirrors do. A lone cell that happens to be counting is not a quorum:
+        taking one of those (the simulation was stalled for a moment and only
+        some unrelated counter moved) made the mover overshoot by five tiles.
+
+        Returns True when the sensor now reads a quorum-backed cell - whether
+        it had to move or was already on one.
         """
         read_at = self._read_at or self._read_tick_at
-        mirrors = [a for a in getattr(self.tick, "mirrors", []) if a != self.tick.addr]
-        if not mirrors:
+        mirrors = list(dict.fromkeys([self.tick.addr, *getattr(self.tick, "mirrors", [])]))
+        if len(mirrors) < 2:
             return False
         first = {a: read_at(a) for a in mirrors}
         t0 = self.clock()
@@ -216,6 +224,11 @@ class SensorSuite:
         if not groups:
             return False
         alive = max(groups.values(), key=len)
+        if len(alive) < max(MIRROR_QUORUM, len(mirrors) // 4):
+            return False
+        if self.tick.addr in alive:
+            self.tick.mirrors = alive
+            return True
         self.tick.addr = alive[0]
         self.tick.mirrors = alive
         self.promotions += 1

@@ -421,6 +421,78 @@ def test_mine_resource_reports_a_patch_that_is_out_of_ore():
     assert ("up", 3) in session.calls
 
 
+class TeleportMover:
+    def __init__(self, state):
+        self.state = state
+        self.trips = []
+
+    def goto(self, x, y, tol=1.0):
+        self.trips.append((x, y))
+        self.state.pose.xy = (x, y)
+
+
+def ore_block(x0, y0, n, name="iron-ore"):
+    return [
+        EntityView(
+            ptr=100 + i * n + j, cls="ResourceEntity", name=name, x=x0 + i + 0.5, y=y0 + j + 0.5
+        )
+        for i in range(n)
+        for j in range(n)
+    ]
+
+
+def test_richer_spot_is_the_nearest_tile_inside_a_patch():
+    state = FakeState(entities=ore_block(10, 10, 5), pose=(0.5, 0.5))
+    live, _, _ = backend(state=state)
+    assert live.richer_spot("iron-ore") == (11.5, 11.5)  # the nearest fully surrounded tile
+    assert live.richer_spot("copper-ore") is None
+    lone = FakeState(
+        entities=[EntityView(ptr=1, cls="ResourceEntity", name="coal", x=3.5, y=0.5)],
+        pose=(0.5, 0.5),
+    )
+    live, _, _ = backend(state=lone)
+    assert live.richer_spot("coal") == (3.5, 0.5)  # no interior: any tile will do
+
+
+def test_mine_resource_walks_into_the_patch_when_reach_is_empty_then_returns():
+    """Live: the nearest ore tile was a lone edge tile with 12 ore. With it
+    gone there was nothing in reach, and every retry mined 0/13."""
+    edge = EntityView(ptr=1, cls="ResourceEntity", name="iron-ore", x=1.5, y=0.5)
+    state = FakeState(inventory={}, entities=[edge, *ore_block(20, 20, 5)], pose=(0.5, 0.5))
+    mover = TeleportMover(state)
+    live, session, _ = backend(state=state, mover=mover)
+    held = {"down": False}
+    session.mouse_down = lambda b: held.__setitem__("down", True)
+    session.mouse_up = lambda b: held.__setitem__("down", False)
+    real_read = state.read_inventory
+
+    def read():
+        # only the thick patch yields anything
+        if held["down"] and state.pose.read()[0] > 10:
+            state.inventory["iron-ore"] = state.inventory.get("iron-ore", 0) + 1
+        return real_read()
+
+    state.read_inventory = read
+    detail = live.do_mine_resource(
+        step("mine_resource", resource="iron-ore", count=4, x=1.5, y=0.5, timeout=300.0)
+    )
+    assert "mined 4x iron-ore" in detail
+    assert mover.trips[0] == (21.5, 21.5)  # into the patch
+    assert mover.trips[-1] == (0.5, 0.5)  # and back to where the mission left us
+    assert state.pose.read() == (0.5, 0.5)
+
+
+def test_mine_resource_gives_up_after_bounded_relocations():
+    state = FakeState(inventory={}, entities=ore_block(20, 20, 5), pose=(0.5, 0.5))
+    mover = TeleportMover(state)
+    live, _, _ = backend(state=state, mover=mover)
+    detail = live.do_mine_resource(
+        step("mine_resource", resource="iron-ore", count=4, x=1.5, y=0.5, timeout=10**6)
+    )
+    assert "mined 0/4x" in detail
+    assert len(mover.trips) == actions.MINE_RELOCATIONS + 1  # the moves, then home
+
+
 def test_resource_tiles_falls_back_to_the_requested_tile():
     live, _, _ = backend(state=FakeState(pose=(0.0, 0.0)))
     assert live.resource_tiles("coal", (3.5, 4.5)) == [(3.5, 4.5)]

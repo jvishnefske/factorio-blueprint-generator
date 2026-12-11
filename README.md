@@ -100,6 +100,46 @@ out of the process's own memory. On top of that, the speedrun engine compiles a
 plan into a mission of individually verified actions and executes it — against
 the real game, or against an offline model first:
 
+### The run: one command, no arguments
+
+```sh
+./speedrun
+```
+
+(`python live/speedrun.py` is the same thing; the wrapper only enters a
+nix-shell when the python on PATH lacks numpy, scipy or python-xlib.)
+
+With no arguments it creates a fresh deterministic map, reads it through the
+oracle (on a copy of the save), boots the real game as a child process on a
+free private X display, attaches the sensors, compiles the whole mission
+through the rocket launch (M10) from the inventory it actually reads, and
+plays it under supervision: every step is verified by read-back, a failed step
+is re-observed, repaired and retried within a budget, frozen sensors are
+re-locked, and a dead game is restarted from its newest autosave with the
+journal rolled back to it. It never touches `~/.factorio`.
+
+Everything a run produces is in its run directory
+(`~/.cache/factorio-bot/runs/run-<stamp>/`, or under `$FBOT_RUNS`):
+
+| file | what |
+|---|---|
+| `run.log` | the progress log (`[progress]` lines: milestone, steps verified, recoveries, game tick) |
+| `report.json` | the run report, rewritten as the run goes: milestones reached, steps verified/failed, every recovery, game ticks, where and why it stopped |
+| `journal.jsonl` | one line per executed step with its checks and observed delta |
+| `mission.json` | the compiled mission |
+
+The exit status is 0 only if a rocket was launched, and "launched" is only
+ever read from the game: `force.rockets_launched` in an autosave, dumped
+through the oracle on a copy. Pressing the launch button is not evidence.
+`./speedrun --workdir <run dir>` resumes a run from its newest autosave.
+
+**How far it gets today** is recorded, with the run reports it comes from, in
+`live/ROADMAP.md` ("Default-run results"). In short: the default command
+plays the early game for real; it does not reach a rocket launch yet, and the
+roadmap lists exactly what stands in between.
+
+### Other commands
+
 ```sh
 python live/speedrun.py describe --through M3            # what it would do
 python live/speedrun.py sim --through M10                # execute offline
