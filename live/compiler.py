@@ -127,6 +127,10 @@ class SiteBook:
     def reserve_tiles(self, tiles) -> None:
         self.reserved.update(tiles)
 
+    def release_tiles(self, tiles) -> None:
+        """Give back tiles reserved for something that turned out not to fit."""
+        self.reserved.difference_update(tiles)
+
     def drill_sites(
         self,
         gd: GameData,
@@ -799,15 +803,10 @@ class Compiler:
         # Fuel for the drills and the furnaces, by hand, before anything runs.
         self.ensure_fuel(10 * (drills + furnaces))
 
-        drill_tiles = self.sites.drill_sites(
-            self.gd, "iron-ore", "burner-mining-drill", drills, near=self.pos
-        )
         iron: list[tuple[float, float]] = []
-        for tile in drill_tiles:
+        for tile, site in self._paired_drill_sites("iron-ore", drills):
             drill = self.place("burner-mining-drill", tile)
             self.insert(drill, FUEL, 10)
-            out_tile = self._drill_output_tile(tile)
-            site = self._furnace_site_for(out_tile)
             self.clear_block(site[0], site[1], 2, 2)
             pos = self.place("stone-furnace", site, tag="smelter")
             self.insert(pos, FUEL, 10)
@@ -832,6 +831,44 @@ class Compiler:
             )
             self.take(pos, "iron-plate", per_furnace)
         self.checkpoint("m2-first-plates", [m.has_item("iron-plate", self.cfg.plates_target)])
+
+    def _paired_drill_sites(
+        self, resource: str, count: int
+    ) -> list[tuple[tuple[int, int], tuple[int, int]]]:
+        """`count` (drill tile, furnace site) pairs, nearest the character first.
+
+        A drill site is only worth having if a furnace fits over its output
+        tile. Choosing all the drill sites first and the furnaces afterwards
+        packed the drills shoulder to shoulder on a real map, and the second
+        drill sat exactly where the first one's furnace had to go.
+        """
+        drill = "burner-mining-drill"
+        w, h = self.gd.entity_size(drill)
+        patch = self.terrain.patch(resource)
+        if not patch:
+            raise CompileError(f"no {resource} on this map")
+        patch_set = set(patch)
+        ordered = sorted(patch, key=lambda t: (t[0] - self.pos[0]) ** 2 + (t[1] - self.pos[1]) ** 2)
+        pairs: list[tuple[tuple[int, int], tuple[int, int]]] = []
+        for x0, y0 in ordered:
+            tiles = [(x0 + i, y0 + j) for i in range(w) for j in range(h)]
+            if not all(t in patch_set for t in tiles):
+                continue
+            if any(self.sites.blocked(t, avoid_resources=False) for t in tiles):
+                continue
+            self.sites.reserve_tiles(tiles)
+            try:
+                site = self._furnace_site_for(self._drill_output_tile((x0, y0)))
+            except CompileError:
+                self.sites.release_tiles(tiles)
+                continue
+            pairs.append(((x0, y0), site))
+            if len(pairs) == count:
+                return pairs
+        raise CompileError(
+            f"only {len(pairs)}/{count} {drill} sites on the {resource} patch leave room "
+            "for a furnace at their output"
+        )
 
     def _drill_output_tile(self, drill_tile: tuple[int, int]) -> tuple[int, int]:
         cx, cy = self.gd.entity_center("burner-mining-drill", *drill_tile)

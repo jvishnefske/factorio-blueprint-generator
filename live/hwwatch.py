@@ -129,8 +129,80 @@ def _tids(pid: int) -> list[int]:
 
 
 def _wait_stopped(tid: int) -> int:
-    _, status = os.waitpid(tid, 0)
+    _, status = os.waitpid(tid, WALL)
     return status
+
+
+SYS_TGKILL = 234  # x86-64
+WALL = 0x40000000  # __WALL: wait for any child type, clone threads included
+
+
+def _tgkill(pid: int, tid: int, sig: int) -> None:
+    if _libc.syscall(SYS_TGKILL, pid, tid, sig) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, f"tgkill({pid}, {tid}, {sig}): {os.strerror(err)}")
+
+
+def stop_thread(
+    pid: int,
+    tid: int,
+    timeout_s: float = 2.0,
+    send=_tgkill,
+    waitpid=os.waitpid,
+    clock=time.monotonic,
+    sleep=time.sleep,
+) -> bool:
+    """Stop ONE traced thread and reap its stop. False if it never reported.
+
+    The signal has to be thread-directed (tgkill). ``kill(tid, SIGSTOP)`` is
+    process-directed whatever id it is given, so *any* thread of the game may
+    take the stop - and a tracer that then blocks in ``waitpid(tid)`` for the
+    thread it named waits forever, with the game frozen. That happened on a
+    live run: one game thread sat in tracing-stop, ninety slept, and the bot
+    hung in the cleanup of a breakpoint that had already done its job. The
+    wait is bounded for the same reason: no cleanup path may block a run.
+    """
+    try:
+        send(pid, tid, signal.SIGSTOP)
+    except OSError:
+        return False  # the thread is gone
+    deadline = clock() + timeout_s
+    while True:
+        try:
+            got, _status = waitpid(tid, os.WNOHANG | WALL)
+        except ChildProcessError:
+            return False
+        if got == tid:
+            return True
+        if clock() >= deadline:
+            return False
+        sleep(0.0005)
+
+
+def release_threads(pid: int, attached: list[int], log=None) -> int:
+    """Disarm the debug registers and detach every traced thread.
+
+    Returns how many threads could not be stopped in time (they are detached
+    by the kernel when the tracer exits; their breakpoint is one-shot or
+    already harmless). Ends with one SIGCONT, which also discards any stop
+    signal still queued for a thread that reported a different stop first.
+    """
+    stuck = 0
+    for tid in attached:
+        if not stop_thread(pid, tid):
+            stuck += 1
+            continue
+        try:
+            _ptrace(PTRACE_POKEUSER, tid, DEBUGREG_OFFSET + 7 * 8, 0)
+            _ptrace(PTRACE_POKEUSER, tid, DEBUGREG_OFFSET + 6 * 8, 0)
+            _ptrace(PTRACE_DETACH, tid)
+        except OSError:
+            stuck += 1
+    with contextlib.suppress(OSError):
+        os.kill(pid, signal.SIGCONT)
+    if stuck and log is not None:
+        log(f"[hw] {stuck} of {len(attached)} threads did not stop for the detach")
+    return stuck
 
 
 def watch_writes(
@@ -193,18 +265,7 @@ def watch_writes(
                 # forward any unrelated signal untouched
                 _ptrace(PTRACE_CONT, tid, 0, os.WSTOPSIG(status))
     finally:
-        for tid in attached:
-            try:
-                os.kill(tid, signal.SIGSTOP)
-                with contextlib.suppress(ChildProcessError):
-                    os.waitpid(tid, 0)
-                _ptrace(PTRACE_POKEUSER, tid, DEBUGREG_OFFSET + 7 * 8, 0)
-                _ptrace(PTRACE_POKEUSER, tid, DEBUGREG_OFFSET + 6 * 8, 0)
-                _ptrace(PTRACE_DETACH, tid)
-            except OSError:
-                pass
-        with contextlib.suppress(OSError):
-            os.kill(pid, signal.SIGCONT)  # lift any residual group stop
+        release_threads(pid, attached)
     return hits
 
 
@@ -286,21 +347,7 @@ def watch_exec(
             elif os.WIFSTOPPED(status):
                 _ptrace(PTRACE_CONT, tid, 0, os.WSTOPSIG(status))
     finally:
-        for tid in attached:
-            try:
-                os.kill(tid, signal.SIGSTOP)
-                with contextlib.suppress(ChildProcessError):
-                    os.waitpid(tid, 0)
-                _ptrace(PTRACE_POKEUSER, tid, DEBUGREG_OFFSET + 7 * 8, 0)
-                _ptrace(PTRACE_POKEUSER, tid, DEBUGREG_OFFSET + 6 * 8, 0)
-                _ptrace(PTRACE_DETACH, tid)
-            except OSError:
-                pass
-        # The per-tid SIGSTOPs are process-directed, so threads that entered
-        # group-stop (rather than signal-delivery-stop) stay frozen after
-        # PTRACE_DETACH — one SIGCONT lifts any residual group stop.
-        with contextlib.suppress(OSError):
-            os.kill(pid, signal.SIGCONT)
+        release_threads(pid, attached)
     return hits
 
 

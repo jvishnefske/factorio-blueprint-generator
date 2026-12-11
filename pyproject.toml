@@ -36,6 +36,9 @@ source = [
     "live.simworld",
     "live.actions",
     "live.bpimport",
+    "live.sensors",
+    "live.supervisor",
+    "live.livenav",
 ]
 
 [tool.coverage.report]

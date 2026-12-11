@@ -1,0 +1,145 @@
+"""The live rig: one real game session with every sensor and actuator attached.
+
+Game-only code (X11, /proc/<pid>/mem, a Factorio child process); the pieces it
+wires together are each unit-tested on their own, and this module is exercised
+by the ``-m game`` tests and by real runs.
+
+Boot order matters and is the opposite of what the first live runs did:
+
+1. start the game, dismiss the intro;
+2. attach the M0 state reader (two one-shot hardware breakpoints);
+3. take the pose from the character entity the reader now knows - no scan;
+4. lock the tick counter (retried, checked);
+5. build the mover on top, with the obstacle grid read from memory.
+
+The old order (tick scan, pose scan, state) made the two flakiest steps the
+foundation of everything else (roadmap R11).
+"""
+
+from __future__ import annotations
+
+import shutil
+import time
+from pathlib import Path
+
+from live.sensors import CharacterPose, SensorSuite, acquire_tick
+
+
+def free_display(start: int = 95, end: int = 140) -> str:
+    """The first X display number nobody is using (no socket, no lock file)."""
+    for n in range(start, end):
+        if not Path(f"/tmp/.X11-unix/X{n}").exists() and not Path(f"/tmp/.X{n}-lock").exists():
+            return f":{n}"
+    raise RuntimeError(f"no free X display between :{start} and :{end}")
+
+
+def newest_autosave(game_workdir: Path) -> Path | None:
+    saves = sorted((game_workdir / "saves").glob("_autosave*.zip"), key=lambda p: p.stat().st_mtime)
+    return saves[-1] if saves else None
+
+
+class LiveRig:
+    """Owns the game process and everything attached to it."""
+
+    def __init__(self, workdir: Path, display: str | None = None, research: bool = True, log=print):
+        self.workdir = Path(workdir)
+        self.display = display or free_display()
+        self.want_research = research
+        self.log = log
+        self.session = None
+        self.xi = None
+        self.state = None
+        self.tick = None
+        self.pose = None
+        self.mover = None
+        self.nav = None
+        self.backend = None
+        self.suite = None
+        self.research = None
+        self.boots = 0
+
+    # -- lifecycle ---------------------------------------------------------
+
+    def boot(self, save: Path) -> None:
+        """Start the game on `save` and attach everything."""
+        from factorio_bot import gamedata
+        from live.actions import AutosaveResearch, LiveBackend
+        from live.driver import GameSession
+        from live.fastinput import XInput
+        from live.livenav import LiveNav
+        from live.state import State
+        from live.tickmover import TickMover
+
+        game_dir = self.workdir / "game"
+        self.session = GameSession(
+            workdir=game_dir, save=save, display=self.display, fbdir=self.workdir / "fb"
+        )
+        self.log(f"[rig] booting the game on {self.display} from {save.name}")
+        self.session.start()
+        self.session.wait_loaded()
+        self.session.ensure_ingame()
+        self.boots += 1
+        self.xi = XInput(self.session.display)
+        time.sleep(8)  # post-boot chunk generation makes the first seconds bursty
+        self.session.close_guis()
+        self.state = State.attach(
+            self.session,
+            xi=self.xi,
+            offsets_cache=self.workdir / "state-offsets.json",
+            log=self.log,
+        )
+        # The controller harvest opens the inventory to force a call and can
+        # leave it open; every later step assumes the world view.
+        self.session.close_guis()
+        self.pose = CharacterPose.from_state(self.state)
+        self.state.pose = self.pose
+        self.log(f"[rig] pose from the character entity: {self.pose.read()}")
+        self.tick = acquire_tick(self.session, prepare=self.session.close_guis, log=self.log)
+        self.state.tick = self.tick
+        self.mover = TickMover(self.xi, self.tick, self.pose, log=self.log)
+        self.nav = LiveNav(
+            self.mover, self.state, size_of=gamedata.load().entity_size, log=self.log
+        )
+        if self.want_research and self.research is None:
+            self.research = AutosaveResearch(game_dir, log=self.log)
+        self.backend = LiveBackend(
+            self.session, self.state, mover=self.nav, research=self.research, log=self.log
+        )
+        self.suite = SensorSuite(self.session, self.tick, self.pose, self.state, log=self.log)
+
+    def alive(self) -> bool:
+        game = getattr(self.session, "game", None)
+        return game is not None and game.poll() is None
+
+    def close(self) -> None:
+        if self.session is not None:
+            try:
+                self.session.screenshot(self.workdir / "final.png")
+            except Exception as exc:
+                self.log(f"[rig] no final screenshot: {exc}")
+        for res in (self.state, self.xi):
+            if res is not None:
+                try:
+                    res.close()
+                except Exception as exc:
+                    self.log(f"[rig] close: {exc!r}")
+        if self.session is not None:
+            self.session.stop()
+        self.state = self.xi = None
+
+    def restart_from_autosave(self) -> float | None:
+        """Kill what is left of the game and boot the newest autosave.
+
+        Returns the autosave's wall-clock time (the journal must be rolled
+        back to it), or None when there is no autosave to return to.
+        """
+        save = newest_autosave(self.workdir / "game")
+        if save is None:
+            return None
+        stamp = save.stat().st_mtime
+        resume = self.workdir / f"resume-{self.boots}.zip"
+        shutil.copyfile(save, resume)
+        self.close()
+        time.sleep(3)
+        self.boot(resume)
+        return stamp

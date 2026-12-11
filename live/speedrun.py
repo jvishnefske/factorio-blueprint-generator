@@ -1,5 +1,10 @@
 """The speedrun driver: compile a mission, run it in the simulator or live.
 
+    # THE RUN: no arguments. Creates a fresh map, boots a real game on a
+    # private display, and plays towards a rocket launch under supervision,
+    # with a progress log and a run report in the run directory.
+    python live/speedrun.py
+
     # what the compiler would do, without touching a game
     python live/speedrun.py compile --through M10 --out /tmp/rocket.json
     python live/speedrun.py describe --mission /tmp/rocket.json
@@ -21,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
 import time
@@ -152,7 +158,7 @@ def cmd_live(args) -> int:
     from live.state import State
     from live.ticksensor import TickSensor
 
-    workdir = Path(args.workdir)
+    workdir = Path(args.workdir or "/tmp/fbot-speedrun")
     if workdir.exists() and args.fresh:
         shutil.rmtree(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
@@ -163,7 +169,10 @@ def cmd_live(args) -> int:
 
     mission = build_mission(args)
     session = GameSession(
-        workdir=workdir / "game", save=live_save, display=args.display, fbdir=workdir / "fb"
+        workdir=workdir / "game",
+        save=live_save,
+        display=args.display or ":95",
+        fbdir=workdir / "fb",
     )
     log("booting the game")
     session.start()
@@ -212,9 +221,206 @@ def cmd_live(args) -> int:
             log(f"PRISTINE CHECK FAILED: {exc}")
 
 
+MILESTONE_ORDER = ("M1", "M2", "M3", "M5", "M6", "M7", "M8", "M4", "M9", "M10")
+
+
+def default_workdir(now: float | None = None) -> Path:
+    """A fresh run directory under the user's cache (never ~/.factorio)."""
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+    base = Path(os.environ.get("FBOT_RUNS") or Path.home() / ".cache" / "factorio-bot" / "runs")
+    return base / f"run-{stamp}"
+
+
+class Tee:
+    """A log function that prints and appends to a file, with a wall-clock stamp."""
+
+    def __init__(self, path: Path, echo=print, clock=time.time):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.echo = echo
+        self.clock = clock
+
+    def __call__(self, msg: str) -> None:
+        line = f"{time.strftime('%H:%M:%S', time.localtime(self.clock()))} {msg}"
+        self.echo(line)
+        with self.path.open("a") as fh:
+            fh.write(line + "\n")
+
+
+def compile_furthest(
+    terrain: SimMap, config: co.Config, through: str, say=log
+) -> tuple[Mission, str, str | None]:
+    """Compile through `through`, or as far as this map lets the compiler go.
+
+    Returns (mission, the milestone it reaches, why it stops short or None).
+    A map the compiler cannot plan all the way to the rocket on is reported,
+    loudly and in the run report - the run then plays what *is* planned
+    instead of refusing to start.
+    """
+    order = list(MILESTONE_ORDER)
+    if through not in order:
+        raise co.CompileError(f"unknown milestone {through!r}; known: {order}")
+    wanted = order[: order.index(through) + 1]
+    shortfall = None
+    while wanted:
+        target = wanted[-1]
+        try:
+            mission = co.Compiler(terrain=terrain, config=config).compile(through=target)
+        except (co.CompileError, KeyError, ValueError, IndexError) as exc:
+            shortfall = shortfall or f"{target}: {type(exc).__name__}: {exc}"
+            say(f"cannot compile through {target} on this map: {type(exc).__name__}: {exc}")
+            wanted.pop()
+            continue
+        return mission, target, shortfall
+    raise co.CompileError(f"nothing compiles on this map ({shortfall})")
+
+
+def make_craftable(gd, researched=frozenset()):
+    """`craftable(item, inventory)`: can the character hand craft it right now?"""
+    from factorio_bot import techstate
+
+    def craftable(item: str, inventory: dict[str, int]) -> bool:
+        tech = techstate.TechState(gd=gd, researched=frozenset(researched))
+        try:
+            boot = co.handcraft(gd, tech, {item: 1}, stock=dict(inventory))
+        except co.CompileError:
+            return False
+        return bool(boot.crafts) and not (boot.smelt or boot.mine or boot.missing)
+
+    return craftable
+
+
+def cmd_run(args) -> int:
+    """The default command: a supervised run from a fresh map towards a launch."""
+    from live.lab import create_save
+    from live.oracle import assert_pristine, dump_map
+    from live.rig import LiveRig
+    from live.supervisor import Supervisor
+
+    workdir = Path(args.workdir) if args.workdir else default_workdir()
+    if workdir.exists() and args.fresh:
+        shutil.rmtree(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    say = Tee(workdir / "run.log")
+    report_path = Path(args.report) if args.report else workdir / "report.json"
+    say(f"[speedrun] run directory {workdir}")
+    say(f"[speedrun] progress log {workdir / 'run.log'}, report {report_path}")
+    free_gb = shutil.disk_usage(workdir).free / 1e9
+    if free_gb < 2.0:
+        say(f"[speedrun] only {free_gb:.1f} GB free under {workdir}; refusing to start")
+        return 2
+
+    save = Path(args.save) if args.save else create_save(workdir)
+    live_save = workdir / "game-save.zip"
+    if not live_save.exists():
+        shutil.copyfile(save, live_save)
+
+    mission_path = workdir / "mission.json"
+    map_path = workdir / "map.json"
+    if map_path.exists():
+        map_db = json.loads(map_path.read_text())
+    else:
+        say("[speedrun] reading the map through the oracle (on a copy of the save)")
+        map_db = dump_map(
+            save,
+            workdir / "oracle",
+            radius=args.radius,
+            trees_cap=20000,
+            rocks_cap=2000,
+            water_cap=20000,
+        )
+        map_path.write_text(json.dumps(map_db))
+    terrain = SimMap.from_oracle(map_db)
+
+    rig = LiveRig(workdir, display=args.display, log=say)
+    outcome = None
+    plan = {"asked_through": args.through}
+    try:
+        # A resumed run continues the game it was playing, not the fresh map.
+        from live.rig import newest_autosave
+
+        resume_save = newest_autosave(workdir / "game") if mission_path.exists() else None
+        if resume_save is not None:
+            from live.supervisor import rollback_journal
+
+            copy = workdir / "resume-start.zip"
+            shutil.copyfile(resume_save, copy)
+            rolled = rollback_journal(workdir / "journal.jsonl", resume_save.stat().st_mtime)
+            say(f"[speedrun] resuming from {resume_save.name}; {rolled} steps rolled back")
+            rig.boot(copy)
+        else:
+            rig.boot(live_save)
+
+        if mission_path.exists():
+            mission = Mission.load(mission_path)
+            say(f"[speedrun] resuming {mission.name}: {len(mission)} steps")
+            plan.update(mission.meta.get("plan", {}))
+        else:
+            inventory = rig.state.read_inventory()
+            say(f"[speedrun] starting inventory, from memory: {inventory}")
+            config = co.Config(labs=args.labs, start_inventory=dict(inventory))
+            say(f"[speedrun] compiling the run through {args.through} (minutes for M10)")
+            mission, reached, shortfall = compile_furthest(terrain, config, args.through, say)
+            plan.update(planned_through=reached, plan_shortfall=shortfall)
+            mission.meta["plan"] = dict(plan)
+            mission.save(mission_path)
+            say(f"[speedrun] compiled {mission.name}: {len(mission)} steps through {reached}")
+            if mission.meta.get("layout_gaps"):
+                say(
+                    "[speedrun] layout gaps (logistics not routed, will not flow live): "
+                    + ", ".join(mission.meta["layout_gaps"])
+                )
+
+        engine = Engine(rig.backend, journal=workdir / "journal.jsonl", log=say)
+
+        def extra() -> dict:
+            progress = getattr(rig.research, "progress", None) or {}
+            return {
+                "plan": plan,
+                "workdir": str(workdir),
+                "game_state": {
+                    "source": "newest autosave, read through the oracle on a copy",
+                    "ticks": progress.get("ticks"),
+                    "researched": progress.get("researched"),
+                    "researching": progress.get("current"),
+                    "rockets_launched": progress.get("rockets_launched"),
+                    "finished": progress.get("finished"),
+                },
+                "game_boots": rig.boots,
+            }
+
+        supervisor = Supervisor(
+            engine,
+            mission,
+            suite=rig.suite,
+            rig=rig,
+            craftable=make_craftable(gamedata.load()),
+            report_path=report_path,
+            extra=extra,
+            log=say,
+        )
+        outcome = supervisor.run(resume=True)
+        say(f"[speedrun] {outcome.summary()}")
+    finally:
+        rig.close()
+        try:
+            assert_pristine(workdir / "game")
+            say("[speedrun] pristine: no console commands, vanilla + DLC only")
+        except Exception as exc:  # the audit result belongs in the log either way
+            say(f"[speedrun] PRISTINE CHECK FAILED: {exc}")
+    say(f"[speedrun] report written to {report_path}")
+    return 0 if outcome is not None and outcome.launched else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("command", choices=("compile", "describe", "sim", "live"))
+    ap.add_argument(
+        "command",
+        nargs="?",
+        default="run",
+        choices=("run", "compile", "describe", "sim", "live"),
+        help="default: run (fresh map, real game, supervised, towards a rocket launch)",
+    )
     ap.add_argument("--through", default="M10", help="last milestone to compile (M1..M10)")
     ap.add_argument("--mission", help="run a saved mission json instead of compiling")
     ap.add_argument("--out", help="write the compiled mission here")
@@ -226,14 +432,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--resume", action="store_true", help="skip steps a journal already verified")
     ap.add_argument("--verbose", action="store_true")
     # live-only
-    ap.add_argument("--workdir", default="/tmp/fbot-speedrun")
+    ap.add_argument("--workdir", help="run directory (default: a new one under the user cache)")
+    ap.add_argument("--radius", type=int, default=300, help="tiles of map the oracle reads")
     ap.add_argument("--save", help="save file to play (default: a fresh deterministic map)")
-    ap.add_argument("--display", default=":95")
+    ap.add_argument("--display", help="X display for the private Xvfb (default: a free one)")
     ap.add_argument("--fresh", action="store_true", help="wipe the workdir first")
     ap.add_argument("--mover", action="store_true", help="use the tick-exact mover for walking")
     ap.add_argument("--research", action="store_true", help="read research from autosaves")
     args = ap.parse_args(argv)
     return {
+        "run": cmd_run,
         "compile": cmd_compile,
         "describe": cmd_describe,
         "sim": cmd_sim,

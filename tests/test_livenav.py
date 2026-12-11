@@ -1,0 +1,189 @@
+"""Unit tests for live/livenav.py: the obstacle grid read from live memory."""
+
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from live import livenav  # noqa: E402
+
+
+@dataclass
+class Ent:
+    name: str
+    cls: str
+    x: float
+    y: float
+    ptr: int = 0
+
+
+def test_box_cells_of_a_two_by_two_on_a_corner():
+    assert livenav.box_cells(10.0, 5.0, 1.0, 1.0) == {(9, 4), (10, 4), (9, 5), (10, 5)}
+
+
+def test_box_cells_of_a_thin_tree_is_its_own_cell():
+    assert livenav.box_cells(3.4, -2.7, 0.2, 0.2) == {(3, -3)}
+
+
+def test_box_cells_touching_an_edge_does_not_claim_the_neighbour():
+    # a 1x1 centered on a tile center ends exactly on the tile's edges
+    assert livenav.box_cells(0.5, 0.5, 0.5, 0.5) == {(0, 0)}
+
+
+def test_half_extent_prefers_game_data_and_falls_back_by_class():
+    sizes = {"stone-furnace": (2, 2), "boiler": (3, 2)}
+    assert livenav.half_extent("boiler", "Boiler", sizes.__getitem__) == (1.5, 1.0)
+    assert livenav.half_extent("tree-04", "Tree", sizes.__getitem__) == (0.2, 0.2)
+    assert livenav.half_extent("big-rock", "SimpleEntity", sizes.__getitem__) == (1.0, 1.0)
+    assert livenav.half_extent("mystery", "Unknown", None) == (0.5, 0.5)
+
+
+def test_blocked_from_entities_uses_the_collision_test_and_skips_the_character():
+    ents = [
+        Ent("character", "Character", 0.5, 0.5),
+        Ent("iron-ore", "ResourceEntity", 2.5, 0.5),
+        Ent("tree-01", "Tree", 4.5, 0.5),
+        Ent("stone-furnace", "Furnace", 8.0, 2.0),
+    ]
+    blocked = livenav.blocked_from_entities(
+        ents,
+        collides=lambda e: e.cls != "ResourceEntity",
+        size_of={"stone-furnace": (2, 2)}.__getitem__,
+    )
+    assert blocked == {(4, 0), (7, 1), (8, 1), (7, 2), (8, 2)}
+
+
+def test_blocked_from_tiles_offsets_by_the_window_origin():
+    rows = [[False, True], [True, False]]
+    assert livenav.blocked_from_tiles(rows, -5, 10) == {(-4, 10), (-5, 11)}
+
+
+def test_nearest_free_returns_the_cell_itself_when_clear():
+    assert livenav.nearest_free((1, 1), set()) == (1, 1)
+
+
+def test_nearest_free_finds_the_closest_gap_or_nothing():
+    wall = {(x, y) for x in range(-2, 3) for y in range(-2, 3)}
+    assert livenav.nearest_free((0, 0), wall, radius=3) in {(3, 0), (-3, 0), (0, 3), (0, -3)}
+    assert livenav.nearest_free((0, 0), wall, radius=2) is None
+
+
+def test_walk_window_covers_both_ends_with_padding():
+    assert livenav.walk_window((0.5, 0.5), (10.2, -3.9), 2) == (-2, -6, 15, 9)
+
+
+# -- LiveNav against fakes ------------------------------------------------------
+
+
+class FakeWM:
+    def __init__(self, water=(), masks=None):
+        self.water = set(water)
+        self.masks = masks or {}
+
+    def entity_mask(self, ptr):
+        if ptr == 0xDEAD:
+            raise OSError("stale")
+        return self.masks.get(ptr, 0)
+
+    def blocked_window(self, mask, x0, y0, w, h):
+        return [[(x0 + i, y0 + j) in self.water for i in range(w)] for j in range(h)]
+
+
+class FakeState:
+    controller = 0x1000
+
+    def __init__(self, entities, wm):
+        self.entities = entities
+        self.wm = wm
+
+    def _read_u64(self, addr):
+        return 0xC0FFEE
+
+    def entities_near(self, x, y, radius, contents=False):
+        return list(self.entities)
+
+
+class FakePose:
+    def __init__(self, xy):
+        self.xy = xy
+
+    def read(self):
+        return self.xy
+
+
+class FakeMover:
+    """Teleports to the goal unless told to fall short a number of times."""
+
+    def __init__(self, start, short=0):
+        self.pose = FakePose(start)
+        self.blocked = set()
+        self.calls = []
+        self.short = short
+
+    def goto(self, x, y, tol=0.12):
+        self.calls.append((x, y, tol, set(self.blocked)))
+        if self.short > 0:
+            self.short -= 1
+            self.pose.xy = (self.pose.xy[0] + 1.0, self.pose.xy[1])
+        else:
+            self.pose.xy = (x, y)
+        return "report"
+
+
+def make_nav(entities=(), water=(), start=(0.5, 0.5), short=0):
+    masks = {0xC0FFEE: 0xA002, 1: 0x103413, 2: 0x20}
+    state = FakeState(list(entities), FakeWM(water, masks))
+    mover = FakeMover(start, short=short)
+    logs = []
+    nav = livenav.LiveNav(mover, state, pad=3, log=logs.append)
+    return nav, mover, logs
+
+
+def test_grid_merges_water_and_colliding_entities_only():
+    nav, _, _ = make_nav(
+        entities=[
+            Ent("tree-01", "Tree", 4.5, 0.5, ptr=1),
+            Ent("iron-ore", "ResourceEntity", 5.5, 0.5, ptr=2),
+            Ent("gone", "Tree", 6.5, 0.5, ptr=0xDEAD),
+        ],
+        water={(2, 2)},
+    )
+    assert nav.grid((0.5, 0.5), (8.5, 0.5)) == {(2, 2), (4, 0)}
+
+
+def test_goto_hands_the_mover_the_live_grid():
+    nav, mover, _ = make_nav(entities=[Ent("tree-01", "Tree", 4.5, 0.5, ptr=1)])
+    assert nav.goto(8.5, 0.5, tol=1.0) == "report"
+    assert mover.calls[0][3] == {(4, 0)}
+    assert mover.pose.read() == (8.5, 0.5)
+
+
+def test_goto_does_nothing_when_already_there():
+    nav, mover, _ = make_nav(start=(8.0, 0.5))
+    assert nav.goto(8.5, 0.5, tol=1.0) is None
+    assert mover.calls == []
+
+
+def test_goto_aims_at_the_nearest_free_cell_when_the_target_is_blocked():
+    nav, mover, logs = make_nav(entities=[Ent("tree-01", "Tree", 8.5, 0.5, ptr=1)])
+    nav.goto(8.5, 0.5, tol=1.5)
+    gx, gy = mover.calls[0][0], mover.calls[0][1]
+    assert (gx, gy) != (8.5, 0.5)
+    assert abs(gx - 8.5) + abs(gy - 0.5) == 1.0  # an adjacent free cell
+    assert any("is blocked" in line for line in logs)
+
+
+def test_goto_retries_with_a_fresh_grid_when_the_walk_falls_short():
+    nav, mover, logs = make_nav(short=2)
+    nav.goto(8.5, 0.5, tol=1.0, attempts=3)
+    assert len(mover.calls) == 3
+    assert mover.pose.read() == (8.5, 0.5)
+    assert sum("attempt" in line for line in logs) == 2
+
+
+def test_goto_frees_the_cell_the_character_stands_in():
+    """An obstacle's box can clip the character's own cell; A* needs it free."""
+    nav, mover, _ = make_nav(entities=[Ent("tree-01", "Tree", 0.6, 0.6, ptr=1)])
+    nav.goto(8.5, 0.5)
+    assert (0, 0) not in mover.calls[0][3]
