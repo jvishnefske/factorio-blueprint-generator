@@ -587,7 +587,8 @@ def test_insert_with_nothing_to_insert_is_a_backend_error():
 def test_take_uses_an_empty_hand_ctrl_click():
     live, session, _ = backend(state=FakeState(pose=(0.0, 0.0)))
     detail = live.do_take(step("take", x=2.0, y=0.0, item="iron-plate", count=8))
-    assert session.calls[0] == ("key", "q")  # empty hand first
+    # empty hand first - with the pointer parked on the HUD (Q is also the pipette)
+    assert session.calls[:2] == [("move", *actions.HUD_PARK), ("key", "q")]
     assert ("key_down", "ctrl") in session.calls
     assert "iron-plate" in detail
 
@@ -895,6 +896,63 @@ def test_autosave_research_survives_an_oracle_failure(tmp_path, monkeypatch):
     reader = actions.AutosaveResearch(tmp_path, log=logs.append)
     assert reader() is None
     assert any("research read failed" in line for line in logs)
+
+
+def test_clear_hand_parks_the_pointer_on_the_hud_before_pressing_q():
+    """Q with an empty hand is the pipette: over ore it pulls a mining drill
+    out of the inventory. Over the HUD there is nothing to pick."""
+    live, session, _ = backend()
+    live.clear_hand()
+    assert session.calls[0] == ("move", *actions.HUD_PARK)
+    assert session.calls[1] == ("key", "q")
+    assert not live.clickable(actions.HUD_PARK)
+
+
+def test_clickable_excludes_the_quickbar_and_the_minimap():
+    live, _, _ = backend()
+    assert live.clickable((640, 360))
+    assert not live.clickable((725, 618))  # the live miss: on the quickbar
+    assert not live.clickable((1150, 200))  # the minimap
+    assert not live.clickable((20, 300))  # the window's black margin
+
+
+def test_aim_walks_closer_when_the_target_is_under_the_hud():
+    """Live: a furnace 5.7 tiles south of the character mapped onto the
+    quickbar; the click never reached the world."""
+    state = FakeState(pose=(69.2, 14.6))
+    mover = TeleportMover(state)
+    logs = []
+    live, session, _ = backend(state=state, mover=mover)
+    live.log = logs.append
+    assert not live.clickable(live.screen((71.0, 20.0)))
+    point = live.aim((71.0, 20.0), clearance=1.0)
+    assert live.clickable(point)
+    assert len(mover.trips) == 1
+    gx, gy = mover.trips[0]
+    dist = ((gx - 71.0) ** 2 + (gy - 20.0) ** 2) ** 0.5
+    assert abs(dist - (1.0 + actions.APPROACH_DISTANCE)) < 1e-6  # not on the build site
+    assert any("under the HUD" in line for line in logs)
+
+
+def test_aim_stands_to_the_east_when_straight_in_is_still_covered():
+    """A big building needs a big stand-off; straight below us that is still
+    under the quickbar, so the character goes round to where the view is clear."""
+    state = FakeState(pose=(50.0, 30.0))
+    mover = TeleportMover(state)
+    live, _, _ = backend(state=state, mover=mover)
+    point = live.aim((50.0, 40.0), clearance=5.5)
+    assert live.clickable(point)
+    assert mover.trips[0] == (50.0 + 5.5 + actions.APPROACH_DISTANCE, 40.0)
+
+
+def test_aim_leaves_a_visible_target_alone_and_needs_a_mover_to_walk():
+    state = FakeState(pose=(10.0, 10.0))
+    mover = TeleportMover(state)
+    live, _, _ = backend(state=state, mover=mover)
+    assert live.aim((12.0, 10.0)) == live.screen((12.0, 10.0))
+    assert mover.trips == []
+    still, _, _ = backend(state=FakeState(pose=(10.0, 10.0)))
+    assert still.aim((10.0, 16.0)) == still.screen((10.0, 16.0))  # no mover: best effort
 
 
 def test_recover_releases_everything_and_checks_the_sensors_first():

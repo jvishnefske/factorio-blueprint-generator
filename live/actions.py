@@ -79,6 +79,12 @@ CRAFT_STALL = 45.0  # seconds without a new item before a craft wait gives up
 MINE_STALL = 6.0  # seconds without a new item before a resource tile counts as empty
 RESOURCE_REACH = 2.5  # tiles; the character's resource reach is 2.7
 MINE_RELOCATIONS = 3  # walks to thicker ore before a mining order gives up
+# Where a world click is safe in the 1280x720 window: clear of the minimap and
+# side panel (right), the quickbar and weapon panel (bottom) and the window's
+# black margin. Measured from screenshots; (x0, y0, x1, y1).
+WORLD_RECT = (60, 60, 1030, 590)
+HUD_PARK = (1150, 52)  # on the research panel: nothing there to pipette
+APPROACH_DISTANCE = 2.5  # tiles from a target when walking closer to click it
 
 
 def inv_slot_px(index: int) -> tuple[int, int]:
@@ -260,6 +266,46 @@ class LiveBackend:
             self.session.geometry(), self.settle_pose(), world, px_per_tile=self.px_per_tile
         )
 
+    def clickable(self, point: tuple[int, int]) -> bool:
+        """Is this screen point on the world, clear of every HUD panel?"""
+        x, y = point
+        return WORLD_RECT[0] <= x <= WORLD_RECT[2] and WORLD_RECT[1] <= y <= WORLD_RECT[3]
+
+    def aim(self, world: tuple[float, float], clearance: float = 0.0) -> tuple[int, int]:
+        """Screen pixel for a world position, walking closer if the HUD covers it.
+
+        Build reach is ten tiles but the view is not: five tiles below the
+        character the quickbar is in the way, and to the right the minimap
+        is. A click there lands on the GUI - live, a furnace "placed" 5.7
+        tiles south went nowhere, four times. When the mapped point is not
+        clickable the character walks to `clearance` + 2.5 tiles from the
+        target (far enough not to stand on a building site) and maps again.
+        """
+        point = self.screen(world)
+        if self.clickable(point) or self.mover is None:
+            return point
+        here = self.pose()
+        dx, dy = here[0] - world[0], here[1] - world[1]
+        dist = max(1e-6, (dx * dx + dy * dy) ** 0.5)
+        keep = clearance + APPROACH_DISTANCE
+        # Straight in if that is enough; otherwise stand east of the target
+        # (it is then to our left, where the view has no panels), or south.
+        spots = [
+            (world[0] + dx / dist * keep, world[1] + dy / dist * keep),
+            (world[0] + keep, world[1]),
+            (world[0], world[1] + keep),
+        ]
+        geometry = self.session.geometry()
+        gx, gy = spots[0]
+        for spot in spots:
+            seen_from = world_to_screen(geometry, spot, world, px_per_tile=self.px_per_tile)
+            if self.clickable(seen_from):
+                gx, gy = spot
+                break
+        self.log(f"[actions] {world} is under the HUD at {point}; walking to ({gx:.1f}, {gy:.1f})")
+        self.mover.goto(gx, gy, tol=0.7)
+        return self.screen(world)
+
     def settle_pose(self, tol: float = 0.03, tries: int = 12) -> tuple[float, float]:
         """Release any held movement key and wait until the pose stops moving."""
         for key in ("w", "a", "s", "d"):
@@ -277,7 +323,19 @@ class LiveBackend:
     # -- housekeeping ------------------------------------------------------
 
     def clear_hand(self) -> None:
-        """Put whatever is on the cursor back (q), then park the pointer."""
+        """Put whatever is on the cursor back (q) - with the pointer on the HUD.
+
+        Q is two keys in one: with something in hand it clears the cursor, and
+        with an *empty* hand it is the pipette - it picks up whatever building
+        would go on the thing under the pointer. Over an ore tile that is a
+        mining drill: live, a routine "clear the hand" above the iron patch
+        pulled the drill stack out of the inventory onto the cursor, and the
+        next step reported "no burner-mining-drill in the inventory". Over the
+        HUD there is nothing to pipette, so that is where the pointer goes
+        first.
+        """
+        self.session.mouse_move(*HUD_PARK)
+        self.sleep(0.15)
         self.session.key("q")
         self.sleep(0.2)
 
@@ -386,7 +444,7 @@ class LiveBackend:
             self.session.key("r")
             self.sleep(0.2)
         size = _entity_size(entity)
-        sx, sy = self.screen(cursor_point(center, size))
+        sx, sy = self.aim(cursor_point(center, size), clearance=max(size) / 2)
         # Park the cursor on the target and let the game sample it there for
         # several frames before pressing. Closing the inventory leaves the
         # pointer on a slot, and at llvmpipe frame times a click too soon
@@ -404,7 +462,7 @@ class LiveBackend:
         center = (float(step.params["x"]), float(step.params["y"]))
         steps = int(step.params.get("steps", 1))
         self.clear_hand()
-        sx, sy = self.screen(center)
+        sx, sy = self.aim(center, clearance=1.0)
         self.session.mouse_move(sx, sy)
         self.sleep(DWELL)
         for _ in range(steps):
@@ -429,7 +487,7 @@ class LiveBackend:
         targets = {t for t in targets if t[0] != "character"}
         if not targets:
             return f"nothing to mine at {center}"
-        sx, sy = self.screen(center)
+        sx, sy = self.aim(center, clearance=1.0)
         self.session.mouse_move(sx, sy)
         self.sleep(DWELL)
         self.session.mouse_down(3)
@@ -580,6 +638,7 @@ class LiveBackend:
             left = want - moved
             if left <= 0:
                 break
+            self.aim(center, clearance=1.5)  # walk first: the hand must stay full after
             self.hold(item)
             sx, sy = self.screen(center)
             self.session.mouse_move(sx, sy)
@@ -601,6 +660,7 @@ class LiveBackend:
 
     def _insert_stack(self, item: str, center: tuple[float, float]) -> str:
         """ctrl+click with the stack held: everything in that stack goes in."""
+        self.aim(center, clearance=1.5)
         self.hold(item)
         sx, sy = self.screen(center)
         self.session.mouse_move(sx, sy)
@@ -626,7 +686,7 @@ class LiveBackend:
         """
         center = (float(step.params["x"]), float(step.params["y"]))
         self.clear_hand()
-        sx, sy = self.screen(center)
+        sx, sy = self.aim(center, clearance=1.5)
         self.session.mouse_move(sx, sy)
         self.sleep(DWELL)
         self.session.key_down("ctrl")
@@ -647,7 +707,7 @@ class LiveBackend:
         center = (float(step.params["x"]), float(step.params["y"]))
         recipe = str(step.params["recipe"]).replace("-", " ")
         self.clear_hand()
-        sx, sy = self.screen(center)
+        sx, sy = self.aim(center, clearance=2.5)
         self.session.click(sx, sy, 1, dwell=DWELL)
         try:
             self.session.wait_gui("window")
@@ -758,7 +818,7 @@ class LiveBackend:
         center = (float(step.params["x"]), float(step.params["y"]))
         before = self._launch_count()
         self.clear_hand()
-        sx, sy = self.screen(center)
+        sx, sy = self.aim(center, clearance=5.5)
         self.session.click(sx, sy, 1, dwell=DWELL)
         try:
             self.session.wait_gui("window")
