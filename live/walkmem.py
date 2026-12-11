@@ -480,8 +480,11 @@ class WalkMap:
         return mask
 
 
+WIGGLE_S = 0.35  # seconds per direction while harvesting the Surface*
+
+
 def harvest_surface_ptr(
-    pid: int, exe_path: str | None = None, timeout_s: float = 8.0, log=print
+    pid: int, exe_path: str | None = None, timeout_s: float = 8.0, log=print, max_hits: int = 3
 ) -> tuple[int, dict]:
     """One-shot hardware EXECUTE breakpoint on a Surface collision method.
 
@@ -500,7 +503,7 @@ def harvest_surface_ptr(
         sym = st.lookup(sym_name)
         if sym is None:
             continue
-        hits = watch_exec(pid, base + sym.value, max_hits=3, timeout_s=timeout_s, log=log)
+        hits = watch_exec(pid, base + sym.value, max_hits=max_hits, timeout_s=timeout_s, log=log)
         if hits:
             ptrs = [h.regs["rdi"] for h in hits]
             info = {
@@ -524,12 +527,35 @@ def attach_session(session, xi, pose=None, offsets_cache=None, log=print) -> Wal
     observed CollisionMask values) land in ``wm.harvest_info``.
     """
     import math
+    import threading
 
-    held, _ = xi.set_keys({"d"}, set())
+    # The collision method only runs while the character moves, so something
+    # has to walk during the harvest - but holding one key for the whole of it
+    # (symbol table load plus the breakpoint wait) marched the character 75
+    # tiles east of spawn on a live run. Stepping east and west in turn keeps
+    # the method firing and the character where it started.
+    done = threading.Event()
+
+    def wiggle() -> None:
+        held: set[str] = set()
+        key = "d"
+        try:
+            while not done.is_set():
+                held, _ = xi.set_keys({key}, held)
+                done.wait(WIGGLE_S)
+                key = "a" if key == "d" else "d"
+        finally:
+            xi.set_keys(set(), held)
+
+    walker = threading.Thread(target=wiggle, daemon=True)
+    walker.start()
     try:
-        surface, info = harvest_surface_ptr(session.pid, log=log)
+        # One hit is enough for the pointer; asking for more only waits out
+        # the timeout, because the breakpoint is one-shot per thread.
+        surface, info = harvest_surface_ptr(session.pid, log=log, max_hits=1)
     finally:
-        xi.set_keys(set(), held)
+        done.set()
+        walker.join(timeout=5.0)
     wm = WalkMap.attach(session.pid, surface, offsets_cache=offsets_cache)
     wm.harvest_info = info
     if pose is not None:

@@ -78,16 +78,18 @@ def inv_slot_px(index: int) -> tuple[int, int]:
 def cursor_point(center: tuple[float, float], size: tuple[int, int]) -> tuple[float, float]:
     """World point to hover so a placement lands centered on `center`.
 
-    An even footprint snaps to the nearest tile *corner*, so hovering the
-    middle of the top-left footprint tile puts the corner exactly on `center`;
-    an odd footprint snaps to the nearest tile center, which is `center`
-    itself.
+    The game snaps a building to the grid position nearest the cursor: the
+    nearest tile *corner* for an even footprint, the nearest tile center for
+    an odd one. Either way the point with the most margin is `center` itself,
+    half a tile from every wrong answer.
+
+    This used to hover the middle of the top-left footprint tile for even
+    sizes, which is exactly *on* the boundary between two snaps: live, a 2x2
+    burner drill aimed at (68, 18) landed on (67, 18) - the read-back caught
+    it, with the item spent.
     """
-    w, h = size
-    return (
-        center[0] - 0.5 if w % 2 == 0 else center[0],
-        center[1] - 0.5 if h % 2 == 0 else center[1],
-    )
+    del size  # the rule is the same for every footprint; kept for callers
+    return (float(center[0]), float(center[1]))
 
 
 class AutosaveResearch:
@@ -107,27 +109,42 @@ class AutosaveResearch:
         self.log = log
         self._last = 0.0
         self._state: tuple[frozenset[str], str | None] | None = None
+        self._seen: tuple[str, float] | None = None  # (save name, mtime) last dumped
+        #: The last full progress dump (research, production, launch count,
+        #: game tick), or None before the first autosave has been read.
+        self.progress: dict | None = None
+
+    def newest_autosave(self) -> Path | None:
+        saves = sorted(
+            (self.workdir / "saves").glob("_autosave*.zip"), key=lambda p: p.stat().st_mtime
+        )
+        return saves[-1] if saves else None
+
+    def refresh(self) -> tuple[frozenset[str], str | None] | None:
+        """Read the newest autosave now, ignoring the rate limit."""
+        self._last = -1e18
+        return self()
 
     def __call__(self) -> tuple[frozenset[str], str | None] | None:
         now = time.monotonic()
         if self._state is not None and now - self._last < self.min_interval:
             return self._state
-        saves = sorted(
-            (self.workdir / "saves").glob("_autosave*.zip"), key=lambda p: p.stat().st_mtime
-        )
-        if not saves:
+        save = self.newest_autosave()
+        if save is None:
             return self._state
+        seen = (save.name, save.stat().st_mtime)
+        if seen == self._seen:
+            return self._state  # nothing newer to learn from
         try:
-            from live.oracle import dump_map
+            from live.oracle import dump_progress
 
-            db = dump_map(saves[-1], self.workdir / "oracle-research")
+            db = dump_progress(save, self.workdir / "oracle-progress")
         except Exception as exc:  # an oracle hiccup must not kill a run
             self.log(f"[actions] research read failed: {exc}")
             return self._state
-        research = db.get("research") or {}
-        done = frozenset(research.get("researched", ()))
-        current = research.get("current")
-        self._state = (done, current)
+        self.progress = db
+        self._seen = seen
+        self._state = (frozenset(db.get("researched", ())), db.get("current"))
         self._last = now
         return self._state
 
@@ -163,17 +180,25 @@ class LiveBackend:
         self.radius = radius
         self.px_per_tile = px_per_tile
         self.log = log
-        self.launched = 0  # launches we have observed ourselves
+        self.launch_presses = 0  # times we pressed launch - a belief, never evidence
 
     # -- observation -------------------------------------------------------
 
     def observe(self) -> WorldView:
         snap = self.state.snapshot(radius=self.radius, contents=True)
-        researched = current = None
+        researched = current = rockets = production = None
         if self.research is not None:
             got = self.research()
             if got is not None:
                 researched, current = got
+            # The launch count and the production statistics come from the
+            # same autosave dump. They are only ever what the game recorded:
+            # without a dump they stay None, and a condition on them is
+            # UNKNOWN rather than passed.
+            progress = getattr(self.research, "progress", None)
+            if progress is not None:
+                rockets = progress.get("rockets_launched")
+                production = progress.get("production")
         return WorldView(
             x=snap.x,
             y=snap.y,
@@ -193,7 +218,8 @@ class LiveBackend:
             ],
             researched=researched,
             researching=current,
-            rockets_launched=self.launched or None,
+            rockets_launched=rockets,
+            production=production,
         )
 
     def pose(self) -> tuple[float, float]:
@@ -516,6 +542,7 @@ class LiveBackend:
     def do_launch(self, step: Step) -> str:
         """Open the silo and press launch; count the launch we observed."""
         center = (float(step.params["x"]), float(step.params["y"]))
+        before = self._launch_count()
         self.clear_hand()
         sx, sy = self.screen(center)
         self.session.click(sx, sy, 1, dwell=DWELL)
@@ -527,8 +554,33 @@ class LiveBackend:
         self.session.click(*SILO_LAUNCH)
         self.sleep(1.5)
         self.session.close_guis()
-        self.launched += 1
-        return "pressed launch"
+        self.launch_presses += 1
+        return self._await_launch(before, float(step.timeout or 600.0))
+
+    def _launch_count(self) -> int | None:
+        """Rockets launched according to the game's own statistics, or None."""
+        refresh = getattr(self.research, "refresh", None)
+        if refresh is None:
+            return None
+        refresh()
+        progress = getattr(self.research, "progress", None)
+        return None if progress is None else progress.get("rockets_launched")
+
+    def _await_launch(self, before: int | None, timeout: float) -> str:
+        """Wait until an autosave shows the launch count above `before`.
+
+        Pressing the button proves nothing; the count in the force statistics
+        does, and it only reaches us with the next autosave.
+        """
+        if before is None:
+            return "pressed launch (no launch-count reader attached: unverifiable)"
+        deadline = self.clock() + timeout
+        while self.clock() < deadline:
+            self.sleep(15.0)
+            now = self._launch_count()
+            if now is not None and now > before:
+                return f"launch observed: {before} -> {now} rockets in the game's statistics"
+        return f"pressed launch; the count stayed at {before} for {timeout:.0f}s"
 
     def do_checkpoint(self, step: Step) -> str:
         shot = self.session.workdir / f"checkpoint_{step.params['name']}.png"

@@ -1,0 +1,229 @@
+"""Sensor acquisition and supervision for multi-hour runs (roadmap R11).
+
+The first live runs lost a sensor in 3 of 8 attempts, always in one of two
+places: the differential *pose* scan ("lost every candidate") and the *tick*
+scan ("no candidate froze on pause", or a later wait timing out). A run that
+has to survive hours cannot depend on either scan succeeding first time, so
+this module changes the shape of the problem instead of tuning the scans:
+
+- **The pose is not scanned for at all.** The M0 state reader already holds
+  the ``CharacterController*`` (one hardware breakpoint, live/state.py), the
+  controller points at the ``Character``, and a character is an entity like
+  any other: its ``MapPosition`` sits at ``Entity+0x50`` (validated 988/988
+  against the oracle in R2). :class:`CharacterPose` reads exactly that - two
+  preads, no walking, no candidates to lose, and it follows the character
+  across a respawn because the pointer is re-read every time.
+- **The tick scan is retried and its result is checked.** A scan that locks
+  is only accepted once the counter is seen advancing at a plausible rate;
+  each attempt starts from a known GUI state (the pause discriminator opens
+  the menu, and a scan that dies halfway leaves it open).
+- **Locks are supervised.** :class:`SensorSuite` answers "are the sensors
+  still telling the truth?" between steps, and repairs what is not: a frozen
+  tick is first treated as a paused game (close the menu), then re-scanned
+  *in place* so the mover and the state reader keep their references.
+
+Everything here is read-only towards the game, like the sensors it wraps.
+"""
+
+from __future__ import annotations
+
+import struct
+import time
+
+from live.state import CONTROLLER_CHARACTER_OFF, ENT_POS_OFF, FIXED_SCALE
+
+# Plausible simulation rates. The game targets 60 UPS; under software
+# rendering it sags, and an autosave stalls it for a moment.
+RATE_LO_HZ = 10.0
+RATE_HI_HZ = 120.0
+
+MOVE_KEYS = ("w", "a", "s", "d")
+MODIFIER_KEYS = ("ctrl", "shift")
+
+
+class SensorError(RuntimeError):
+    """A sensor cannot be read or could not be (re)acquired."""
+
+
+class CharacterPose:
+    """The character's position, read from the character entity itself.
+
+    `read_mem(addr, size) -> bytes` is the memory reader (the state reader's
+    ``_read``); `controller` is the harvested ``CharacterController*``.
+    """
+
+    def __init__(self, read_mem, controller: int):
+        self._read = read_mem
+        self.controller = controller
+        self.info = {"method": "character-entity"}
+
+    @classmethod
+    def from_state(cls, state) -> CharacterPose:
+        return cls(state._read, state.controller)
+
+    def read(self) -> tuple[float, float]:
+        try:
+            (char,) = struct.unpack("<Q", self._read(self.controller + CONTROLLER_CHARACTER_OFF, 8))
+            if not char:
+                raise SensorError("no character (controller holds a null Character*)")
+            rx, ry = struct.unpack("<ii", self._read(char + ENT_POS_OFF, 8))
+        except (OSError, struct.error) as exc:
+            raise SensorError(f"pose read failed: {exc}") from exc
+        return (rx / FIXED_SCALE, ry / FIXED_SCALE)
+
+    def close(self) -> None:  # the memory handle belongs to the state reader
+        return None
+
+
+def tick_rate(tick, sample_s: float = 0.5, sleep=time.sleep, clock=time.monotonic) -> float:
+    """Ticks per second over a wall interval."""
+    t0, k0 = clock(), tick.read()
+    sleep(sample_s)
+    t1, k1 = clock(), tick.read()
+    if t1 <= t0:
+        return 0.0
+    return (k1 - k0) / (t1 - t0)
+
+
+def tick_healthy(tick, sample_s: float = 0.5, sleep=time.sleep, clock=time.monotonic) -> bool:
+    """True when the counter is advancing at a rate a running game could have."""
+    try:
+        rate = tick_rate(tick, sample_s, sleep=sleep, clock=clock)
+    except (OSError, struct.error):
+        return False
+    return RATE_LO_HZ <= rate <= RATE_HI_HZ
+
+
+def acquire_tick(
+    session,
+    find=None,
+    attempts: int = 5,
+    prepare=None,
+    sleep=time.sleep,
+    clock=time.monotonic,
+    log=print,
+):
+    """A tick sensor that has been *seen* advancing, or :class:`SensorError`.
+
+    `prepare` runs before every attempt; the live caller passes something
+    that gets the game back to the world view, because the scan's pause
+    discriminator toggles the menu and a failed attempt can leave it open.
+    """
+    if find is None:
+        from live.ticksensor import TickSensor
+
+        find = TickSensor.find
+    last = "no attempt made"
+    for attempt in range(1, attempts + 1):
+        if prepare is not None:
+            prepare()
+        try:
+            tick = find(session)
+        except (RuntimeError, TimeoutError, OSError) as exc:
+            last = f"{type(exc).__name__}: {exc}"
+            log(f"[sensors] tick scan attempt {attempt}/{attempts} failed: {last}")
+            sleep(2.0 + attempt)
+            continue
+        if tick_healthy(tick, sleep=sleep, clock=clock):
+            return tick
+        last = "locked a counter that does not advance like a tick"
+        log(f"[sensors] tick scan attempt {attempt}/{attempts}: {last}")
+        tick.close()
+        sleep(2.0 + attempt)
+    raise SensorError(f"no tick lock after {attempts} attempts (last: {last})")
+
+
+class SensorSuite:
+    """The locked sensors of one game session, with a health check and repair."""
+
+    def __init__(
+        self,
+        session,
+        tick,
+        pose,
+        state,
+        find_tick=None,
+        sleep=time.sleep,
+        clock=time.monotonic,
+        log=print,
+    ):
+        self.session = session
+        self.tick = tick
+        self.pose = pose
+        self.state = state
+        self._find_tick = find_tick
+        self.sleep = sleep
+        self.clock = clock
+        self.log = log
+        self.relocks = 0
+        self.unpauses = 0
+
+    def health(self) -> list[str]:
+        """Human-readable problems; empty when every sensor reads sanely."""
+        problems = []
+        if not tick_healthy(self.tick, sleep=self.sleep, clock=self.clock):
+            problems.append("tick: not advancing at a plausible rate")
+        try:
+            self.pose.read()
+        except SensorError as exc:
+            problems.append(f"pose: {exc}")
+        try:
+            self.state.read_inventory()
+        except (RuntimeError, OSError, struct.error) as exc:
+            problems.append(f"inventory: {exc}")
+        return problems
+
+    def release_keys(self) -> None:
+        """Let go of everything a dead step may have left held."""
+        for key in (*MOVE_KEYS, *MODIFIER_KEYS):
+            self.session.key_up(key)
+
+    def relock_tick(self) -> None:
+        """Re-scan for the tick and move the existing sensor onto the result.
+
+        In place, because the mover and the state reader hold this object.
+        """
+        fresh = acquire_tick(
+            self.session,
+            find=self._find_tick,
+            prepare=self.session.close_guis,
+            sleep=self.sleep,
+            clock=self.clock,
+            log=self.log,
+        )
+        self.tick.addr = fresh.addr
+        self.tick.mirrors = list(fresh.mirrors)
+        self.tick.ups = fresh.ups
+        if getattr(fresh, "mem_fd", None) is not None and hasattr(self.tick, "mem_fd"):
+            old = self.tick.mem_fd
+            self.tick.mem_fd = fresh.mem_fd
+            fresh.mem_fd = old
+        if fresh is not self.tick:
+            fresh.close()
+        self.relocks += 1
+
+    def ensure(self) -> bool:
+        """Repair what can be repaired; True when the sensors are trustworthy."""
+        problems = self.health()
+        if not problems:
+            return True
+        self.log(f"[sensors] unhealthy: {'; '.join(problems)}")
+        if any(p.startswith("tick") for p in problems):
+            # Cheapest explanation first: the simulation is paused behind a
+            # menu or a dialog. Only if it stays frozen is the lock itself
+            # suspect.
+            self.unpauses += 1
+            try:
+                self.session.close_guis()
+            except RuntimeError as exc:
+                self.log(f"[sensors] could not get back to the world view: {exc}")
+            if not tick_healthy(self.tick, sleep=self.sleep, clock=self.clock):
+                try:
+                    self.relock_tick()
+                except SensorError as exc:
+                    self.log(f"[sensors] {exc}")
+                    return False
+        problems = self.health()
+        if problems:
+            self.log(f"[sensors] still unhealthy: {'; '.join(problems)}")
+        return not problems

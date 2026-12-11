@@ -162,14 +162,15 @@ def test_inv_slot_px_grid():
     assert actions.inv_slot_px(23) == (actions.INV_SLOT0[0] + 3 * 31, actions.INV_SLOT0[1] + 62)
 
 
-def test_cursor_point_follows_footprint_parity():
-    # 2x2: the cursor sits in the top-left footprint tile so the nearest tile
-    # corner is the intended center.
-    assert actions.cursor_point((12.0, 4.0), (2, 2)) == (11.5, 3.5)
+def test_cursor_point_is_the_center_for_every_footprint():
+    # 2x2 snaps to the nearest tile corner, and the intended center *is* that
+    # corner. Hovering the top-left tile's middle sat on the boundary between
+    # two snaps and put a live drill one tile west of its target.
+    assert actions.cursor_point((12.0, 4.0), (2, 2)) == (12.0, 4.0)
     # 3x3: the center is a tile center already.
     assert actions.cursor_point((11.5, 5.5), (3, 3)) == (11.5, 5.5)
     # 3x2 boiler: odd in x, even in y.
-    assert actions.cursor_point((11.5, 5.0), (3, 2)) == (11.5, 4.5)
+    assert actions.cursor_point((11.5, 5.0), (3, 2)) == (11.5, 5.0)
 
 
 def test_screen_mapping_uses_the_measured_scale():
@@ -442,15 +443,101 @@ def test_autosave_research_caches(tmp_path, monkeypatch):
 
     def fake_dump(save, outdir):
         calls["n"] += 1
-        return {"research": {"researched": ["automation"], "current": "logistics"}}
+        return {
+            "researched": ["automation"],
+            "current": "logistics",
+            "rockets_launched": 0,
+            "production": {"iron-plate": 12.0},
+        }
 
     import live.oracle
 
-    monkeypatch.setattr(live.oracle, "dump_map", fake_dump)
+    monkeypatch.setattr(live.oracle, "dump_progress", fake_dump)
     reader = actions.AutosaveResearch(tmp_path, min_interval=1e6, log=lambda *_: None)
     assert reader() == (frozenset({"automation"}), "logistics")
     assert reader() == (frozenset({"automation"}), "logistics")
     assert calls["n"] == 1  # the second call came from the cache
+    assert reader.progress["production"] == {"iron-plate": 12.0}
+
+
+def test_autosave_research_refresh_only_redumps_a_newer_save(tmp_path, monkeypatch):
+    """refresh() skips the rate limit, but an autosave already read teaches
+    nothing new, and each dump costs a headless server boot."""
+    import os
+
+    saves = tmp_path / "saves"
+    saves.mkdir()
+    first = saves / "_autosave1.zip"
+    first.write_bytes(b"a")
+    os.utime(first, (1000, 1000))
+    counts = iter([0, 1])
+    calls = {"n": 0}
+
+    def fake_dump(save, outdir):
+        calls["n"] += 1
+        return {"researched": [], "current": None, "rockets_launched": next(counts)}
+
+    import live.oracle
+
+    monkeypatch.setattr(live.oracle, "dump_progress", fake_dump)
+    reader = actions.AutosaveResearch(tmp_path, min_interval=1e6, log=lambda *_: None)
+    reader.refresh()
+    reader.refresh()
+    assert calls["n"] == 1
+    second = saves / "_autosave2.zip"
+    second.write_bytes(b"b")
+    os.utime(second, (2000, 2000))
+    reader.refresh()
+    assert calls["n"] == 2
+    assert reader.progress["rockets_launched"] == 1
+
+
+class FakeProgress:
+    """A scripted launch-count reader (stands in for AutosaveResearch)."""
+
+    def __init__(self, counts):
+        self.counts = list(counts)
+        self.progress = None
+
+    def refresh(self):
+        if self.counts:
+            self.progress = {"rockets_launched": self.counts.pop(0), "production": {"x": 1.0}}
+        return (frozenset(), None)
+
+    def __call__(self):
+        return (frozenset(), None) if self.progress is not None else None
+
+
+def test_launch_is_only_reported_once_the_games_own_count_rises():
+    live, session, _ = backend(research=FakeProgress([0, 0, 0, 1]))
+    detail = live.do_launch(step("launch", x=5.0, y=5.0, timeout=600.0))
+    assert "launch observed: 0 -> 1" in detail
+    assert ("click", *actions.SILO_LAUNCH, 1) in session.calls
+    view = live.observe()
+    assert view.rockets_launched == 1
+    assert view.production == {"x": 1.0}
+
+
+def test_launch_that_never_shows_in_the_statistics_says_so():
+    live, _, _ = backend(research=FakeProgress([0] * 100))
+    detail = live.do_launch(step("launch", x=5.0, y=5.0, timeout=60.0))
+    assert "stayed at 0" in detail
+    assert live.observe().rockets_launched == 0
+    assert live.launch_presses == 1
+
+
+def test_launch_without_a_reader_is_unverifiable_not_assumed():
+    """Pressing the button is never evidence: the view keeps the count unknown."""
+    live, _, _ = backend()
+    detail = live.do_launch(step("launch", x=5.0, y=5.0))
+    assert "unverifiable" in detail
+    assert live.observe().rockets_launched is None
+
+
+def test_launch_reports_a_silo_gui_that_never_opened():
+    session = FakeSession(gui_states=["fail"])
+    live, _, _ = backend(session=session, research=FakeProgress([0]))
+    assert "never opened" in live.do_launch(step("launch", x=5.0, y=5.0))
 
 
 def test_autosave_research_survives_an_oracle_failure(tmp_path, monkeypatch):
@@ -460,7 +547,7 @@ def test_autosave_research_survives_an_oracle_failure(tmp_path, monkeypatch):
     import live.oracle
 
     monkeypatch.setattr(
-        live.oracle, "dump_map", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+        live.oracle, "dump_progress", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
     )
     logs: list[str] = []
     reader = actions.AutosaveResearch(tmp_path, log=logs.append)
