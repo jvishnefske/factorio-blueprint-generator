@@ -94,3 +94,20 @@ def test_close_guis_escapes_until_the_world_shows(monkeypatch):
     session = FakeSession(["tech", "menu", "world"])
     session.close_guis()
     assert session.keys == ["Escape", "Escape"]
+
+
+# -- boot: "the game is up and the intro dialog is gone" -------------------------
+
+
+def test_a_resumed_save_with_a_slightly_darker_hud_counts_as_in_game():
+    """Live: (49, 48, 49) at the HUD probe, one short of the old 50..80 band;
+    the boot pressed Tab for four minutes at a game that was already running."""
+    assert driver.ingame_without_dialog((49, 48, 49), (34, 37, 9), (49, 53, 14))
+    assert driver.ingame_without_dialog((46, 43, 42), (49, 53, 8), (49, 69, 16))
+    assert driver.ingame_without_dialog((67, 62, 62), (24, 22, 11), (66, 57, 19))
+
+
+def test_loading_screens_and_the_intro_dialog_are_not_in_game():
+    assert not driver.ingame_without_dialog((0, 0, 0), (0, 0, 0), (0, 0, 0))  # black: loading
+    assert not driver.ingame_without_dialog((143, 102, 46), (41, 44, 9), (58, 61, 14))  # no HUD
+    assert not driver.ingame_without_dialog((60, 60, 60), (49, 48, 49), (64, 63, 64))  # dialog up

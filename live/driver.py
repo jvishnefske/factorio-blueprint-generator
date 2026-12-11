@@ -89,6 +89,27 @@ def _is_red(px: tuple[int, int, int]) -> bool:
     return r >= 180 and r >= g + 60 and r >= b + 60
 
 
+def hud_panel(px) -> bool:
+    """Is this pixel the research panel's flat dark grey (top right of the HUD)?
+
+    Measured between (46, 43, 42) and (67, 62, 62) across saves and states;
+    a resumed save read (49, 48, 49), one short of the old 50..80 band, and
+    the boot waited four minutes for a game that was already up.
+    """
+    r, g, b = px
+    return 40 <= min(px) and max(px) <= 85 and max(px) - min(px) <= 10
+
+
+def ingame_without_dialog(hud, d1, d2) -> bool:
+    """The world is rendering and the freeplay intro dialog is not over it."""
+
+    def greyish(px):
+        r, g, b = px
+        return abs(r - g) <= 8 and abs(r - b) <= 8 and 35 <= r <= 75
+
+    return hud_panel(hud) and not (greyish(d1) and greyish(d2))
+
+
 def classify_gui(pixels: list[tuple[int, int, int]]) -> str:
     """ "menu" | "tech" | "window" | "world" from the GUI_PROBES pixels, in order."""
     by = dict(zip(GUI_PROBES, pixels, strict=True))
@@ -331,19 +352,13 @@ class GameSession:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             hud, d1, d2 = self.pixels([(1150, 52), (787, 180), (700, 210)])
-            hud_up = all(50 <= v <= 80 for v in hud)
-
-            def greyish(px):
-                r, g, b = px
-                return abs(r - g) <= 8 and abs(r - b) <= 8 and 35 <= r <= 75
-
-            if hud_up and not (greyish(d1) and greyish(d2)):
+            if ingame_without_dialog(hud, d1, d2):
                 return
             # Press Tab from the very first poll: it skips the intro cutscene /
             # dialog as soon as the game will accept input (harmless earlier).
             self.focus()
             self.key("Tab")
-            time.sleep(1.5 if hud_up else 2.5)
+            time.sleep(1.5 if hud_panel(hud) else 2.5)
         raise TimeoutError("game never reached a dismissed-dialog in-game state")
 
     def screenshot(self, path: Path | str) -> Path:
