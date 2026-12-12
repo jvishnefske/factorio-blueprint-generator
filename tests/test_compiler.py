@@ -572,6 +572,24 @@ def test_m3_starts_the_lab_on_a_first_batch_and_makes_the_rest_while_it_works():
     assert sum(count for _, count in into_lab) == needed + co.Compiler.PACK_SPARE
 
 
+def test_m5_brings_its_own_packs_for_logistics():
+    """M3 makes only the 35+5 packs its own techs need; the 20 for logistics
+    used to be the surplus of a 60-pack batch. Without this the M5 sim stalls
+    on 'logistics not researched' (the slow M5 test caught it)."""
+    mission = co.compile_mission(terrain=SimMap.nauvis_like(), gd=GD, through="M5")
+    steps = mission.steps
+    pack = "automation-science-pack"
+    logistics = next(
+        i for i, s in enumerate(steps) if s.kind == "research" and s.params["tech"] == "logistics"
+    )
+    fed = [
+        s
+        for s in steps[:logistics]
+        if s.milestone == "M5" and s.kind == "insert" and s.params["item"] == pack
+    ]
+    assert [s.params["count"] for s in fed] == [GD.techs["logistics"].unit_count]
+
+
 def test_m3_queues_both_researches_before_waiting_for_either():
     """A tech clicked while another runs joins the game's research queue, so
     the second one does not wait for an autosave to confirm the first."""

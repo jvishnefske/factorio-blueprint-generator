@@ -410,6 +410,8 @@ class Compiler:
         # silo), so the power plant can be sized for the whole base.
         self.extra_watts = 0.0
         self._supply_depth = 0
+        # Where M3 put the first lab (M5 feeds it the packs for logistics).
+        self.first_lab: tuple[float, float] | None = None
         # Tiles under buildings this mission has placed: nobody can stand there.
         self.built: set[tuple[int, int]] = set()
 
@@ -1306,6 +1308,7 @@ class Compiler:
         # The lab: crafting one is what triggers the red science pack tech.
         self.supply({"lab": 1})
         lab = self.place("lab", plant["lab"], tag="lab")
+        self.first_lab = lab
         for pole_tile in plant["poles"]:
             self.place("small-electric-pole", pole_tile, tag="pole")
         self.wait_for([m.researched("automation-science-pack")], timeout=300.0, poll=10.0)
@@ -1913,7 +1916,14 @@ class Compiler:
         science with 20 k ore on the bus and three iron plates).
         """
         self._milestone = "M5"
-        self.research("logistics")  # undergrounds/splitters the layout kit needs
+        # M3 makes exactly the packs its own two techs need, so logistics
+        # (undergrounds/splitters the layout kit needs) brings its own.
+        pack = "automation-science-pack"
+        units = self.gd.techs["logistics"].unit_count or 0
+        if self.first_lab is not None and units:
+            self.supply({pack: units})
+            self.insert(self.first_lab, pack, units)
+        self.research("logistics")
 
         chest = self.bus_chest()
         self.ensure_fuel(100)
