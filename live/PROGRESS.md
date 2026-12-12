@@ -233,6 +233,22 @@ Checked and *not* worth changing: walking is 1.15-1.4x the straight-line time (t
 already takes near-shortest paths); a third drill pair (sim: M3 -140 s but M2 +216 s, and
 with the pack overlap M3 is worse); `observe()` is a 2 ms memory read, not a cost.
 
+### Past M3: the first M5 steps (run-20261212-112517, default command, still playing)
+
+Started from the committed tree (`fff0db8`) with no `--through`: M3 again at tick 165838
+(0 recoveries, third M3 in a row), then M5. At the time of writing it was at
+`m5-0330` of 2118 M5 steps (tick ~287k), 1 recovery, no failure family beyond this one:
+
+- `m5-0233-insert` (100 coal into the bus chest) "failed" twice on `coal delta -50 > -100`:
+  a ctrl+click moves **one stack** and 100 coal is two stacks of 50. The supervisor saw
+  100 coal in the chest and accepted it. `do_insert` now clicks once per stack
+  (`live/actions.py`, tested with a stack-limited fake; **not yet run live**).
+
+It is a long run (M5 alone is ~2100 steps at roughly 5 steps/min in the bootstrap loops).
+Report: `~/.hermes/cache/scratch/fbot/runs/run-20261212-112517/report.json`, video under
+`~/Videos/factorio-speedrun/run-20261212-112517/` when it ends. Check it with
+`grep -E "progress|failed|aborted" $FBOT_RUNS/run-20261212-112517/run.log | tail`.
+
 ### Bugs the runs found
 
 - `-m slow` (the sim) caught that the new M3 left M5 without packs for `logistics` (it used
@@ -247,9 +263,9 @@ with the pack overlap M3 is worse); `observe()` is a 2 ms memory read, not a cos
 
 ## Next
 
-M3 is reached; M5 (red science automated, 2118 steps) is the next milestone and has never
-run live. Start the default command and read `run.log` past `m3-first-research`; expect new
-failure families there (electric drills, belts and inserters, a bus chest, power for a
+M3 is reached; M5 (red science automated, 2118 steps) is the next milestone. run-20261212-112517
+is playing it (see above); read its `run.log` before starting another, then, if it died,
+fix what stopped it. Expect new failure families in M5 (electric drills, belts and inserters, a bus chest, power for a
 real factory), none of which has been touched by a game yet. Before a long run: no game of
 ours running, `df -h /home` > 10 GB, run from an `rsync` copy of the tree.
 
