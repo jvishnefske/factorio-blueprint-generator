@@ -43,6 +43,7 @@ so a wrong constant fails the step loudly instead of silently doing nothing.
 
 from __future__ import annotations
 
+import struct
 import time
 from pathlib import Path
 
@@ -260,8 +261,24 @@ class LiveBackend:
 
     # -- observation -------------------------------------------------------
 
+    #: Reads of the world that are retried: a torn read of memory the game is
+    #: writing at that instant (a building placed a moment ago) is not an
+    #: error in the next read, and must not end a run.
+    OBSERVE_TRIES = 3
+
+    def _snapshot(self):
+        for attempt in range(1, self.OBSERVE_TRIES + 1):
+            try:
+                return self.state.snapshot(radius=self.radius, contents=True)
+            except (OverflowError, struct.error, ValueError, OSError) as exc:
+                if attempt == self.OBSERVE_TRIES:
+                    raise
+                self.log(f"[actions] the world read failed ({exc!r}); reading it again")
+                self.sleep(0.2)
+        raise AssertionError("unreachable")
+
     def observe(self) -> WorldView:
-        snap = self.state.snapshot(radius=self.radius, contents=True)
+        snap = self._snapshot()
         researched = current = rockets = production = None
         queue: list[str] = []
         if self.research is not None:

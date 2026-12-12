@@ -576,7 +576,10 @@ class State:
             ptr = self._read_u64(self._proto_array(key) + 8 * idx)
             if ptr:
                 name = self._proto_name(ptr)
-        except OSError:
+        except (OSError, OverflowError, struct.error, ValueError):
+            # An id read while the game was writing the slot (a lab placed a
+            # moment ago, live 2026-12-12) can be anything: past the end of
+            # the address space, even. That is an unknown item, not a crash.
             name = None
         cache[idx] = name
         return name

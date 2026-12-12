@@ -440,3 +440,17 @@ def test_gui_class_is_none_when_the_chain_does_not_resolve():
     targeter = struct.unpack("<Q", mem.read(controller + st.CONTROLLER_TARGETER_OFF, 8))[0]
     mem.u64(targeter + st.TARGETER_OPENED_GUI_OFF, 0x7FFF_0000_0000)  # unmapped
     assert state.gui_class() is None
+
+
+def test_an_item_id_torn_by_the_game_is_an_unknown_name_not_a_crash():
+    """Live 2026-12-12 (run-20261212-095604): a lab placed a moment earlier was
+    read mid-write, the slot's item id came out as garbage and the index
+    lookup overflowed - which ended a run that was 140 steps in."""
+    state, _mem, _ent, _vptr, _burner = burner_drill_state()
+    del state.item_name  # the real lookup, over the sparse memory
+    state._item_names = {}
+    state._proto_arrays = {"item_index": 0x1000}
+    state._read = lambda addr, size: (_ for _ in ()).throw(OverflowError("int too large"))
+    assert state.item_name(2**63) is None
+    state._read = lambda addr, size: b"\x01"  # short read: struct.error
+    assert state.item_name(5) is None

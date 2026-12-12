@@ -400,6 +400,24 @@ def test_a_one_item_craft_spends_under_two_seconds_in_fixed_pauses():
     assert pauses <= sum(slept) + 1e-9
 
 
+def test_observe_reads_again_after_a_torn_read_of_game_memory():
+    live, _session, state = backend()
+    real = state.snapshot
+    calls = {"n": 0}
+
+    def flaky(**kw):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise OverflowError("Python int too large to convert to C long")
+        return real(**kw)
+
+    state.snapshot = flaky
+    assert live.observe() is not None and calls["n"] == 3
+    calls["n"] = -10  # never recovers: the error is not swallowed forever
+    with pytest.raises(OverflowError):
+        live.observe()
+
+
 def test_craft_clicks_once_per_craft_not_once_per_item():
     """A craft of copper cable makes two. Thirty clicks for thirty cables
     would have spent thirty plates where the plan budgeted fifteen."""
