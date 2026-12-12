@@ -41,6 +41,7 @@ source = [
     "live.livenav",
     "live.gui",
     "live.video",
+    "live.stream",
     "live.xdisplay",
     "live.gameclock",
     "live.fastmode",

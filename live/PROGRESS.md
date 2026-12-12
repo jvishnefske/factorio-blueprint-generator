@@ -28,7 +28,7 @@ recorded. OpenCV is **not** in that environment on purpose - the default path mu
 need it. Outputs: the run directory `$FBOT_RUNS/run-<stamp>/` (`run.log`, `report.json`,
 `journal.jsonl`, autosaves) and `~/Videos/factorio-speedrun/run-<stamp>/` (`run.mp4`,
 `run.srt`, `report.json`; one video only, and only the newest 5 run directories are kept).
-`--no-video` turns the recording off;
+`--no-video` turns the recording off (and the live HLS view with it; `--no-stream` turns off only the view, README "Watching a run live");
 `--vision-check` (or `FBOT_VISION_CHECK=1`) adds the OpenCV cross-check and needs
 `p.opencv4` in the shell **and** `env -u LD_LIBRARY_PATH` (see "Environment traps").
 

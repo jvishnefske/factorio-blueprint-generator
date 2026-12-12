@@ -22,8 +22,12 @@ What a run leaves under ``~/Videos/factorio-speedrun/<run-id>/``:
 - ``run.srt``  - the same status lines as subtitles (seekable, greppable);
 - ``report.json`` - a copy of the run report.
 
-That is the only video format: one real-time encode, no second pass after the
-run. Only the newest ``VIDEO_KEEP_RUNS`` run directories are kept.
+That is the only *recorded* video format: one real-time encode, no second pass
+after the run. Only the newest ``VIDEO_KEEP_RUNS`` run directories are kept.
+
+Alongside it the same frames feed a live, view-only HLS stream (live/stream.py)
+for a phone: a second real-time tap, scratch files in the run's own directory
+(never the archive), gone when the run ends.
 
     python -m live.video capture --fb FB_FILE --out run.mp4 --overlay overlay.txt
 """
@@ -46,6 +50,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+from live import stream  # noqa: E402
 
 FFMPEG_FULL = "/nix/store/7mcq0b6nyd2wdbn4w76h0fapy5b6l5fb-ffmpeg-8.1.3-bin/bin/ffmpeg"
 FONT = (
@@ -94,6 +100,16 @@ def pixel_format(byte_order: int) -> str:
     return "0rgb" if byte_order == 1 else "bgr0"
 
 
+def overlay_filter(overlay: Path | str | None, font: str | None = FONT) -> str | None:
+    """The drawtext filter that burns the status file into the picture (None: no font/file)."""
+    if overlay is None or not font or not Path(font).exists():
+        return None
+    return (
+        f"drawtext=fontfile={font}:textfile={overlay}:reload=1:expansion=none:"
+        "fontsize=15:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4:x=8:y=7"
+    )
+
+
 def encoder_cmd(
     ffmpeg: str,
     size: tuple[int, int],
@@ -111,11 +127,9 @@ def encoder_cmd(
     one and a minute of video is a minute of the run.
     """
     filters = []
-    if overlay is not None and font and Path(font).exists():
-        filters.append(
-            f"drawtext=fontfile={font}:textfile={overlay}:reload=1:expansion=none:"
-            "fontsize=15:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4:x=8:y=7"
-        )
+    status = overlay_filter(overlay, font)
+    if status:
+        filters.append(status)
     cmd = [
         ffmpeg,
         "-loglevel",
@@ -396,8 +410,12 @@ def capture(
     fps: int = FPS,
     stats: Path | None = None,
     stop: threading.Event | None = None,
+    hls_dir: Path | None = None,
 ) -> int:
     """The capture loop: screen file -> ffmpeg, until `stop` is set.
+
+    With `hls_dir` the same frames also feed the live stream (live/stream.py),
+    through a tap that can drop frames or die without touching this loop.
 
     As a process (``python -m live.video capture``) it stops on SIGTERM or
     SIGINT. Returns 0 with a finalised video; the frame and drop counts go
@@ -428,6 +446,7 @@ def capture(
         stderr=out.with_suffix(".ffmpeg.log").open("wb"),
         env=clean_env(),
     )
+    tap = start_tap(ffmpeg, size, pix_fmt, hls_dir, fps, overlay, out)
     frames = dropped = 0
     pacer = Pacer(fps)
     last_check = time.monotonic()
@@ -449,11 +468,14 @@ def capture(
             if source.stale():
                 continue
             try:
-                proc.stdin.write(source.frame())
+                frame = source.frame()
+                proc.stdin.write(frame)
             except (BrokenPipeError, ValueError, OSError):
                 code = 1
                 break
             frames += 1
+            if tap is not None:
+                tap.offer(frame)
     finally:
         with contextlib.suppress(OSError):
             proc.stdin.close()
@@ -463,9 +485,37 @@ def capture(
             proc.kill()
             code = code or 1
         source.close()
+        stream_exit = tap.close() if tap is not None else None
         if stats is not None:
-            stats.write_text(json.dumps({"frames": frames, "dropped": dropped, "exit": code}))
+            info = {"frames": frames, "dropped": dropped, "exit": code}
+            if tap is not None:
+                info["stream"] = {"frames": tap.frames, "exit": stream_exit, "error": tap.dead}
+            stats.write_text(json.dumps(info))
     return code
+
+
+def start_tap(ffmpeg, size, pix_fmt, hls_dir, fps, overlay, out):
+    """The live stream's frame tap, or None (not asked for, or it could not start).
+
+    A stream that cannot start is a line in the capture log and nothing else:
+    the run video is recorded either way.
+    """
+    if hls_dir is None:
+        return None
+    try:
+        hls_dir = Path(hls_dir)
+        hls_dir.mkdir(parents=True, exist_ok=True)
+        cmd = stream.hls_cmd(
+            ffmpeg, size, pix_fmt, hls_dir, fps, overlay_filter=overlay_filter(overlay)
+        )
+        tap = stream.StreamTap(cmd, out.with_suffix(".stream.log"), clean_env())
+    except Exception as exc:
+        print(f"[video] no live stream: {exc!r}", file=sys.stderr, flush=True)
+        return None
+    if tap.dead:
+        print(f"[video] no live stream: {tap.dead}", file=sys.stderr, flush=True)
+        return None
+    return tap
 
 
 # -- the run's side --------------------------------------------------------------
@@ -483,6 +533,10 @@ class RunRecorder:
         log=print,
         clock=time.time,
         popen=subprocess.Popen,
+        stream_dir: Path | None = None,
+        stream_bind: str | None = None,
+        stream_port: int = stream.STREAM_PORT,
+        stream_allow: list[str] | None = None,
     ):
         self.fb = Path(fb)
         self.run_id = run_id
@@ -491,6 +545,11 @@ class RunRecorder:
         self.log = log
         self.clock = clock
         self._popen = popen
+        self.stream_dir = Path(stream_dir) if stream_dir else None  # None: no live stream
+        self.stream_bind = stream_bind or stream.stream_bind()
+        self.stream_port = stream_port
+        self.stream_allow = list(stream_allow or [])
+        self.stream_proc = None
         self.proc = None
         self.failed: str | None = None
         self.started = 0.0
@@ -549,6 +608,7 @@ class RunRecorder:
                     str(self.fps),
                     "--stats",
                     str(self.video.with_suffix(".stats.json")),
+                    *(["--hls-dir", str(self.stream_dir)] if self.stream_dir else []),
                 ],
                 cwd=str(ROOT),
                 stdin=subprocess.DEVNULL,
@@ -558,11 +618,72 @@ class RunRecorder:
             self.started = self.clock()
             self.events.append((0.0, self._line()))
             self.log(f"[video] recording to {self.video} ({self.fps} fps)")
+            self._start_stream()
             return True
         except Exception as exc:  # a recorder must never stop the run
             self.failed = f"could not start: {exc!r}"
             self.log(f"[video] {self.failed}; the run goes on without a video")
             return False
+
+    def _clear_stream_dir(self) -> None:
+        """Remove the live stream's scratch files - only those, nothing else in the directory."""
+        if self.stream_dir is None or not self.stream_dir.is_dir():
+            return
+        for path in self.stream_dir.iterdir():
+            if path.suffix in (".ts", ".m3u8", ".tmp"):
+                path.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            self.stream_dir.rmdir()
+
+    def _start_stream(self) -> None:
+        """The live stream's file server. Whatever goes wrong is a line in the log."""
+        if self.stream_dir is None:
+            return
+        try:
+            self._clear_stream_dir()  # a resumed run starts a fresh playlist
+            self.stream_dir.mkdir(parents=True, exist_ok=True)
+            self.stream_proc = self._popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "live.stream",
+                    "serve",
+                    "--dir",
+                    str(self.stream_dir),
+                    "--bind",
+                    self.stream_bind,
+                    "--port",
+                    str(self.stream_port),
+                    *[a for net in self.stream_allow for a in ("--allow", net)],
+                ],
+                cwd=str(ROOT),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=(self.dir / "stream-server.log").open("ab"),
+            )
+            self.log(
+                f"[stream] live view at http://{self.stream_bind}:{self.stream_port}/ "
+                f"(files in {self.stream_dir})"
+            )
+        except Exception as exc:  # no live view is better than no run
+            self.stream_proc = None
+            self.log(f"[stream] no live view: {exc!r}; the run goes on without it")
+
+    def _stop_stream(self) -> None:
+        proc, self.stream_proc = self.stream_proc, None
+        if proc is None:
+            return
+        if proc.poll() is not None:
+            self.log(
+                f"[stream] the file server had exited ({proc.returncode}); see stream-server.log"
+            )
+        else:
+            proc.send_signal(signal.SIGTERM)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        self._clear_stream_dir()
 
     def _line(self) -> str:
         f = self._fields
@@ -630,6 +751,7 @@ class RunRecorder:
             elif self.proc.returncode not in (0, None):
                 self.failed = self.failed or f"the capture process died ({self.proc.returncode})"
             self.stopped = self.clock()
+            self._stop_stream()  # after the capture: ffmpeg has closed the playlist by now
             self._remux()
             srt = self.video.with_suffix(".srt")
             srt.write_text(srt_text(self.events, self.stopped - self.started))
@@ -683,6 +805,9 @@ class RunRecorder:
                 Path(report_path).write_text(json.dumps(report, indent=1))
                 shutil.copyfile(report_path, self.dir / "report.json")
             prune(self.dir.parent, keep={self.run_id}, log=self.log)
+            stream_stats = (info.get("capture") or {}).get("stream")
+            if stream_stats and stream_stats.get("error"):
+                self.log(f"[stream] the live stream had a problem: {stream_stats['error']}")
             for part in info.get("parts", []):
                 self.log(
                     f"[video] {part.get('path')}: {part.get('codec')} "
@@ -703,6 +828,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--overlay", help="text file burned into the picture, re-read every frame")
     ap.add_argument("--fps", type=int, default=FPS)
     ap.add_argument("--stats", help="write frame/drop counts here on exit")
+    ap.add_argument("--hls-dir", help="also write a live HLS stream (live/stream.py) here")
     args = ap.parse_args(argv)
     return capture(
         Path(args.fb),
@@ -710,6 +836,7 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.overlay) if args.overlay else None,
         fps=args.fps,
         stats=Path(args.stats) if args.stats else None,
+        hls_dir=Path(args.hls_dir) if args.hls_dir else None,
     )
 
 

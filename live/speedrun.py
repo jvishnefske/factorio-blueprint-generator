@@ -13,6 +13,9 @@
     # The run is recorded (on by default, --no-video to turn off) to
     # ~/Videos/factorio-speedrun/<run-id>/: run.mp4, run.srt
     # and a copy of report.json (live/video.py); only the newest 5 runs are kept.
+    # It is also streamed live (HLS, view-only, http://192.168.1.148:8097/ -
+    # live/stream.py, served to a phone through the cluster's ingress);
+    # --no-stream turns that off, --no-video turns both off.
 
     # what the compiler would do, without touching a game
     python live/speedrun.py compile --through M10 --out /tmp/rocket.json
@@ -51,6 +54,7 @@ from live.engine import Engine  # noqa: E402
 from live.mission import Mission  # noqa: E402
 from live.perf import provenance  # noqa: E402
 from live.simworld import SimMap, SimWorld  # noqa: E402
+from live.stream import STREAM_PORT  # noqa: E402
 
 
 def log(msg: str) -> None:
@@ -313,7 +317,20 @@ def start_recorder(args, workdir: Path, say):
         from live.video import RunRecorder, video_root
 
         root = Path(args.video_dir) if getattr(args, "video_dir", None) else video_root()
-        recorder = RunRecorder(workdir / "fb" / "Xvfb_screen0", workdir.name, root=root, log=say)
+        live = not getattr(args, "no_stream", False)
+        if not live:
+            say("[speedrun] --no-stream: no live view of this run")
+        recorder = RunRecorder(
+            workdir / "fb" / "Xvfb_screen0",
+            workdir.name,
+            root=root,
+            log=say,
+            # scratch beside the run's own files - not in the video archive
+            stream_dir=workdir / "stream" if live else None,
+            stream_bind=getattr(args, "stream_bind", None),
+            stream_port=getattr(args, "stream_port", None) or STREAM_PORT,
+            stream_allow=getattr(args, "stream_allow", None),
+        )
         return recorder if recorder.start() else None
     except Exception as exc:  # no video is better than no run
         say(f"[speedrun] no video for this run: {exc!r}")
@@ -620,7 +637,27 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fresh", action="store_true", help="wipe the workdir first")
     ap.add_argument("--mover", action="store_true", help="use the tick-exact mover for walking")
     ap.add_argument("--research", action="store_true", help="read research from autosaves")
-    ap.add_argument("--no-video", action="store_true", help="do not record the run")
+    ap.add_argument(
+        "--no-video",
+        action="store_true",
+        help="do not record the run (and so no live view either: it taps the recording)",
+    )
+    ap.add_argument(
+        "--no-stream",
+        action="store_true",
+        help="record the run but do not serve a live view of it",
+    )
+    ap.add_argument(
+        "--stream-bind",
+        help="address the live view listens on (default $FBOT_STREAM_BIND or 192.168.1.148)",
+    )
+    ap.add_argument("--stream-port", type=int, default=STREAM_PORT, help="live view port")
+    ap.add_argument(
+        "--stream-allow",
+        action="append",
+        metavar="CIDR",
+        help="only serve the live view to clients in this network (repeatable)",
+    )
     ap.add_argument(
         "--vision-check",
         action="store_true",
