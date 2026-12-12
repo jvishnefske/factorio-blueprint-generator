@@ -6,7 +6,7 @@ milestone counts only when a real run's `report.json` lists it in `milestones_re
 and the checks behind it read game state. Companion docs: `live/ROADMAP.md` (what each
 milestone needs), `live/SPEEDRUN.md` (the engine), `live/DESIGN.md` (lessons).
 
-Last updated: 2026-12-12 (session 1 of this file).
+Last updated: 2026-12-12 (session 3 of this file).
 
 ## The default command
 
@@ -29,6 +29,7 @@ need it. Outputs: the run directory `$FBOT_RUNS/run-<stamp>/` (`run.log`, `repor
 `--vision-check` (or `FBOT_VISION_CHECK=1`) adds the OpenCV cross-check and needs
 `p.opencv4` in the shell **and** `env -u LD_LIBRARY_PATH` (see "Environment traps").
 
+`--through M3` stops after the third milestone (about 45 min); the default goes on to M10.
 A run takes hours; start it with `nohup setsid ... &` and poll `run.log`. Run it from a
 copy of the tree (`rsync` to a scratch dir) if you intend to edit the code meanwhile.
 When it ends, confirm nothing of ours is left: `ps -eo pid,etime,comm | grep -E 'factorio|Xvfb'`.
@@ -43,7 +44,7 @@ Compiled order is M1, M2, M3, M5, M6, M7, M8, M4, M9, M10 (`live/ROADMAP.md` sec
 | M0 | read-only state API (inventory, entities, pose, tick; now also GUI type and cursor stack) | - | yes (sensor, not a mission stage) | - | - | - |
 | M1 | every action primitive verified once: walk, chop, craft, place, insert, take, mine, rotate, smelt 8 plates | 24 | **yes** | run-20261212-010025 | 10449 | `~/Videos/factorio-speedrun/run-20261212-010025/run.mp4` |
 | M2 | first plates unattended: 2 burner drills on iron feeding furnaces, 2x50 plates taken | 39 | **yes** (0 recoveries) | run-20261212-010025 | 50163 | same file as M1 |
-| M3 | steam power, a lab, hand-fed red science, `automation` researched | 147 | no | | | |
+| M3 | steam power, a lab, hand-fed red science, `automation` and `electric-mining-drill` researched | 211 | **yes** (0 recoveries, twice) | run-20261212-102914 (best); run-20261212-081851 (first) | 165931 (first run: 281760) | `~/Videos/factorio-speedrun/run-20261212-102914/run.mp4` |
 | M5 | red science automated at the planned rate | 2118 | no | | | |
 | M6 | green science, growing mining and smelting | 1035 | no | | | |
 | M7 | oil: crude, refinery, plastic, sulfur | 163 | no | | | |
@@ -86,7 +87,7 @@ that step - should require OpenCV and fail with a clear message without it.
   contains the word; match on `comm` instead (see the default command).
 - `xdotool mousemove --sync` to the pointer's current position blocks for 15 s.
 
-## This session (2026-12-12)
+## Session 1 (2026-12-12)
 
 Starting point: furthest milestone M1; run-20261211-154901 stopped at `m2-0055-smelter`,
 "GUI never reached state 'window' (now 'world')".
@@ -135,35 +136,125 @@ Starting point: furthest milestone M1; run-20261211-154901 stopped at `m2-0055-s
    walks are longer than two overlapping frames, which is "unknown", never a guess).
    Tests: 776 pass without OpenCV (50 skipped, all `importorskip("cv2")`), 826 with.
 
-## Current blocker: `m3-0090-power`, the offshore pump
+## Session 2 (2026-12-12, later the same night): the M3 blockers
 
-run-20261212-010025 stopped at step 90 of 10051 (89 verified), in M3:
-`place(entity='offshore-pump', x=-35.5, y=-23.5, direction=0)` - "no offshore-pump within
-0.6 of (-35.5, -23.5); offshore-pump delta +0", twelve times. The video shows why, at
-19:10 (`run.mp4`, tick 66280): the game prints **"Cannot build on Sand"** at the click.
-The compiler put the pump on a sand tile next to the lake. In 2.0 an offshore pump is not
-built *beside* water: its footprint has to lie on the shoreline in the orientation the
-game accepts (part on water, output towards land). So this is a planner bug - the site
-and the direction `live/compiler.py` chooses for the pump - not an input or sensing bug:
-the click landed where it was aimed, the item stayed in the inventory, and memory
-reported exactly that.
+Starting point: furthest milestone M2; run-20261212-010025 stopped at `m3-0090-power`,
+the game answering "Cannot build on Sand" to the offshore pump.
 
-Not yet known, and worth a lab session before touching the compiler: which tiles and
-which of the four directions the game accepts at a given shore (hold the pump over the
-shore in a lab game and read `cursor_stack()` / the entity list after each click), and
-whether the boiler and engine sites the compiler derived from the pump position still
-connect once the pump moves. `live/simworld.py` should then refuse the placement the
-real game refuses, so this class of error shows up offline.
+1. **The pump site (planner bug).** The game's rule, from the prototype's
+   `tile_buildability_rules` and confirmed through the oracle
+   (`surface.can_place_entity` for every tile and direction of a 27x41 window on a save
+   copy; `tests/data/offshore-pump-rule-2.0.77.json`): the pump stands on a ground tile and
+   **all six tiles of the 3-wide, 2-deep block in front of it are water**. The compiler
+   asked for a 1x2 strip north of the pump; on this map the lake is to the *west* and no
+   such north shore exists near the base. `Compiler._shore_site()` now searches all four
+   directions with the real rule and `steam_plant_layout()` turns one drawing of the plant
+   to face the water (boiler 2x3 and engine 5x3 when turned); `SimWorld` refuses a pump
+   the game would refuse. On the real map the plant is: pump (-34.5, -25.5) facing west,
+   pipe (-33.5, -25.5), boiler (-33.0, -27.5) facing east, engine (-29.5, -27.5) lying
+   east-west.
+2. **How buildings turn (measured in a lab game on a save copy).** R turns the building
+   in hand a quarter turn clockwise and the turn is forgotten the moment the stack leaves
+   the cursor (put back with Q, or used up); nothing carries over between items. The
+   offshore pump cannot be turned at all: it faces the water of the site, and on a corner
+   tile with two legal facings the game chose (west over south at (-39, -33), whatever was
+   pressed) - so the planner only takes tiles with exactly one legal facing. A boiler
+   placed facing east snaps to (integer, half) centres; memory reads directions back as
+   placed (the engine as 0 or 4). `do_place` now counts its turns from a fresh pick-up,
+   never turns a self-orienting building, and **mines back** a building that landed on
+   another tile or facing another way, so the retry starts with the item.
+3. **A walk aimed into a building (planner bug, found in the lab run).** The spot to
+   stand on for fuelling the boiler was "3 tiles from it towards where I come from" - which
+   was inside the steam engine. The compiler now keeps the tiles under what it has placed
+   and picks open ground (`Compiler.standing_spot`).
+4. **Obstacle boxes in the navigator.** Crash-site wrecks were modelled as one tile; a
+   walk slid along `wreck-medium-2` at (-15, -4) for five minutes before it got past. The
+   wrecks now have their real collision boxes (`live/livenav.WRECK_BOXES`), and a turned
+   building blocks its turned footprint.
+5. **The research steps work** (lab on a console-built fixture copy, never a real run):
+   60 packs into a lab, `research automation` confirmed by an autosave in 52 s, both
+   researches waited out, checkpoint passed. Lab contents are readable from memory
+   (`Lab {'automation-science-pack': 56}` and falling), which is a faster "research is
+   running" signal than the autosave if one is ever needed.
+
+## Session 3 (2026-12-12): M3 reached, and where the time goes
+
+Starting point: furthest milestone M2; the offshore pump placement of session 2 was fixed
+and validated offline but never run live.
+
+### The pump rule, confirmed against the game's own overlay
+
+With an offshore pump in hand the game paints a green corner bracket on every tile where it
+can be built (`live/runs/m3/pump-overlay.jpg`). Counted pixel by pixel against the oracle's
+`can_place_entity` answer for every land tile in view (`live/runs/m3/pump-overlay.json`):
+the three oracle-valid tiles fully in view carry a full bracket (256-304 px), the four
+valid tiles cut by the screen edge carry theirs, and none of the other ~140 land tiles has
+one (<= 42 px, the bleed of a neighbour's bracket). So the rule is exactly: **the tile is
+ground and the 3-wide, 2-deep block of tiles in front of it is all water**, for some
+facing. The red 3x2 block under the cursor in that screenshot is the water the pump would
+need. Straight shores qualify; diagonal coasts, corners, open water and inland never do.
+(The owner's "vertical or horizontal edge" is the visible part of this: a staircase coast
+has a dry tile in every 3x2 block.) Tests: `tests/test_compiler.py` (all four facings, a
+corner tile, a diagonal coast with a straight shore 40 tiles further, no shore at all ->
+`CompileError`, not a retry loop), `tests/test_simworld.py` (the whole oracle window).
+
+### Live result
+
+run-20261212-081851 (default command, `--through M3`): **M3 at tick 281760, 206/206
+steps, 0 recoveries**, `researched` = automation, electric-mining-drill (read from the
+autosave). Pump placed first try facing west at (-34.5, -25.5)
+(`~/Videos/factorio-speedrun/run-20261212-081851/`). The same code with the speed fixes
+below, run-20261212-102914: **M3 at tick 165931, 211/211 steps, 0 recoveries**; the pump
+frame is `live/runs/m3/pump-placed.jpg` (video 17:52).
+
+### Speed: what the profile said, and what was done (each its own commit)
+
+`live/runs/m3/` has the numbers. Profile of run-20261212-081851 (279k ticks): waits 47 %,
+hand mining 18 %, walking 12 %, hand crafting 12 %, per-action overhead the rest. Game time
+equals wall time (60 UPS), so these are also seconds/60.
+
+| change (commit) | evidence | before -> after |
+|---|---|---|
+| fixed pauses in craft/place/insert/take/mine: named constants, ~1/3 of before (`2130308`) | lab benchmark, 10 rounds each, every result read back from memory; pointer-dwell test: 0.03 s dwell landed 8/8 | craft 4.6-5.9 -> 2.9-3.1 s, place 3.2 -> 1.9, insert 4.0 -> 2.6, take 1.4 -> 0.9, mine 1.5 -> 1.2 |
+| a wait looks at least once a second (`bca537c`) | seven waits with 5-15 s intervals overshot ~30 s in M1-M3 | not separately measured live |
+| harvest shares an order across both drill pairs (`ff18008`) | planner filled pair 1 with 100 plates before pair 2 got any: four serial ~300 s waits | sim: M3 3744 -> 3009 s; harvest waits 335/287/317/317 -> 151/103/133/132 s |
+| both M3 techs queued, then waited for (`8028c4c`) | second research sat 2m13s in autosave "confirmation", lab idle. Queueing checked live: the save showed `queue: [logistics, stone-wall]` | (in the M3 figure below) |
+| M3 starts the lab on 20 packs and makes the other 20 while it works; 35+5 packs instead of 60 (`a61ff28`) | two techs need 10+25 packs; the lab sat idle through 4 harvest waits and a 300 s hand craft | sim: M3 3009 -> 1999 s |
+
+Live, same seed-424242 map, default command, before -> after (ticks): M1 10998 -> 9474
+(-14 %; earlier runs 10449, 11138), M2 54363 -> 46129 (-15 %; earlier 50163, 52060),
+**M3 281760 -> 165931 (-41 %)**, wall 4691 s -> 2755 s. The first run shared the host with
+my lab benchmarks, which costs it a few percent; the earlier M1/M2 runs bracket that.
+The harvest/pack/queue changes went into the run together, so their live effect is
+the sum, not itemised; the sim (which tracked the live run's wait/mine/walk/craft totals
+within 3-30 %) itemises them.
+
+Checked and *not* worth changing: walking is 1.15-1.4x the straight-line time (the mover
+already takes near-shortest paths); a third drill pair (sim: M3 -140 s but M2 +216 s, and
+with the pack overlap M3 is worse); `observe()` is a 2 ms memory read, not a cost.
+
+### Bugs the runs found
+
+- `-m slow` (the sim) caught that the new M3 left M5 without packs for `logistics` (it used
+  to be the surplus of 60); M5 now supplies its own (`fff0db8`). The slow suite is the
+  offline check for any compiler change; run it before a long live run.
+
+- A torn read of game memory (garbage item id right after a lab was placed) raised
+  `OverflowError` and ended run-20261212-095604 at step 142; an unknown id is now an
+  unknown name and `observe()` reads again before failing (`live/state.py`, `live/actions.py`).
+  The shorter post-step settle probably exposed it.
+- `.claude/worktrees/` is untracked and not ours; leave it out of commits.
 
 ## Next
 
-Fix the offshore-pump site: in a lab session (`live/lab.py`, or boot a `LiveRig` on a copy
-of `run-20261212-010025/game/saves/_autosave*.zip` - the character already holds the
-pump, pipes, boiler and engine there) find the placement rule for the pump on this map's
-lake at about (-36, -24), teach `live/compiler.py` to pick a shoreline tile and direction
-that satisfy it and to route the pipe/boiler/engine from the pump's real output, make
-`live/simworld.py` reject a pump that is not on a shore, then run the default command
-again until `report.json` shows M3 (steam power, a lab, `automation` researched). M3 is
-also the first milestone with a research step: without `--research` it comes back
-*unverified* (the supervised default run attaches the autosave reader, so check that the
-`researched` condition actually passes there). Budget one session for it; do not start M5.
+M3 is reached; M5 (red science automated, 2118 steps) is the next milestone and has never
+run live. Start the default command and read `run.log` past `m3-first-research`; expect new
+failure families there (electric drills, belts and inserters, a bus chest, power for a
+real factory), none of which has been touched by a game yet. Before a long run: no game of
+ours running, `df -h /home` > 10 GB, run from an `rsync` copy of the tree.
+
+Still on the table for speed (sim-measured, not done): the M2 hand-mined 60 coal (120 s)
+and the two 50-plate waits could overlap with hand mining for M3; a second lab would cut
+the 350 s of research by about half; research confirmation still waits for an autosave
+(about two minutes) - the lab's pack count in memory is a faster "research is running"
+signal.
