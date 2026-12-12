@@ -1,0 +1,44 @@
+{
+ "what": "same benchmark after the pauses were cut (DWELL .45->.15, PLACE_SETTLE .8->.3, craft pauses 3.05->1.2 s, AFTER_CLICK/POLL/STEP_SETTLE)",
+ "method": "Lab game on a save copy, 10 rounds of craft/place/insert/take/mine of a wooden chest, every result checked against memory; a second full game and a recording ran on the same host.",
+ "pointer_dwell_experiment": "click N seconds after the pointer warp, wooden chest placed 8 times each at 0.30/0.15/0.08/0.03 s: 8/8 on the right tile every time",
+ "craft_stress": "30 crafts (pipe, gear, iron chest, transport belt, burner inserter) x with the new pauses: 30/30 delivered",
+ "summary": {
+  "craft-gear": {
+   "n": 10,
+   "ok": 10,
+   "mean_wall": 3.14,
+   "mean_ticks": 189
+  },
+  "craft-pipe": {
+   "n": 10,
+   "ok": 10,
+   "mean_wall": 2.89,
+   "mean_ticks": 174
+  },
+  "place": {
+   "n": 10,
+   "ok": 10,
+   "mean_wall": 1.92,
+   "mean_ticks": 115
+  },
+  "insert": {
+   "n": 10,
+   "ok": 10,
+   "mean_wall": 2.57,
+   "mean_ticks": 152
+  },
+  "take": {
+   "n": 10,
+   "ok": 10,
+   "mean_wall": 0.92,
+   "mean_ticks": 54
+  },
+  "mine": {
+   "n": 10,
+   "ok": 10,
+   "mean_wall": 1.18,
+   "mean_ticks": 71
+  }
+ }
+}

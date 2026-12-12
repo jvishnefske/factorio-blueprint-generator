@@ -380,6 +380,26 @@ def test_craft_searches_the_recipe_clicks_and_waits_for_the_items():
     assert ("close_guis",) in session.calls
 
 
+def test_a_one_item_craft_spends_under_two_seconds_in_fixed_pauses():
+    """Measured live: 3.05 s of the 4.9 s a craft took were fixed sleeps
+    (live/runs/m3/timing-before.json). The pauses are named constants now;
+    this keeps their sum from creeping back up unnoticed."""
+    state = crafting_state("stone-furnace")
+    slept = []
+    live, _session, _ = backend(state=state)
+    real = live.sleep
+    live.sleep = lambda seconds: (slept.append(seconds), real(seconds))[1]
+    live.do_craft(step("craft", item="stone-furnace", count=1, timeout=60.0))
+    assert sum(slept) < 2.0
+    pauses = (
+        actions.CRAFT_OPEN_SETTLE
+        + actions.CRAFT_SEARCH_SETTLE
+        + actions.CRAFT_FILTER_SETTLE
+        + actions.CRAFT_CLICK_GAP
+    )
+    assert pauses <= sum(slept) + 1e-9
+
+
 def test_craft_clicks_once_per_craft_not_once_per_item():
     """A craft of copper cable makes two. Thirty clicks for thirty cables
     would have spent thirty plates where the plan budgeted fifteen."""

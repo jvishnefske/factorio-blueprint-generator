@@ -1,0 +1,42 @@
+{
+ "what": "per-action wall seconds and game ticks, constants as of commit d9fc147",
+ "method": "Lab game on a save copy, 10 rounds of craft/place/insert/take/mine of a wooden chest, every result checked against memory; a second full game and a recording ran on the same host.",
+ "summary": {
+  "craft-gear": {
+   "n": 10,
+   "ok": 10,
+   "mean_wall": 5.87,
+   "mean_ticks": 352
+  },
+  "craft-pipe": {
+   "n": 10,
+   "ok": 10,
+   "mean_wall": 4.62,
+   "mean_ticks": 276
+  },
+  "place": {
+   "n": 10,
+   "ok": 10,
+   "mean_wall": 3.21,
+   "mean_ticks": 192
+  },
+  "insert": {
+   "n": 10,
+   "ok": 10,
+   "mean_wall": 4.01,
+   "mean_ticks": 241
+  },
+  "take": {
+   "n": 10,
+   "ok": 10,
+   "mean_wall": 1.43,
+   "mean_ticks": 84
+  },
+  "mine": {
+   "n": 10,
+   "ok": 10,
+   "mean_wall": 1.54,
+   "mean_ticks": 92
+  }
+ }
+}

@@ -71,8 +71,25 @@ SILO_LAUNCH = (640, 600)  # rocket silo GUI: launch button
 #: Primitives whose pixel constants still need a live calibration pass.
 NEEDS_CALIBRATION = ("set_recipe", "stamp", "launch")
 
-DWELL = 0.45  # > 2 frame times under llvmpipe
-PLACE_SETTLE = 0.8  # extra dwell after the inventory closes, before a placement
+# Fixed waits, in seconds. Every one of them is a pause *between* a key or a
+# click and the next thing, and every action runs through several: measured on
+# 2026-12-12 (live/runs/m3/timing-before.json) a one-item craft took 4.9 s of
+# which 3.05 s were sleeps, a placement 3.2 s of which 1.75, an insert 3.9 s of
+# which 2.85. The game is far quicker than these were written for: a click
+# 0.03 s after the pointer warp landed on the right tile 8 times in 8 while a
+# second game and a screen recording were running (live/runs/m3/timing-after.json),
+# and everything below is read back from memory afterwards, so a pause that is
+# too short costs a retry, never a wrong result.
+DWELL = 0.15  # pointer warp -> click: the game samples its pointer once per frame
+PLACE_SETTLE = 0.3  # extra dwell after the inventory closes, before a placement
+HOLD_SETTLE = 0.15  # character screen open -> click the slot
+STEP_SETTLE = 0.1  # after every step, before the engine looks at the world again
+AFTER_CLICK = 0.2  # after a click or key that changes the world, before reading back
+POLL = 0.2  # how often a read-back loop looks at memory (a read costs microseconds)
+CRAFT_OPEN_SETTLE = 0.2  # character screen open -> ctrl+f
+CRAFT_SEARCH_SETTLE = 0.3  # ctrl+f -> typing the recipe name
+CRAFT_FILTER_SETTLE = 0.6  # name typed -> the filtered result is drawn
+CRAFT_CLICK_GAP = 0.1  # between two clicks on the recipe
 DROP_HOLD = 0.09  # seconds the drop key stays down: longer than one frame
 DROP_GAP = 0.11  # and up for as long again, so every press is its own event
 INSERT_ROUNDS = 4  # re-count and top up this many times before giving up
@@ -500,7 +517,7 @@ class LiveBackend:
         return spot
 
     def settle(self, step: Step) -> None:
-        self.sleep(float(step.params.get("settle", 0.3)))
+        self.sleep(float(step.params.get("settle", STEP_SETTLE)))
 
     # -- inventory handling ------------------------------------------------
 
@@ -526,7 +543,7 @@ class LiveBackend:
             if slot is None:
                 raise BackendError(f"no {item} in the inventory")
             self.open_inventory()
-            self.sleep(0.4)
+            self.sleep(HOLD_SETTLE)
             self.session.click(*inv_slot_px(slot))
             if self._await_hand(lambda now: now is not None and now[0] == item):
                 self.close_inventory()
@@ -569,17 +586,17 @@ class LiveBackend:
         self.clear_hand()  # a held stack is not in the inventory the recipe draws on
         before = self.state.read_inventory().get(item, 0)
         self.open_inventory()
-        self.sleep(0.5)
+        self.sleep(CRAFT_OPEN_SETTLE)
         self.session.key("ctrl+f")
-        self.sleep(0.8)
+        self.sleep(CRAFT_SEARCH_SETTLE)
         self.session.type_text(name)
-        self.sleep(1.5)
+        self.sleep(CRAFT_FILTER_SETTLE)
         if not self.session.slot_filled(*FIRST_RECIPE_SLOT):
             self.gui.close_all()
             return f"recipe search for {name!r} showed no result"
         for _ in range(clicks):
             self.session.click(*FIRST_RECIPE_SLOT)
-            self.sleep(0.25)
+            self.sleep(CRAFT_CLICK_GAP)
         self.gui.close_all()
         return self._await_crafted(item, before, count, clicks, float(step.timeout or 600.0))
 
@@ -600,7 +617,7 @@ class LiveBackend:
                 last, last_change = now, self.clock()
             elif self.clock() - last_change > CRAFT_STALL:
                 break  # nothing has come out for a long time: the queue is stuck or empty
-            self.sleep(0.5)
+            self.sleep(POLL)
         got = self.state.read_inventory().get(item, 0) - before
         return f"queued {clicks} crafts of {item} but only {got}/{count} arrived"
 
@@ -655,7 +672,7 @@ class LiveBackend:
         self.session.mouse_move(sx, sy)
         self.sleep(PLACE_SETTLE)
         self.session.click(sx, sy, 1, dwell=DWELL)
-        self.sleep(0.4)
+        self.sleep(AFTER_CLICK)
         self.clear_hand()
         if before is not None:
             self.session.mouse_move(*POINTER_PARK)
@@ -737,7 +754,7 @@ class LiveBackend:
         try:
             deadline = self.clock() + timeout
             while self.clock() < deadline:
-                self.sleep(0.4)
+                self.sleep(POLL)
                 near = {_identity(e) for e in self.state.entities_near(center[0], center[1], tol)}
                 if not (near & targets):
                     return f"mined out at ({sx}, {sy})"
@@ -800,7 +817,7 @@ class LiveBackend:
             last = self.state.read_inventory().get(resource, 0)
             last_change = self.clock()
             while self.clock() < deadline:
-                self.sleep(0.5)
+                self.sleep(POLL)
                 now = self.state.read_inventory().get(resource, 0)
                 if now - before >= count:
                     return True
@@ -894,9 +911,9 @@ class LiveBackend:
                     self.session.key_up("z")
                     self.sleep(DROP_GAP)
             finally:
-                self.sleep(0.3)
+                self.sleep(AFTER_CLICK)
                 self.clear_hand()
-            self.sleep(0.3)
+            self.sleep(AFTER_CLICK)
             # Only after the hand is cleared: the stack on the cursor is not
             # in the inventory array, so the count is meaningless until then.
             moved = have - self.state.read_inventory().get(item, 0)
@@ -917,7 +934,7 @@ class LiveBackend:
                 self.session.key_up("ctrl")
             detail = f"ctrl-clicked the {item} stack into ({sx}, {sy})"
         finally:
-            self.sleep(0.3)
+            self.sleep(AFTER_CLICK)
             self.clear_hand()
         return detail
 
@@ -938,7 +955,7 @@ class LiveBackend:
             self.session.click(sx, sy, 1, dwell=0.2)
         finally:
             self.session.key_up("ctrl")
-        self.sleep(0.4)
+        self.sleep(AFTER_CLICK)
         return f"ctrl-clicked ({sx}, {sy}) to take {step.params['item']}"
 
     def do_set_recipe(self, step: Step) -> str:

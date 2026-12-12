@@ -288,7 +288,7 @@ class GameSession:
         self._xdotool("mousemove", "--sync", str(x), str(y))
         self._pointer = (x, y)
 
-    def click(self, x: int, y: int, button: int = 1, dwell: float = 0.45) -> None:
+    def click(self, x: int, y: int, button: int = 1, dwell: float = 0.15) -> None:
         # The game samples its own cursor per frame; under software rendering a
         # frame is 50-100ms, so clicking right after a warp registers at the
         # PREVIOUS cursor position. Dwell > 2 frame times before pressing.
@@ -296,7 +296,7 @@ class GameSession:
         time.sleep(dwell)
         self._xdotool("click", str(button))
 
-    def mouse_down(self, button: int, dwell: float = 0.45) -> None:
+    def mouse_down(self, button: int, dwell: float = 0.15) -> None:
         time.sleep(dwell)  # same frame-lag rule as click()
         self._xdotool("mousedown", str(button))
 
