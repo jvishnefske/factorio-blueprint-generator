@@ -110,6 +110,14 @@ def inv_slot_px(index: int) -> tuple[int, int]:
     return (INV_SLOT0[0] + col * INV_PITCH, INV_SLOT0[1] + row * INV_PITCH)
 
 
+#: Buildings the game turns itself (the prototype flag "filter-directions"):
+#: an offshore pump faces the water of the site it is held over. Measured
+#: live: R presses before the click change nothing, and on a corner where two
+#: facings are legal the game chose - so the facing is a property of the
+#: site, which the planner picks, and all this side can do is read it back.
+SELF_ORIENTING = frozenset({"offshore-pump"})
+
+
 def cursor_point(center: tuple[float, float], size: tuple[int, int]) -> tuple[float, float]:
     """World point to hover so a placement lands centered on `center`.
 
@@ -597,16 +605,40 @@ class LiveBackend:
         return f"queued {clicks} crafts of {item} but only {got}/{count} arrived"
 
     def do_place(self, step: Step) -> str:
+        """Put a building down at a tile, facing the way the mission asked.
+
+        Rotation is counted from a fresh pick-up. Measured live (2.0.77): R
+        turns the building in hand a quarter turn clockwise, and the turn is
+        forgotten the moment the stack leaves the cursor - put back with Q,
+        or used up - so a stack picked up now faces north. A stack that is
+        *already* in hand (a retry) may carry an earlier attempt's turns and
+        is put back first.
+
+        What lands is read back before the step ends. A building of this kind
+        that appeared somewhere else or facing another way is mined back into
+        the inventory and reported, so the retry starts with the item - a
+        misplaced building used to stay where it fell, with the item spent.
+        """
         entity = step.params["entity"]
         center = (float(step.params["x"]), float(step.params["y"]))
         direction = int(step.params.get("direction", 0))
         item = step.params.get("item") or _placing_item(entity)
+        turns = 0 if entity in SELF_ORIENTING else (direction // 4) % 4
+        held = self.held()
+        if held is not None and held[0] == item:
+            self.clear_hand()
         self.hold(item)
-        for _ in range((direction // 4) % 4):
+        for _ in range(turns):
             self.session.key("r")
             self.sleep(0.2)
         size = _entity_size(entity)
+        reach = max(size) / 2 + 2.0
         sx, sy = self.aim(cursor_point(center, size), clearance=max(size) / 2)
+        already = {
+            (e.x, e.y)
+            for e in self.state.entities_near(center[0], center[1], reach)
+            if e.name == entity
+        }
         before = None
         if self.vision is not None:
             # The building's preview follows the pointer; keep it off the
@@ -632,7 +664,42 @@ class LiveBackend:
                 e.name == entity for e in self.state.entities_near(center[0], center[1], 0.6)
             )
             self._see("check_entity", before, self._frame(), (sx, sy), size, there, name=entity)
+        self._take_back_misplaced(entity, center, direction, reach, already)
         return f"clicked ({sx}, {sy}) for {entity} at {center}"
+
+    def _take_back_misplaced(
+        self,
+        entity: str,
+        center: tuple[float, float],
+        direction: int,
+        reach: float,
+        already: set[tuple[float, float]],
+    ) -> None:
+        """Mine back a building this placement put on the wrong spot or facing.
+
+        Only buildings that were not there before the click are judged. The
+        facing is compared when the mission asked for one (direction 0 is "do
+        not care", as in the step's own read-back) and for buildings the game
+        orients itself, where a different facing means the site is not the
+        one the planner thought it was.
+        """
+        judge_facing = direction != 0 or entity in SELF_ORIENTING
+        wrong = []
+        for e in self.state.entities_near(center[0], center[1], reach):
+            if e.name != entity or (e.x, e.y) in already:
+                continue
+            off = abs(e.x - center[0]) > 0.3 or abs(e.y - center[1]) > 0.3
+            turned = judge_facing and e.direction is not None and e.direction != direction
+            if off or turned:
+                wrong.append(e)
+        if not wrong:
+            return
+        found = ", ".join(f"({e.x}, {e.y}) facing {e.direction}" for e in wrong)
+        for e in wrong:
+            self.do_mine(Step(id="take-back", kind="mine", params={"x": e.x, "y": e.y, "tol": 0.3}))
+        raise BackendError(
+            f"{entity} landed at {found}, not at {center} facing {direction}: taken back"
+        )
 
     def do_rotate(self, step: Step) -> str:
         center = (float(step.params["x"]), float(step.params["y"]))

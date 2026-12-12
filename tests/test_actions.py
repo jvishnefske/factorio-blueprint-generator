@@ -444,6 +444,102 @@ def test_placing_the_last_one_leaves_nothing_to_clear_and_presses_no_q():
     assert ("key", "q") not in session.calls
 
 
+def landing_click(session, state, landed):
+    """Make a world click with a building in hand put `landed` on the map."""
+    click = session.click
+
+    def placing_click(x, y, button=1, dwell=0.0):
+        holding = state.cursor is not None and not session.open
+        click(x, y, button, dwell)
+        if holding and button == 1 and landed not in state.entities:
+            state.entities.append(landed)
+
+    session.click = placing_click
+
+
+def mining_takes_back(session, state):
+    """Make a held right button mine whatever the fake map holds."""
+    down = session.mouse_down
+
+    def mouse_down(button):
+        down(button)
+        if button == 3:
+            for e in list(state.entities):
+                state.entities.remove(e)
+                state.inventory[e.name] = state.inventory.get(e.name, 0) + 1
+
+    session.mouse_down = mouse_down
+
+
+def test_place_counts_its_turns_from_a_fresh_pick_up():
+    """Measured live (lab, 2026-12-12): the game forgets R the moment the stack
+    leaves the cursor. A boiler still in hand from a failed attempt has that
+    attempt's turns on it; pressing R twice more would face it north again."""
+    state = FakeState(inventory={"boiler": 0}, pose=(10.0, 10.0))
+    state.cursor = ("boiler", 1)
+    live, session, _ = backend(state=state)
+    live.do_place(step("place", entity="boiler", x=13.5, y=10.0, direction=8))
+    keys = [c[1] for c in session.calls if c[0] == "key"]
+    assert keys.index("q") < keys.index("r")  # put back before any turn
+    assert keys.count("r") == 2
+
+
+def test_place_never_turns_a_building_the_game_orients_itself():
+    """Lab, 2026-12-12: an offshore pump faced the water whatever R had been
+    pressed; the mission's direction is the site's, read back, not keyed in."""
+    state = FakeState(inventory={"offshore-pump": 1}, pose=(10.0, 10.0))
+    live, session, _ = backend(state=state)
+    live.do_place(step("place", entity="offshore-pump", x=12.5, y=10.5, direction=12))
+    assert ("key", "r") not in session.calls
+
+
+def test_a_building_that_landed_off_its_tile_is_mined_back_and_reported():
+    state = FakeState(inventory={"boiler": 1}, pose=(10.0, 10.0))
+    live, session, _ = backend(state=state)
+    astray = EntityView(ptr=1, cls="Boiler", name="boiler", x=13.0, y=10.5, direction=4)
+    landing_click(session, state, astray)
+    mining_takes_back(session, state)
+    with pytest.raises(BackendError, match=r"landed at \(13.0, 10.5\) facing 4.*taken back"):
+        live.do_place(step("place", entity="boiler", x=13.5, y=10.0, direction=4))
+    assert state.entities == [] and state.inventory["boiler"] == 1
+
+
+def test_a_building_facing_the_wrong_way_is_mined_back_and_reported():
+    state = FakeState(inventory={"offshore-pump": 1}, pose=(10.0, 10.0))
+    live, session, _ = backend(state=state)
+    pump = EntityView(ptr=1, cls="OffshorePump", name="offshore-pump", x=12.5, y=10.5, direction=12)
+    landing_click(session, state, pump)
+    mining_takes_back(session, state)
+    with pytest.raises(BackendError, match="facing 12.*facing 8: taken back"):
+        live.do_place(step("place", entity="offshore-pump", x=12.5, y=10.5, direction=8))
+    assert state.inventory["offshore-pump"] == 1
+
+
+def test_a_building_that_landed_as_asked_stays():
+    state = FakeState(inventory={"boiler": 1, "steam-engine": 1}, pose=(10.0, 10.0))
+    live, session, _ = backend(state=state)
+    neighbour = EntityView(ptr=1, cls="Boiler", name="boiler", x=13.5, y=13.0, direction=0)
+    state.entities.append(neighbour)  # an older boiler next door is not this step's business
+    boiler = EntityView(ptr=2, cls="Boiler", name="boiler", x=13.0, y=10.5, direction=4)
+    landing_click(session, state, boiler)
+    live.do_place(step("place", entity="boiler", x=13.0, y=10.5, direction=4))
+    assert state.entities == [neighbour, boiler]
+    assert ("down", 3) not in session.calls
+
+
+def test_a_facing_is_not_judged_when_the_mission_did_not_ask_for_one():
+    """Direction 0 is "whatever" in the step's read-back too: a chest stores
+    none, and a pole's field is not a facing."""
+    state = FakeState(inventory={"small-electric-pole": 1}, pose=(10.0, 10.0))
+    live, session, _ = backend(state=state)
+    pole = EntityView(
+        ptr=1, cls="ElectricPole", name="small-electric-pole", x=12.5, y=10.5, direction=6
+    )
+    landing_click(session, state, pole)
+    live.do_place(step("place", entity="small-electric-pole", x=12.5, y=10.5))
+    assert state.entities == [pole]
+
+
 def test_rotate_hovers_then_presses_r():
     live, session, state = backend(state=FakeState(pose=(0.0, 0.0)))
     live.do_rotate(step("rotate", x=4.0, y=0.0, steps=3))
