@@ -913,7 +913,17 @@ class LiveBackend:
         if have < 1:
             raise BackendError(f"no {item} in the inventory")
         if want >= have:
-            return self._insert_stack(item, center)
+            # One ctrl+click moves one stack, and an inventory holds as many
+            # stacks as it holds: 100 coal is two clicks (live, m5-0233).
+            detail = ""
+            moved = 0
+            for _round in range(INSERT_ROUNDS):
+                detail = self._insert_stack(item, center)
+                left = self.state.read_inventory().get(item, 0)
+                moved = have - left
+                if left == 0 or moved >= want:
+                    break
+            return f"{detail}; {moved}/{want}x {item} moved"
         moved = 0
         for _round in range(INSERT_ROUNDS):
             left = want - moved

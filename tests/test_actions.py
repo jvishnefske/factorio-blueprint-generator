@@ -147,6 +147,7 @@ class FakeState:
         self.cursor = None  # (item, count) on the cursor, as State.cursor_stack()
         self.sticky = False  # a stack that will not go back (a full inventory)
         self.unpickable = False  # clicks on slots do nothing (a GUI in the way)
+        self.stack_size = 10**9  # items one inventory slot holds (50 for coal)
 
     def read_inventory(self):
         self.reads += 1
@@ -165,8 +166,9 @@ class FakeState:
             return
         name = names[slot]
         if self.inventory[name] > 0:
-            self.cursor = (name, self.inventory[name])
-            self.inventory[name] = 0  # a held stack is not in the inventory array
+            take = min(self.inventory[name], self.stack_size)  # one slot's worth
+            self.cursor = (name, take)
+            self.inventory[name] -= take  # a held stack is not in the inventory array
 
     def put_back(self):
         if self.cursor is not None and not self.sticky:
@@ -808,6 +810,19 @@ def test_insert_of_the_whole_holding_ctrl_clicks_the_stack():
     assert "ctrl-clicked" in detail
     # The cursor is parked on the target before the press, as placement does.
     assert ("move", *live.screen((2.0, 0.0))) in session.calls
+
+
+def test_inserting_more_than_one_stack_takes_a_ctrl_click_per_stack():
+    """Live (run-20261212-112517, m5-0233): 100 coal is two stacks of 50, one
+    ctrl+click moves one stack, so the step 'failed' twice with 50 moved
+    each time before the supervisor noticed the chest held 100."""
+    state = FakeState(inventory={"coal": 100}, pose=(0.0, 0.0))
+    state.stack_size = 50
+    live, session, _ = backend(state=state)
+    detail = live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=100))
+    assert state.read_inventory().get("coal", 0) == 0
+    assert session.calls.count(("key_down", "ctrl")) == 2
+    assert "100/100" in detail
 
 
 def test_insert_without_a_count_means_everything():
