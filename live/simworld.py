@@ -13,9 +13,11 @@ nothing hardcoded):
 - hand crafting, limited to the character's own crafting categories, with the
   recipe's real ingredients and craft time;
 - hand mining at ``mining_speed / mining_time`` with the real yields;
-- placement: the item must be in the inventory, the footprint must be free and
-  tile-aligned, the player must be in build range, and a mining drill must sit
-  on its resource (a real 2.0 rule that silently ate a placement live);
+- placement: the item must be in the inventory, the footprint (turned with
+  the entity's direction) must be free and tile-aligned, the player must be in
+  build range, a mining drill must sit on its resource (a real 2.0 rule that
+  silently ate a placement live), and an offshore pump must face a 3x2 block
+  of water (the prototype's tile_buildability_rules, checked against the game);
 - burner fuel accounting in joules, per entity, from the item's fuel value;
 - crafting machines and furnaces at ``speed / recipe.energy`` crafts/sec,
   including a furnace adopting a smelting recipe when ore is inserted;
@@ -220,14 +222,78 @@ class SimMap:
         return cls(resources=resources, water=water, trees=trees, rocks=rocks)
 
 
-def footprint(gd: GameData, name: str, x: float, y: float) -> list[tuple[int, int]]:
+#: Unit tile vector an entity faces, per Factorio direction (y grows south).
+FACING = {0: (0, -1), 4: (1, 0), 8: (0, 1), 12: (-1, 0)}
+FACING_NAME = {0: "north", 4: "east", 8: "south", 12: "west"}
+
+
+def rotate_offset(dx: int, dy: int, direction: int) -> tuple[int, int]:
+    """Turn a tile offset drawn for direction 0 (north) to face `direction`.
+
+    Clockwise as the game turns an entity, with y growing south: what pointed
+    north (0, -1) points east (1, 0) at direction 4.
+    """
+    for _ in range((direction % 16) // 4):
+        dx, dy = -dy, dx
+    return dx, dy
+
+
+def offshore_pump_water_tiles(tile: tuple[int, int], direction: int) -> list[tuple[int, int]]:
+    """The six tiles that must be water for an offshore pump on `tile`.
+
+    From the 2.0.77 prototype (base/prototypes/entity/entities.lua,
+    ``offshore-pump.tile_buildability_rules``): the area {{-0.4,-0.4},{0.4,0.4}}
+    - the pump's own tile - must be ground and not water, and the area
+    {{-1,-2},{1,-1}} must be water. That second box is written for a pump
+    facing north and turns with the entity, so it is the 3-wide, 2-deep block
+    in front of the pump: with facing vector f and side vector s, the tiles
+    ``tile + k*f + j*s`` for k in (1, 2), j in (-1, 0, 1). Checked against
+    ``surface.can_place_entity`` for every tile and direction of a 27x41
+    window of the seed-424242 lake (tests/data/offshore-pump-rule-2.0.77.json).
+
+    `direction` is therefore the side the water is on; the pump's one fluid
+    output is on the opposite side, ``tile - f``.
+    """
+    x, y = tile
+    return [
+        (x + ox, y + oy)
+        for k in (1, 2)
+        for j in (-1, 0, 1)
+        for ox, oy in [rotate_offset(j, -k, direction)]
+    ]
+
+
+def offshore_pump_can_build(
+    water: set[tuple[int, int]], tile: tuple[int, int], direction: int
+) -> bool:
+    """True when the game lets an offshore pump facing `direction` go on `tile`.
+
+    `water` is the set of water tiles (everything else counts as ground); the
+    rule itself is spelled out in :func:`offshore_pump_water_tiles`.
+    """
+    if direction not in FACING or tile in water:
+        return False
+    return all(t in water for t in offshore_pump_water_tiles(tile, direction))
+
+
+def offshore_pump_directions(water: set[tuple[int, int]], tile: tuple[int, int]) -> list[int]:
+    """The directions (0/4/8/12) an offshore pump on `tile` could face."""
+    return [d for d in FACING if offshore_pump_can_build(water, tile, d)]
+
+
+def footprint(
+    gd: GameData, name: str, x: float, y: float, direction: int = 0
+) -> list[tuple[int, int]]:
     """Tiles an entity of this name covers when centered at (x, y).
+
+    A non-square entity facing east or west (direction 4/12) covers its
+    footprint turned a quarter: a boiler is 3x2 at 0/8 and 2x3 at 4/12.
 
     Raises when the center does not land on the entity's own grid (an even
     footprint centers on a tile corner, an odd one on a tile center) — a
     misaligned center is a compiler bug worth failing loudly on.
     """
-    w, h = gd.entity_size(name)
+    w, h = gd.entity_size(name, direction)
     x0, y0 = x - w / 2, y - h / 2
     if abs(x0 - round(x0)) > 1e-6 or abs(y0 - round(y0)) > 1e-6:
         raise ValueError(f"{name} center ({x}, {y}) is off its {w}x{h} grid")
@@ -318,7 +384,7 @@ class SimWorld:
         for ent in self.entities:
             if ent.ghost:
                 continue
-            for tile in footprint(self.gd, ent.name, ent.x, ent.y):
+            for tile in footprint(self.gd, ent.name, ent.x, ent.y, ent.direction):
                 taken[tile] = ent
         return taken
 
@@ -568,7 +634,7 @@ class SimWorld:
 
     def _run_drill(self, ent: SimEntity, dt: float) -> None:
         drill = self.gd.drills[ent.name]
-        tiles = footprint(self.gd, ent.name, ent.x, ent.y)
+        tiles = footprint(self.gd, ent.name, ent.x, ent.y, ent.direction)
         resource = next((self.map.resource_at(t) for t in tiles if self.map.resource_at(t)), None)
         if resource is None:
             ent.status = NO_RESOURCE
@@ -1003,7 +1069,7 @@ class SimWorld:
             return f"no {item} in the inventory"
         if math.hypot(x - self.x, y - self.y) > self.gd.character.build_distance + 1.5:
             return f"({x}, {y}) is out of build range from ({self.x:.1f}, {self.y:.1f})"
-        tiles = footprint(self.gd, name, x, y)
+        tiles = footprint(self.gd, name, x, y, direction)
         taken = self.occupied()
         for tile in tiles:
             if tile in taken:
@@ -1024,12 +1090,18 @@ class SimWorld:
                 # The 2.0 rule that ate a placement live: drills refuse to go
                 # down off their resource, consuming nothing.
                 return f"{name} cannot be placed off a {'/'.join(cats)} resource"
-        if name in self.gd.offshore_pumps and not any(
-            (tx + dx, ty + dy) in self.map.water
-            for tx, ty in tiles
-            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (0, 0))
+        if name in self.gd.offshore_pumps and not offshore_pump_can_build(
+            self.map.water, tiles[0], direction
         ):
-            return f"{name} must touch water"
+            # The game's answer live was "Cannot build on Sand": touching
+            # water is not enough, the pump has to face a 3x2 block of it.
+            dry = [
+                t for t in offshore_pump_water_tiles(tiles[0], direction) if t not in self.map.water
+            ]
+            return (
+                f"{name} facing {FACING_NAME.get(direction, direction)} on {tiles[0]} needs "
+                f"the 3x2 tiles in front of it to be water; not water: {dry}"
+            )
         self._spend(item, 1)
         ent = SimEntity(
             name=name,

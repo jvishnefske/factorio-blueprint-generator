@@ -7,6 +7,7 @@ how much coal a furnace load needs, which tile a drill's output lands on)
 checkable without hours of live play.
 """
 
+import math
 import sys
 from pathlib import Path
 
@@ -18,7 +19,15 @@ sys.path.insert(0, str(ROOT))
 from factorio_bot import gamedata, techstate  # noqa: E402
 from live import compiler as co  # noqa: E402
 from live.engine import Engine  # noqa: E402
-from live.simworld import SimMap, SimWorld  # noqa: E402
+from live.simworld import (  # noqa: E402
+    FACING,
+    SimMap,
+    SimWorld,
+    footprint,
+    offshore_pump_can_build,
+    offshore_pump_directions,
+    rotate_offset,
+)
 
 GD = gamedata.load()
 
@@ -176,7 +185,305 @@ def test_drill_output_tile_and_furnace_site():
     assert out in tiles
 
 
+# -- the steam plant, turned to face the water ----------------------------------
+
+#: Fluid connections from the 2.0.77 prototypes (base/prototypes/entity/
+#: entities.lua ``pipe_connections``), for an entity facing north: where the
+#: connection sits relative to the entity's centre, and the way it points.
+PORTS = {
+    "pump": [((0.0, 0.0), (0, 1))],
+    "boiler-water": [((-1.0, 0.5), (-1, 0)), ((1.0, 0.5), (1, 0))],
+    "boiler-steam": [((0.0, -0.5), (0, -1))],
+    "engine": [((0.0, 2.0), (0, 1)), ((0.0, -2.0), (0, -1))],
+}
+
+
+def links(kind, centre, direction):
+    """(tile a connection is on, tile it reaches into), turned with the entity."""
+    out = []
+    for (px, py), (wx, wy) in PORTS[kind]:
+        for _ in range(direction // 4):
+            px, py, wx, wy = -py, px, -wy, wx
+        tile = (math.floor(centre[0] + px), math.floor(centre[1] + py))
+        out.append((tile, (tile[0] + wx, tile[1] + wy)))
+    return out
+
+
+def lake(direction: int, depth: int = 6, half_width: int = 12) -> set[tuple[int, int]]:
+    """A straight shore through the origin with the water on side `direction`."""
+    return {
+        rotate_offset(j, -k, direction)
+        for k in range(1, depth + 1)
+        for j in range(-half_width, half_width + 1)
+    }
+
+
+def plant_pieces(plant: dict) -> dict[str, tuple[str, tuple[float, float], int]]:
+    """name -> (entity, centre, direction), computed the way Compiler.place does."""
+    spec = {
+        "pump": ("offshore-pump", plant["pump"], plant["pump_dir"]),
+        "pipe": ("pipe", plant["pipe"], 0),
+        "boiler": ("boiler", plant["boiler"], plant["boiler_dir"]),
+        "engine": ("steam-engine", plant["engine"], plant["engine_dir"]),
+        "lab": ("lab", plant["lab"], 0),
+        "pole0": ("small-electric-pole", plant["poles"][0], 0),
+        "pole1": ("small-electric-pole", plant["poles"][1], 0),
+    }
+    return {
+        key: (name, GD.entity_center(name, tile[0], tile[1], facing), facing)
+        for key, (name, tile, facing) in spec.items()
+    }
+
+
+@pytest.mark.parametrize("direction", [0, 4, 8, 12])
+def test_the_steam_plant_turns_to_face_the_water(direction):
+    water = lake(direction)
+    comp = co.Compiler(terrain=SimMap(water=water), gd=GD)
+    comp.pos = (0.5, 0.5)
+    pump, facing = comp._shore_site()
+    assert (pump, facing) == ((0, 0), direction)
+    assert offshore_pump_can_build(water, pump, facing)
+    plant = comp.steam_plant_layout(pump, facing)
+    assert set(plant) == {
+        "pump",
+        "pump_dir",
+        "pipe",
+        "boiler",
+        "boiler_dir",
+        "engine",
+        "engine_dir",
+        "poles",
+        "lab",
+        "bbox",
+    }
+    assert plant["pump"] == pump and plant["pump_dir"] == direction
+    assert plant["boiler_dir"] == (direction + 8) % 16
+    assert plant["engine_dir"] == (4 if direction in (4, 12) else 0)
+
+    pieces = plant_pieces(plant)
+    tiles = {
+        key: set(footprint(GD, name, cx, cy, facing))
+        for key, (name, (cx, cy), facing) in pieces.items()
+    }
+    # the top-left tiles the layout names are the turned footprints' corners
+    for key, tile in (("boiler", plant["boiler"]), ("engine", plant["engine"])):
+        assert min(tiles[key]) == tile
+    assert len(tiles["boiler"]) == 6 and len(tiles["engine"]) == 15 and len(tiles["lab"]) == 9
+    # nothing in the water, nothing on top of anything else, all inside the block
+    x0, y0, w, h = plant["bbox"]
+    assert {w, h} == {co.Compiler.STEAM_PLANT_W, co.Compiler.STEAM_PLANT_H}
+    seen: set = set()
+    for key, covered in tiles.items():
+        assert not covered & water, f"{key} is in the water"
+        assert not covered & seen, f"{key} overlaps another piece"
+        assert all(x0 <= x < x0 + w and y0 <= y < y0 + h for x, y in covered), key
+        seen |= covered
+    # the block is what _shore_site reserved, so nothing else is built on it
+    block = {(x0 + i, y0 + j) for i in range(w) for j in range(h)}
+    assert block <= comp.sites.reserved and not block & water
+
+    # water: the pump hands it to the tile behind it (away from the lake),
+    # which is the pipe, which is what one of the boiler's water ends reaches
+    fx, fy = FACING[direction]
+    assert plant["pipe"] == (pump[0] - fx, pump[1] - fy)
+    assert links("pump", pieces["pump"][1], direction) == [(pump, plant["pipe"])]
+    boiler_water = links("boiler-water", pieces["boiler"][1], plant["boiler_dir"])
+    assert all(tile in tiles["boiler"] for tile, _reach in boiler_water)
+    assert plant["pipe"] in [reach for _tile, reach in boiler_water]
+    # steam: the boiler's outlet and one end of the engine face each other
+    [(steam_tile, steam_reach)] = links("boiler-steam", pieces["boiler"][1], plant["boiler_dir"])
+    engine_ends = links("engine", pieces["engine"][1], plant["engine_dir"])
+    assert all(tile in tiles["engine"] for tile, _reach in engine_ends)
+    assert (steam_reach, steam_tile) in engine_ends
+    # power: one pole's supply area touches both the engine and the lab
+    reach = GD.poles["small-electric-pole"]["supply_area"]
+
+    def covers(pole, covered):
+        px, py = pieces[pole][1]
+        return any(
+            abs(tx + 0.5 - px) <= reach and abs(ty + 0.5 - py) <= reach for tx, ty in covered
+        )
+
+    assert any(covers(p, tiles["engine"]) and covers(p, tiles["lab"]) for p in ("pole0", "pole1"))
+
+
+def test_the_north_facing_plant_is_the_drawing_itself():
+    plant = co.Compiler(terrain=SimMap(water=lake(0)), gd=GD).steam_plant_layout((10, 20))
+    assert plant == {
+        "pump": (10, 20),
+        "pump_dir": 0,
+        "pipe": (10, 21),
+        "boiler": (11, 21),
+        "boiler_dir": 8,
+        "engine": (11, 23),
+        "engine_dir": 0,
+        "poles": [(14, 25), (14, 23)],
+        "lab": (16, 24),
+        "bbox": (10, 20, 9, 8),
+    }
+
+
+def test_a_corner_tile_the_game_could_face_two_ways_is_never_the_pump_site():
+    """The pump turns toward the water by itself; where two directions are
+    valid the game picks, not the player (measured live) - so such a tile is
+    out, however close it is."""
+    water = {(x, y) for x in range(-10, 11) for y in range(-10, 11) if x < 0 or y > 0}
+    assert offshore_pump_directions(water, (0, 0)) == [8, 12]
+    comp = co.Compiler(terrain=SimMap(water=water), gd=GD)
+    comp.pos = (0.5, 0.5)
+    pump, facing = comp._shore_site()
+    assert pump != (0, 0)
+    assert offshore_pump_directions(water, pump) == [facing]
+    assert (pump, facing) == ((0, -1), 12)
+
+
+def test_a_diagonal_coast_has_no_pump_tile_so_the_site_is_a_straight_shore_further_off():
+    """Water touching a tile is not enough: on a staircase coast every land
+    tile has a dry tile inside the 3x2 block in front of it, in every
+    direction. The nearest coast here is such a staircase; the pump goes on
+    the straight shore 40 tiles away instead of on the diagonal one."""
+    staircase = {(x, y) for x in range(-60, 61) for y in range(-60, 61) if x + y < 0}
+    # (the square it is cut from has straight edges, 60 tiles out: further than the lake)
+    assert not any(
+        offshore_pump_directions(staircase, (x, y))
+        for x in range(-50, 51)
+        for y in range(-50, 51)
+        if (x, y) not in staircase
+    )
+    straight = {(x, y + 40) for x, y in lake(8)}
+    water = staircase | straight
+    comp = co.Compiler(terrain=SimMap(water=water), gd=GD)
+    comp.pos = (0.5, 0.5)
+    pump, facing = comp._shore_site()
+    assert (pump, facing) == ((0, 40), 8)
+    assert offshore_pump_directions(water, pump) == [8]
+
+
+def test_no_shore_site_is_a_compile_error_not_a_guess():
+    # a pond too small to face (2x2) and a lake with no free land behind it
+    pond = {(0, 0), (1, 0), (0, 1), (1, 1)}
+    with pytest.raises(co.CompileError, match="3x2 block of water"):
+        co.Compiler(terrain=SimMap(water=pond), gd=GD)._shore_site()
+    water = lake(0)
+    ore = {(x, y): "iron-ore" for x in range(-30, 31) for y in range(-20, 21)}
+    ore = {tile: name for tile, name in ore.items() if tile not in water}
+    comp = co.Compiler(terrain=SimMap(water=water, resources=ore), gd=GD)
+    with pytest.raises(co.CompileError, match="room for a steam plant"):
+        comp._shore_site()
+
+
+def test_the_m3_mission_places_the_pump_facing_the_lake_and_the_engine_turned():
+    """nauvis_like's lake is west of the base: an east shore, a pump facing west."""
+    terrain = SimMap.nauvis_like()
+    mission = co.compile_mission(terrain=terrain, gd=GD, through="M3")
+    placed = {
+        s.params["entity"]: s.params
+        for s in mission.steps
+        if s.kind == "place" and s.milestone == "M3"
+    }
+    pump = placed["offshore-pump"]
+    tile = (math.floor(pump["x"]), math.floor(pump["y"]))
+    assert pump["direction"] == 12
+    assert offshore_pump_directions(terrain.water, tile) == [12]
+    assert placed["boiler"]["direction"] == 4 and placed["steam-engine"]["direction"] == 4
+    # centres of the turned footprints: boiler on (integer, half), engine on halves
+    assert placed["boiler"]["x"] % 1 == 0 and placed["boiler"]["y"] % 1 == 0.5
+    assert placed["steam-engine"]["x"] % 1 == 0.5 and placed["steam-engine"]["y"] % 1 == 0.5
+
+
+def test_power_module_grows_the_plant_away_from_the_water():
+    """From M5 on: more boilers and engines, behind the first plant."""
+    comp = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD)
+    comp.researched.update({"steam-power", "electronics"})
+    comp.power_module(3.0e6)
+    plant = comp.power_plant
+    assert plant["dir"] == 12 and comp.power_capacity >= 3.0e6
+    # (getting the parts by hand places furnaces too; the plant's own steps
+    # carry the "power" tag in their id)
+    placed = [s.params for s in comp.steps if s.kind == "place" and s.id.endswith("-power")]
+    assert placed[0]["entity"] == "offshore-pump" and placed[0]["direction"] == 12
+    first = comp.steam_plant_layout(plant["shore"], plant["dir"])["bbox"]
+    block = {(first[0] + i, first[1] + j) for i in range(first[2]) for j in range(first[3])}
+    seen: set = set()
+    for params in placed[1:]:
+        assert params["entity"] in ("boiler", "steam-engine")
+        covered = set(footprint(GD, params["entity"], params["x"], params["y"]))
+        assert not covered & comp.terrain.water and not covered & block and not covered & seen
+        seen |= covered
+        assert params["x"] > plant["shore"][0]  # the lake is to the west
+    before = plant["next"]
+    comp.power_module(6.0e6)
+    assert comp.power_plant["shore"] == plant["shore"] and comp.power_plant["next"] > before
+
+
 # -- compiled missions --------------------------------------------------------
+
+
+# -- where the character stands ------------------------------------------------
+
+
+def test_a_standing_spot_is_never_inside_a_building():
+    """Live, 2026-12-12 (lab on the seed-424242 map): the boiler at (-33, -27.5)
+    was to be fuelled coming from the coal patch in the east. Three tiles east
+    of the boiler is the steam engine, the walk aimed into it and ended 2.1
+    tiles short, three times."""
+    c = co.Compiler(terrain=SimMap(resources={}, water=set()), gd=GD)
+    c.built = {(x, y) for x in range(-32, -27) for y in range(-29, -26)}  # the engine
+    c.built |= {(x, y) for x in range(-34, -32) for y in range(-29, -26)}  # the boiler
+    c.pos = (102.9, -23.5)
+    c.walk_to(-33.0, -27.5, reach=7.0, tol=2.0, stand_off=3.0)
+    walk = c.steps[-1]
+    spot = (walk.params["x"], walk.params["y"])
+    assert c.can_stand(*spot)
+    assert 3.0 - 1e-6 <= math.hypot(spot[0] + 33.0, spot[1] + 27.5) <= 7.0
+    assert c.pos == spot
+
+
+def test_open_ground_keeps_the_straight_line_spot():
+    c = co.Compiler(terrain=SimMap(resources={}, water=set()), gd=GD)
+    c.pos = (10.0, 0.0)
+    c.walk_to(0.0, 0.0, reach=5.0, stand_off=3.0)
+    assert c.steps[-1].params == {"x": 3.0, "y": 0.0}
+
+
+def test_water_rocks_and_buildings_are_not_standing_ground_but_trees_are():
+    terrain = SimMap(
+        resources={}, water={(0, 0)}, trees={(4, 0): "tree-01"}, rocks={(8, 0): "big-rock"}
+    )
+    c = co.Compiler(terrain=terrain, gd=GD)
+    c.built = {(12, 0)}
+    assert not c.can_stand(0.5, 0.5)
+    assert not c.can_stand(1.2, 0.5)  # the character's box reaches into the water tile
+    assert c.can_stand(1.5, 0.5)
+    assert c.can_stand(4.5, 0.5)
+    assert not c.can_stand(8.5, 0.5)
+    assert not c.can_stand(12.5, 0.5)
+
+
+def test_a_spot_with_no_open_ground_around_falls_back_to_the_straight_line():
+    water = {(x, y) for x in range(-12, 13) for y in range(-12, 13)}
+    c = co.Compiler(terrain=SimMap(resources={}, water=water), gd=GD)
+    c.pos = (20.0, 0.0)
+    assert c.standing_spot((0.0, 0.0), (3.0, 0.0), 3.0, 7.0) == (3.0, 0.0)
+
+
+def test_the_m3_mission_never_walks_to_a_tile_under_something_it_built():
+    mission = co.compile_mission(terrain=SimMap.nauvis_like(), gd=GD, through="M3")
+    built: set[tuple[int, int]] = set()
+    for step in mission.steps:
+        if step.kind == "place":
+            built |= set(
+                footprint(
+                    GD,
+                    step.params["entity"],
+                    step.params["x"],
+                    step.params["y"],
+                    step.params.get("direction", 0),
+                )
+            )
+        elif step.kind == "walk":
+            tile = (math.floor(step.params["x"]), math.floor(step.params["y"]))
+            assert tile not in built, f"{step.id} walks onto a building at {tile}"
 
 
 def test_m1_mission_shape():

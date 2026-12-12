@@ -21,7 +21,13 @@ sys.path.insert(0, str(ROOT))
 from factorio_bot import gamedata  # noqa: E402
 from live import compiler as co  # noqa: E402
 from live.engine import Engine  # noqa: E402
-from live.simworld import SimMap, SimWorld, footprint  # noqa: E402
+from live.simworld import (  # noqa: E402
+    SimMap,
+    SimWorld,
+    footprint,
+    offshore_pump_can_build,
+    offshore_pump_directions,
+)
 
 FIXTURE = ROOT / "tests" / "data" / "map-424242-r200.json.gz"
 GD = gamedata.load()
@@ -103,49 +109,90 @@ def m3_plant():
     return mission, placed
 
 
-def test_the_steam_plant_is_connected_by_the_prototypes_fluid_ports():
-    """Pump -> pipe -> boiler -> engine, by the 2.0.77 connection positions.
-
-    pump (1x1, north): output to the tile south of it. Boiler (3x2) facing
-    south: water ports at the west/east ends of its north row, steam out of
-    the middle of its south side. Engine (3x5 vertical): ports at both ends.
-    The first plan had no pipe and gaps between all three.
-    """
-    _mission, placed = m3_plant()
-    pump = placed["offshore-pump"][0].params
-    pipe = placed["pipe"][0].params
-    boiler = placed["boiler"][0].params
-    engine = placed["steam-engine"][0].params
-    # pump output: one tile south of the pump
-    assert (pipe["x"], pipe["y"]) == (pump["x"], pump["y"] + 1)
-    # boiler turned south (8): west water port is the tile at (cx-2, cy-0.5)
-    assert boiler["direction"] == 8
-    assert (boiler["x"] - 2, boiler["y"] - 0.5) == (pipe["x"], pipe["y"])
-    # boiler steam outlet: the tile at (cx, cy+1.5), which is the engine's
-    # northmost tile (its north port is at (ex, ey-2))
-    assert (boiler["x"], boiler["y"] + 1.5) == (engine["x"], engine["y"] - 2)
+def test_the_site_the_first_live_m3_run_chose_is_one_the_game_refuses():
+    """m3-0090-power: place offshore-pump at (-35.5, -23.5) facing north ->
+    'Cannot build on Sand'. Two water tiles north of the pump was the old
+    rule; the game wants the 3x2 block, and (-35, -25) is sand."""
+    water = real_map().water
+    assert {(-36, -25), (-36, -26)} <= water
+    assert not offshore_pump_can_build(water, (-36, -24), 0)
+    assert offshore_pump_directions(water, (-36, -24)) == []
+    # what the oracle said is buildable right next to it
+    assert offshore_pump_directions(water, (-35, -26)) == [12]
+    assert offshore_pump_directions(water, (-40, -22)) == [0]
+    assert offshore_pump_directions(water, (-39, -33)) == [8, 12]
 
 
-def test_the_steam_plant_stands_on_land_with_water_north_of_the_pump():
+def test_the_pump_stands_where_the_game_lets_it_facing_the_only_way_it_can():
     terrain = real_map()
     _mission, placed = m3_plant()
     pump = placed["offshore-pump"][0].params
     px, py = int(pump["x"] // 1), int(pump["y"] // 1)
     assert (pump["x"], pump["y"]) == (px + 0.5, py + 0.5)  # a 1x1 building
-    assert (px, py - 1) in terrain.water and (px, py - 2) in terrain.water
+    assert offshore_pump_can_build(terrain.water, (px, py), pump["direction"])
+    # The game turns the pump by itself, so the tile must leave it no choice.
+    assert offshore_pump_directions(terrain.water, (px, py)) == [pump["direction"]]
+    # The lake is west of the base on this map.
+    assert ((px, py), pump["direction"]) == ((-35, -26), 12)
+
+
+def test_the_steam_plant_is_the_layout_turned_to_the_pump_and_stands_on_free_land():
+    """Every M3 building is where steam_plant_layout says, with the centre of
+    its *turned* footprint in the step (test_compiler.py checks, for all four
+    directions, that this layout joins up by the prototypes' fluid ports)."""
+    terrain = real_map()
+    _mission, placed = m3_plant()
+    pump = placed["offshore-pump"][0].params
+    tile = (int(pump["x"] // 1), int(pump["y"] // 1))
+    plant = co.Compiler(terrain=terrain, gd=GD).steam_plant_layout(tile, pump["direction"])
+    want = {
+        "offshore-pump": [(plant["pump"], plant["pump_dir"])],
+        "pipe": [(plant["pipe"], 0)],
+        "boiler": [(plant["boiler"], plant["boiler_dir"])],
+        "steam-engine": [(plant["engine"], plant["engine_dir"])],
+        "lab": [(plant["lab"], 0)],
+        "small-electric-pole": [(t, 0) for t in plant["poles"]],
+    }
+    x0, y0, w, h = plant["bbox"]
     seen: set = set()
-    for name in ("offshore-pump", "pipe", "boiler", "steam-engine", "lab", "small-electric-pole"):
-        for step in placed[name]:
-            tiles = set(footprint(GD, name, step.params["x"], step.params["y"]))
+    for name, pieces in want.items():
+        assert len(placed[name]) == len(pieces)
+        for step, (top_left, facing) in zip(placed[name], pieces, strict=True):
+            params = step.params
+            assert params["direction"] == facing
+            assert (params["x"], params["y"]) == GD.entity_center(name, *top_left, facing)
+            tiles = set(footprint(GD, name, params["x"], params["y"], facing))
             assert not (tiles & terrain.water), f"{step.id} is in the water"
+            assert not (tiles & set(terrain.resources)), f"{step.id} is on ore"
             assert not (tiles & seen), f"{step.id} overlaps another building"
+            assert all(x0 <= x < x0 + w and y0 <= y < y0 + h for x, y in tiles)
             seen |= tiles
+    # west-facing pump: the boiler stands 2x3 and the engine lies 5x3
+    assert placed["boiler"][0].params["direction"] == 4
+    assert placed["steam-engine"][0].params["direction"] == 4
+    assert len({x for x, _y in footprint(GD, "boiler", *xy(placed["boiler"][0]), 4)}) == 2
+    assert (
+        len({x for x, _y in footprint(GD, "steam-engine", *xy(placed["steam-engine"][0]), 4)}) == 5
+    )
+
+
+def test_m3_runs_in_the_simulator_on_the_real_map():
+    """The offline model accepts the plant where it stands (it refuses a pump
+    that does not face 3x2 of water, and turned footprints that overlap)."""
+    mission = compile_real("M3")
+    world = SimWorld(gd=GD, sim_map=real_map(), inventory=dict(START))
+    engine = Engine(world, log=lambda *_: None, clock=lambda: world.time, sleep=world.advance)
+    report = engine.run(mission)
+    bad = [(r.step_id, r.detail) for r in report.results if r.status not in ("verified", "skipped")]
+    assert not bad, bad[:5]
+    assert world.nominal_power() >= 900_000 and "automation" in world.researched
 
 
 def test_one_pole_powers_both_the_engine_and_the_lab():
     _mission, placed = m3_plant()
     reach = GD.poles["small-electric-pole"]["supply_area"]
-    engine = set(footprint(GD, "steam-engine", *xy(placed["steam-engine"][0])))
+    engine_step = placed["steam-engine"][0]
+    engine = set(footprint(GD, "steam-engine", *xy(engine_step), engine_step.params["direction"]))
     lab = set(footprint(GD, "lab", *xy(placed["lab"][0])))
 
     def covers(pole, tiles):

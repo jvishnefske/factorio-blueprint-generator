@@ -7,6 +7,7 @@ drill, 50 rocket parts per rocket), and against the rules that bit a live run
 construction-robotics).
 """
 
+import json
 import sys
 from pathlib import Path
 
@@ -199,19 +200,132 @@ def test_drill_cannot_be_placed_off_its_resource():
     )
 
 
-def test_offshore_pump_must_touch_water():
-    world = sw.SimWorld(inventory={"offshore-pump": 2})
+def test_offshore_pump_must_face_a_3x2_block_of_water():
+    world = sw.SimWorld(inventory={"offshore-pump": 3})
     clear(world, -6, -6, 6, 6)
     # The pump sits on a 1x1 grid (the prototype's own tile size), so its
     # center is a tile center.
     assert GD.entity_size("offshore-pump") == (1, 1)
-    assert "must touch water" in act(world, "place", entity="offshore-pump", x=2.5, y=2.5)
+    assert "to be water" in act(world, "place", entity="offshore-pump", x=2.5, y=2.5)
+    # The model lake's east shore: land east of x = -55, water rows -10..11.
     shore = max(sorted(world.map.water))
-    center = GD.entity_center("offshore-pump", shore[0] + 1, shore[1])
-    world.x, world.y = center
+    assert shore == (-55, 11)
+    world.x, world.y = shore[0] + 1.5, shore[1] - 0.5
+    # Touching the water is not enough: the lake's last row has land south of
+    # it, so the 3-wide block in front of the pump is not all water...
+    corner = act(world, "place", entity="offshore-pump", x=-53.5, y=11.5, direction=12)
+    assert "facing west" in corner and "(-55, 12)" in corner
+    # ...and one row up the pump has to face the lake, not north along the shore.
+    assert "facing north" in act(world, "place", entity="offshore-pump", x=-53.5, y=10.5)
+    assert world.inventory["offshore-pump"] == 3  # a refused placement costs nothing
     assert "placed offshore-pump" in act(
-        world, "place", entity="offshore-pump", x=center[0], y=center[1]
+        world, "place", entity="offshore-pump", x=-53.5, y=10.5, direction=12
     )
+
+
+def pump_truth():
+    """What the real game answered (tests/data/offshore-pump-rule-2.0.77.json)."""
+    raw = json.loads((ROOT / "tests" / "data" / "offshore-pump-rule-2.0.77.json").read_text())
+    water = {(x, y) for x, y in raw["water"]}
+    return raw, water
+
+
+def test_the_pump_rule_reproduces_the_games_own_answer_on_the_real_lake():
+    """Every tile and direction of the oracle's window, against can_place_entity.
+
+    The window is 27x41 tiles of the seed-424242 lake; the fixture keeps the
+    answers for its interior (a pump on the border looks at tiles the dump
+    did not cover).
+    """
+    raw, water = pump_truth()
+    x0, y0, x1, y1 = raw["interior"]
+    predicted = {
+        (x, y, d)
+        for x in range(x0, x1 + 1)
+        for y in range(y0, y1 + 1)
+        for d in sw.offshore_pump_directions(water, (x, y))
+    }
+    truth = {(x, y, d) for x, y, d in raw["ok"]}
+    assert len(truth) == 22 and {d for _x, _y, d in truth} == {0, 8, 12}
+    assert predicted == truth
+
+
+def test_the_pump_rule_is_the_3x2_block_in_front_turned_with_the_pump():
+    assert sw.offshore_pump_water_tiles((0, 0), 0) == [
+        (-1, -1),
+        (0, -1),
+        (1, -1),
+        (-1, -2),
+        (0, -2),
+        (1, -2),
+    ]
+    for direction, (fx, fy) in sw.FACING.items():
+        tiles = set(sw.offshore_pump_water_tiles((10, 20), direction))
+        sx, sy = -fy, fx  # across the facing
+        assert tiles == {
+            (10 + k * fx + j * sx, 20 + k * fy + j * sy) for k in (1, 2) for j in (-1, 0, 1)
+        }
+        assert sw.offshore_pump_can_build(tiles, (10, 20), direction)
+        assert sw.offshore_pump_directions(tiles, (10, 20)) == [direction]
+        # one dry tile anywhere in the block, or a pump standing in water: no
+        assert not any(sw.offshore_pump_can_build(tiles - {t}, (10, 20), direction) for t in tiles)
+        assert not sw.offshore_pump_can_build(tiles | {(10, 20)}, (10, 20), direction)
+    assert not sw.offshore_pump_can_build({(0, -1)}, (0, 0), 2)  # not a direction
+
+
+def test_simworld_refuses_the_pump_the_game_refused_live():
+    """m3-0090-power of the first M3 run: 'Cannot build on Sand'.
+
+    The old planner put the pump on (-36, -24) facing north because the two
+    tiles north of it are water; the game wants all six, and (-35, -25) is
+    sand. One tile over the same lake takes a pump facing west.
+    """
+    _raw, water = pump_truth()
+    assert {(-36, -25), (-36, -26)} <= water and (-35, -25) not in water
+    world = sw.SimWorld(sim_map=sw.SimMap(water=set(water)), inventory={"offshore-pump": 1})
+    world.x, world.y = -31.0, -24.0
+    refused = act(world, "place", entity="offshore-pump", x=-35.5, y=-23.5, direction=0)
+    assert "facing north" in refused and "(-35, -25)" in refused
+    assert world.inventory["offshore-pump"] == 1 and not world.entities
+    assert "to be water" in act(world, "place", entity="offshore-pump", x=-34.5, y=-25.5)
+    assert "placed offshore-pump" in act(
+        world, "place", entity="offshore-pump", x=-34.5, y=-25.5, direction=12
+    )
+
+
+def test_a_turned_boiler_and_engine_occupy_the_turned_footprint():
+    """What the game does with one R press, measured live: a boiler stands 2
+    wide and 3 tall centred on (integer, half); an engine lies 5 wide, 3 tall."""
+    assert GD.entity_size("boiler", 4) == GD.entity_size("boiler", 12) == (2, 3)
+    assert GD.entity_size("boiler", 8) == GD.entity_size("boiler") == (3, 2)
+    assert GD.entity_size("steam-engine", 4) == (5, 3)
+    assert GD.entity_center("boiler", -33, -33, 4) == (-32.0, -31.5)
+    assert GD.entity_center("steam-engine", -32, -29, 4) == (-29.5, -27.5)
+    boiler = sw.footprint(GD, "boiler", -32.0, -31.5, 4)
+    assert sorted(boiler) == [(x, y) for x in (-33, -32) for y in (-33, -32, -31)]
+    assert sorted(sw.footprint(GD, "boiler", -32.0, -31.5, 12)) == sorted(boiler)
+    engine = sw.footprint(GD, "steam-engine", -29.5, -27.5, 4)
+    assert sorted(engine) == [(x, y) for x in range(-32, -27) for y in range(-29, -26)]
+    assert len(sw.footprint(GD, "lab", 1.5, 1.5, 4)) == 9  # square: nothing to turn
+    with pytest.raises(ValueError, match="off its 3x2 grid"):
+        sw.footprint(GD, "boiler", -32.0, -31.5, 0)
+
+    world = sw.SimWorld(
+        sim_map=sw.SimMap(), inventory={"boiler": 1, "steam-engine": 1, "wooden-chest": 2}
+    )
+    world.x, world.y = 4.0, 4.0
+    assert "placed boiler" in act(world, "place", entity="boiler", x=1.0, y=1.5, direction=4)
+    assert world.occupied().keys() == {(x, y) for x in (0, 1) for y in (0, 1, 2)}
+    # (1, 2) is under the turned boiler; (2, 0) would be under an unturned one.
+    assert "boiler already occupies (1, 2)" in act(
+        world, "place", entity="wooden-chest", x=1.5, y=2.5
+    )
+    assert "placed wooden-chest" in act(world, "place", entity="wooden-chest", x=2.5, y=0.5)
+    assert "placed steam-engine" in act(
+        world, "place", entity="steam-engine", x=5.5, y=2.5, direction=4
+    )
+    engine_tiles = {t for t, e in world.occupied().items() if e.name == "steam-engine"}
+    assert engine_tiles == {(x, y) for x in range(3, 8) for y in (1, 2, 3)}
 
 
 def test_rotate_mine_back_and_inventory_recovery():
@@ -320,14 +434,18 @@ def test_steam_chain_makes_900kw_per_engine():
     world = sw.SimWorld(inventory={"offshore-pump": 1, "boiler": 1, "steam-engine": 1, "coal": 50})
     shore = max(sorted(world.map.water))
     clear(world, shore[0], shore[1] - 4, shore[0] + 20, shore[1] + 4)
-    for name, tile in (
-        ("offshore-pump", (shore[0] + 1, shore[1])),
-        ("boiler", (shore[0] + 4, shore[1])),
-        ("steam-engine", (shore[0] + 8, shore[1])),
+    # The lake is west of this shore, so the pump faces west (12), one row in
+    # from the lake's corner where all three tiles in front of it are water.
+    for name, tile, facing in (
+        ("offshore-pump", (shore[0] + 1, shore[1] - 1), 12),
+        ("boiler", (shore[0] + 4, shore[1]), 0),
+        ("steam-engine", (shore[0] + 8, shore[1]), 0),
     ):
         center = GD.entity_center(name, *tile)
         world.x, world.y = center
-        assert "placed" in act(world, "place", entity=name, x=center[0], y=center[1])
+        assert "placed" in act(
+            world, "place", entity=name, x=center[0], y=center[1], direction=facing
+        )
     boiler = GD.entity_center("boiler", shore[0] + 4, shore[1])
     act(world, "insert", x=boiler[0], y=boiler[1], item="coal", count=50)
     world.advance(10)

@@ -112,6 +112,11 @@ def test_entity_table_has_footprints_and_placing_items():
     assert gd.entity_size("lab") == (3, 3)
     assert gd.entity_size("transport-belt") == (1, 1)
     assert gd.entity_size("character") == (1, 1)  # not placeable: default
+    # Facing east or west the footprint turns with the entity.
+    assert gd.entity_size("boiler", 4) == gd.entity_size("boiler", 12) == (2, 3)
+    assert gd.entity_size("boiler", 8) == (3, 2)
+    assert gd.entity_size("steam-engine", 4) == (5, 3)
+    assert gd.entity_size("lab", 4) == (3, 3)
     chest = gd.entities["wooden-chest"]
     assert chest.inventory_size == 16
     drill = gd.entities["burner-mining-drill"]
@@ -150,6 +155,9 @@ def test_entity_center_follows_footprint_parity():
     # 2x2: center on a tile corner. 3x2 boiler: x on a tile center, y on a corner.
     assert gd.entity_center("stone-furnace", 10, 4) == (11.0, 5.0)
     assert gd.entity_center("boiler", 10, 4) == (11.5, 5.0)
+    assert gd.entity_center("boiler", 10, 4, 8) == (11.5, 5.0)
+    assert gd.entity_center("boiler", 10, 4, 4) == (11.0, 5.5)  # 2 wide, 3 tall
+    assert gd.entity_center("steam-engine", 10, 4, 4) == (12.5, 5.5)  # 5 wide, 3 tall
     assert gd.entity_center("lab", 10, 4) == (11.5, 5.5)
     assert gd.entity_center("transport-belt", 10, 4) == (10.5, 4.5)
     assert gd.entity_center("rocket-silo", 0, 0) == (4.5, 4.5)

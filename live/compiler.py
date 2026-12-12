@@ -43,7 +43,7 @@ from factorio_bot import gamedata, layout, lp, solver, techstate
 from factorio_bot.blueprint import Entity, assemble, encode
 from factorio_bot.gamedata import GameData
 from live import mission as m
-from live.simworld import SimMap
+from live.simworld import FACING, FACING_NAME, SimMap, offshore_pump_directions, rotate_offset
 
 # What the character can get out of the ground by hand, and what only a
 # furnace can make. handcraft() stops recursing at both.
@@ -284,7 +284,7 @@ def _is_furnace(gd: GameData, name: str) -> bool:
 
 def _entity_tiles(gd: GameData, ent: Entity) -> list[tuple[int, int]]:
     """Footprint tiles of a blueprint entity, in its own blueprint coordinates."""
-    w, h = gd.entity_size(ent.name)
+    w, h = gd.entity_size(ent.name, ent.direction)
     x0 = int(math.floor(ent.x - w / 2 + 1e-6))
     y0 = int(math.floor(ent.y - h / 2 + 1e-6))
     return [(x0 + i, y0 + j) for i in range(w) for j in range(h)]
@@ -403,6 +403,8 @@ class Compiler:
         # silo), so the power plant can be sized for the whole base.
         self.extra_watts = 0.0
         self._supply_depth = 0
+        # Tiles under buildings this mission has placed: nobody can stand there.
+        self.built: set[tuple[int, int]] = set()
 
     # -- step emission helpers -------------------------------------------
 
@@ -444,8 +446,9 @@ class Compiler:
             ux, uy = 1.0, 0.0
         else:
             ux, uy = (self.pos[0] - x) / dist, (self.pos[1] - y) / dist
-        tx = round(x + ux * stand_off, 2)
-        ty = round(y + uy * stand_off, 2)
+        tx, ty = self.standing_spot(
+            (x, y), (round(x + ux * stand_off, 2), round(y + uy * stand_off, 2)), stand_off, reach
+        )
         self.emit(
             "walk",
             {"x": tx, "y": ty},
@@ -453,6 +456,63 @@ class Compiler:
             timeout=240.0,
         )
         self.pos = (tx, ty)
+
+    #: Half the character's collision box plus a little: a standing spot needs
+    #: this much free ground on every side.
+    STAND_MARGIN = 0.3
+
+    def can_stand(self, x: float, y: float) -> bool:
+        """Is (x, y) ground the character can be on: no water, building or rock?
+
+        Trees do not count. A trunk is a fifth of a tile wide and the walker
+        slips between two neighbours (live/livenav.py), while in a forest
+        every tile has one - ruling them out would leave nowhere to stand.
+        """
+        margin = self.STAND_MARGIN
+        for cx in {math.floor(x - margin), math.floor(x + margin)}:
+            for cy in {math.floor(y - margin), math.floor(y + margin)}:
+                tile = (cx, cy)
+                if tile in self.built or tile in self.terrain.water or tile in self.terrain.rocks:
+                    return False
+        return True
+
+    def standing_spot(
+        self,
+        target: tuple[float, float],
+        wanted: tuple[float, float],
+        stand_off: float,
+        reach: float,
+    ) -> tuple[float, float]:
+        """Where to stand to act on `target`: `wanted` if that is open ground.
+
+        `wanted` is the point `stand_off` from the target on the line back to
+        where the character is. Nothing guaranteed it was ground: live
+        (2026-12-12) the spot for fuelling the boiler, approached from the
+        east, was *inside* the steam engine next to it, and the walk ended
+        2.1 tiles short three times. When the wanted point is taken, the
+        open point nearest to it that is still between `stand_off` and
+        `reach` from the target is used instead. With no open point at all
+        the wanted one stands: the walker then stops at the nearest ground it
+        finds, which is what every walk did before.
+        """
+        if self.can_stand(*wanted):
+            return wanted
+        best: tuple[float, tuple[float, float]] | None = None
+        rings = max(1, int((reach - 0.5 - stand_off) / 0.5) + 1)
+        for ring in range(rings):
+            radius = stand_off + 0.5 * ring
+            for turn in range(24):
+                angle = math.tau * turn / 24
+                spot = (
+                    round(target[0] + radius * math.cos(angle), 2),
+                    round(target[1] + radius * math.sin(angle), 2),
+                )
+                if not self.can_stand(*spot):
+                    continue
+                cost = math.hypot(spot[0] - wanted[0], spot[1] - wanted[1])
+                if best is None or cost < best[0]:
+                    best = (cost, spot)
+        return wanted if best is None else best[1]
 
     def checkpoint(self, name: str, expect: list[m.Condition]) -> None:
         self.emit("checkpoint", {"name": name}, expect, retries=0, tag="checkpoint")
@@ -528,9 +588,14 @@ class Compiler:
         recipe: str | None = None,
         tag: str = "place",
     ) -> tuple[float, float]:
-        cx, cy = self.gd.entity_center(entity, tile[0], tile[1])
+        """Place `entity` with its top-left footprint tile on `tile`.
+
+        The footprint is the one the entity has facing `direction` (a boiler
+        turned east is 2x3, not 3x2), and the step's x/y are its true center.
+        """
+        cx, cy = self.gd.entity_center(entity, tile[0], tile[1], direction)
         item = self.gd.entities[entity].item if entity in self.gd.entities else entity
-        w, h = self.gd.entity_size(entity)
+        w, h = self.gd.entity_size(entity, direction)
         # Stand well clear and arrive accurately: the walk's tolerance has to
         # be smaller than the stand-off, or the character can end up on the
         # build site anyway (its collision then blocks the placement).
@@ -552,6 +617,7 @@ class Compiler:
             timeout=60.0,
         )
         self.stock[item] = max(0, self.stock.get(item, 0) - 1)
+        self.built.update((tile[0] + i, tile[1] + j) for i in range(w) for j in range(h))
         if recipe is not None:
             self.set_recipe((cx, cy), recipe)
         return (cx, cy)
@@ -1184,7 +1250,7 @@ class Compiler:
         self.researched.add("electronics")
 
         # Power: pump on the shore, a pipe, boiler, engine. Coal by hand for now.
-        plant = self.steam_plant_layout(self._shore_site())
+        plant = self.steam_plant_layout(*self._shore_site())
         kit = {
             "offshore-pump": 1,
             "pipe": 1,
@@ -1193,16 +1259,22 @@ class Compiler:
             "small-electric-pole": len(plant["poles"]),
         }
         self.supply(kit)
-        pump = self.place("offshore-pump", plant["pump"], tag="power")
+        pump = self.place("offshore-pump", plant["pump"], direction=plant["pump_dir"], tag="power")
         self.place("pipe", plant["pipe"], tag="power")
         boiler = self.place("boiler", plant["boiler"], direction=plant["boiler_dir"], tag="power")
-        self.place("steam-engine", plant["engine"], tag="power")
-        shore = plant["pump"]
-        self.power_plant = {"shore": shore, "next_x": plant["lab"][0] + 5, "pump": pump}
+        self.place("steam-engine", plant["engine"], direction=plant["engine_dir"], tag="power")
+        self.power_plant = {
+            "shore": plant["pump"],
+            "dir": plant["pump_dir"],
+            "pump": pump,
+            "next": self.STEAM_PLANT_H + 1,
+        }
         self.power_capacity = self.gd.generator_power("steam-engine")
         self.ensure_fuel(40)
         self.insert(boiler, FUEL, 40)
-        self.notes.append(f"steam plant at {pump}, boiler {boiler}")
+        self.notes.append(
+            f"steam plant at {pump} facing {FACING_NAME[plant['pump_dir']]}, boiler {boiler}"
+        )
 
         # The lab: crafting one is what triggers the red science pack tech.
         self.supply({"lab": 1})
@@ -1223,48 +1295,92 @@ class Compiler:
             [m.researched("automation"), m.researched("electric-mining-drill")],
         )
 
-    #: Footprint of the first steam plant relative to the pump tile (0, 0),
-    #: which has water to its north: everything else is south and east of it.
+    #: The first steam plant, drawn for a pump on tile (0, 0) that faces north
+    #: (water north of it): name -> (top-left dx, dy, width, height). The rest
+    #: of the plant is south and east of the pump; steam_plant_layout() turns
+    #: this one drawing about the pump tile to face whichever side the water
+    #: is on.
+    STEAM_PLANT = {
+        "pump": (0, 0, 1, 1),
+        "pipe": (0, 1, 1, 1),
+        "boiler": (1, 1, 3, 2),  # tiles x+1..x+3, y+1..y+2, turned south
+        "engine": (1, 3, 3, 5),  # tiles x+1..x+3, y+3..y+7, vertical
+        "pole-engine": (4, 5, 1, 1),
+        "pole-boiler": (4, 3, 1, 1),
+        "lab": (6, 4, 3, 3),  # tiles x+6..x+8, y+4..y+6
+    }
+    #: Bounding box of that drawing: 9 tiles along the shore, 8 away from it.
     STEAM_PLANT_W = 9
     STEAM_PLANT_H = 8
 
-    def _shore_site(self) -> tuple[int, int]:
-        """The pump tile of a steam plant: land, water to the north, room south.
+    def _plant_block(
+        self, pump: tuple[int, int], direction: int, block: tuple[int, int, int, int]
+    ) -> tuple[int, int, int, int]:
+        """A rectangle of the north-facing drawing, turned to face `direction`.
 
-        The offshore pump is a 1x1 building on a ground tile that needs water
-        on the tile it faces (and the one beyond); with the default rotation it
-        faces north and hands its water to the tile south of it. So the plant
-        hangs south of a north shore, and the whole block has to be land that
-        nobody else has claimed.
+        Returns (x0, y0, w, h) in map tiles. Turning a rectangle a quarter
+        swaps its sides and moves its top-left corner, which is why the pieces
+        are turned as whole footprints and not as single tiles.
+        """
+        dx, dy, w, h = block
+        ax, ay = rotate_offset(dx, dy, direction)
+        bx, by = rotate_offset(dx + w - 1, dy + h - 1, direction)
+        return (
+            pump[0] + min(ax, bx),
+            pump[1] + min(ay, by),
+            abs(ax - bx) + 1,
+            abs(ay - by) + 1,
+        )
+
+    def _shore_site(self) -> tuple[tuple[int, int], int]:
+        """Where the steam plant's pump goes: (pump tile, direction it faces).
+
+        The game's rule (simworld.offshore_pump_water_tiles): the pump stands
+        on a ground tile and the 3-wide, 2-deep block of tiles in front of it
+        is all water, in any of the four directions. Its output is on the
+        opposite side, so the plant hangs off the back of the pump and that
+        whole block has to be land nobody else has claimed. Nearest such site
+        to where the character is wins.
+
+        The player does not get to choose which way the pump faces: the game
+        turns it toward the water by itself, and on a corner tile where two
+        directions satisfy the rule it picked one of them whatever was pressed
+        (measured live on (-39, -33) of the seed-424242 map: valid facing both
+        south and west, always built facing west). So a tile only counts when
+        exactly one direction is valid - then the game's choice is ours.
         """
         water = self.terrain.water
-        candidates = sorted(
-            (t for t in water if (t[0], t[1] + 1) not in water),
-            key=lambda t: (t[0] - self.pos[0]) ** 2 + (t[1] - self.pos[1]) ** 2,
-        )
-        for wx, wy in candidates:
-            pump = (wx, wy + 1)
-            if (wx, wy - 1) not in water:
-                continue  # one row of water is a pond's edge, not a shore
-            if not self.sites.is_free(
-                pump[0], pump[1], self.STEAM_PLANT_W, self.STEAM_PLANT_H, avoid_resources=True
-            ):
-                continue
-            self.sites.reserve_tiles(
-                (pump[0] + i, pump[1] + j)
-                for i in range(self.STEAM_PLANT_W)
-                for j in range(self.STEAM_PLANT_H)
+        candidates = []
+        for wx, wy in water:
+            for direction, (fx, fy) in FACING.items():
+                tile = (wx - fx, wy - fy)
+                if offshore_pump_directions(water, tile) == [direction]:
+                    dist = (tile[0] + 0.5 - self.pos[0]) ** 2 + (tile[1] + 0.5 - self.pos[1]) ** 2
+                    candidates.append((dist, tile, direction))
+        for _dist, pump, direction in sorted(candidates):
+            block = self._plant_block(
+                pump, direction, (0, 0, self.STEAM_PLANT_W, self.STEAM_PLANT_H)
             )
-            self.clear_block(pump[0], pump[1], self.STEAM_PLANT_W, self.STEAM_PLANT_H)
-            return pump
-        raise CompileError("no north shore with room for a steam plant south of it")
+            if not self.sites.is_free(*block, avoid_resources=True):
+                continue
+            x0, y0, w, h = block
+            self.sites.reserve_tiles((x0 + i, y0 + j) for i in range(w) for j in range(h))
+            self.clear_block(x0, y0, w, h)
+            return pump, direction
+        raise CompileError(
+            "no shore where an offshore pump faces a 3x2 block of water "
+            "with room for a steam plant behind it"
+        )
 
-    def steam_plant_layout(self, pump: tuple[int, int]) -> dict:
+    def steam_plant_layout(self, pump: tuple[int, int], direction: int = 0) -> dict:
         """Where every piece of the first steam plant goes, as top-left tiles.
 
-        Derived from the prototypes' fluid connections (2.0.77), not from how
-        the pieces look side by side - the first plan put pump, boiler and
-        engine in a row with gaps and no pipe, which connects nothing:
+        `direction` is the side of the pump the water is on (0 north, 4 east,
+        8 south, 12 west). The plant is drawn once, for a pump facing north,
+        and turned about the pump tile; the drawing is derived from the
+        prototypes' fluid connections (2.0.77), not from how the pieces look
+        side by side - the first plan put pump, boiler and engine in a row
+        with gaps and no pipe, which connects nothing:
 
         - pump (1x1, facing north): output on its south side;
         - a pipe on the tile south of the pump turns the water east;
@@ -1274,16 +1390,30 @@ class Compiler:
         - steam engine (3x5, vertical) directly south of the boiler: its north
           connection is the tile under the boiler's steam outlet;
         - a pole beside the engine whose supply area also reaches the lab.
+
+        Turned a quarter, the boiler stands 2x3 and the engine lies 5x3, so
+        the tiles returned are the top-left corners of the *turned*
+        footprints; ``boiler_dir`` and ``engine_dir`` are what to place them
+        with (the engine is symmetric: 0 is vertical, 4 horizontal). ``bbox``
+        is the (x0, y0, w, h) of the whole plant.
         """
-        px, py = pump
+        at = {
+            name: self._plant_block(pump, direction, block)[:2]
+            for name, block in self.STEAM_PLANT.items()
+        }
         return {
-            "pump": (px, py),
-            "pipe": (px, py + 1),
-            "boiler": (px + 1, py + 1),  # tiles x+1..x+3, y+1..y+2
-            "boiler_dir": 8,
-            "engine": (px + 1, py + 3),  # tiles x+1..x+3, y+3..y+7
-            "poles": [(px + 4, py + 5), (px + 4, py + 3)],
-            "lab": (px + 6, py + 4),  # tiles x+6..x+8, y+4..y+6
+            "pump": at["pump"],
+            "pump_dir": direction,
+            "pipe": at["pipe"],
+            "boiler": at["boiler"],
+            "boiler_dir": (8 + direction) % 16,
+            "engine": at["engine"],
+            "engine_dir": direction % 8,
+            "poles": [at["pole-engine"], at["pole-boiler"]],
+            "lab": at["lab"],
+            "bbox": self._plant_block(
+                pump, direction, (0, 0, self.STEAM_PLANT_W, self.STEAM_PLANT_H)
+            ),
         }
 
     # -- modules: a blueprint's worth of entities with a home on the map ---
@@ -1593,22 +1723,29 @@ class Compiler:
         self.acquire({"boiler": boilers, "steam-engine": engines})
         if self.power_plant is None:
             self.acquire({"offshore-pump": 1})
-            shore = self._shore_site()
-            pump = self.place("offshore-pump", shore, connected=True, tag="power")
-            self.power_plant = {"shore": shore, "next_x": shore[0] + 3, "pump": pump}
+            shore, facing = self._shore_site()
+            pump = self.place("offshore-pump", shore, direction=facing, connected=True, tag="power")
+            self.power_plant = {
+                "shore": shore,
+                "dir": facing,
+                "pump": pump,
+                "next": self.STEAM_PLANT_H + 1,
+            }
+        # Extensions go behind the first plant, further from the water: the
+        # shore is in front of the pump in whichever direction it faces, and
+        # the site book never hands out water or the first plant's own block.
         shore = self.power_plant["shore"]
-        x = self.power_plant["next_x"]
-        for _ in range(boilers):
-            tile = self.sites.reserve(3, 2, near=(x, shore[1]))
-            self.clear_block(tile[0], tile[1], 3, 2)
-            self.place("boiler", tile, connected=True, tag="power")
-            x = max(x, tile[0]) + 4
-        for _ in range(engines):
-            tile = self.sites.reserve(3, 5, near=(x, shore[1]))
-            self.clear_block(tile[0], tile[1], 3, 5)
-            self.place("steam-engine", tile, connected=True, tag="power")
-            x = max(x, tile[0]) + 4
-        self.power_plant["next_x"] = x
+        ax, ay = rotate_offset(0, 1, self.power_plant["dir"])
+        depth = self.power_plant["next"]
+        for name, count in (("boiler", boilers), ("steam-engine", engines)):
+            w, h = self.gd.entity_size(name)
+            for _ in range(count):
+                tile = self.sites.reserve(w, h, near=(shore[0] + ax * depth, shore[1] + ay * depth))
+                self.clear_block(tile[0], tile[1], w, h)
+                self.place(name, tile, connected=True, tag="power")
+                behind = (tile[0] - shore[0]) * ax + (tile[1] - shore[1]) * ay
+                depth = max(depth, behind) + 4
+        self.power_plant["next"] = depth
         self.power_capacity = have + engines * per_engine
         # Boilers burn 0.45 coal/s per 1.8 MW; burner furnaces burn more, so
         # keep the coal drills ahead of the plant with a margin.
