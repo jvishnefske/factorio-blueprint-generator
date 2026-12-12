@@ -17,8 +17,9 @@ tested without a display; only `ClipboardOwner` needs X. python-xlib is
 imported lazily for the same reason (it comes from the nix shell, not the
 repo venv).
 
-Usage (CLI, serves until killed or stdin closes):
+Usage (CLI, serves until killed):
     python live/xclip.py :97 --text-file bp.txt
+    python live/xclip.py < bp.txt     # display found, text read from stdin
 """
 
 from __future__ import annotations
@@ -29,6 +30,9 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+
+if __package__ in (None, ""):  # run as `python live/xclip.py`: make `live.` importable
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 # Above this, a requestor would have to be served with the INCR protocol,
 # which is not implemented; refusing is better than truncating a blueprint.
@@ -242,17 +246,32 @@ class ClipboardOwner:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="own the X CLIPBOARD with a fixed string")
-    ap.add_argument("display", help="X display, e.g. :97")
+    ap.add_argument(
+        "display", nargs="?", help="X display, e.g. :97 (default: the bot's running Xvfb)"
+    )
     ap.add_argument("--text", help="text to serve")
-    ap.add_argument("--text-file", help="file holding the text to serve ('-' = stdin)")
+    ap.add_argument(
+        "--text-file", help="file holding the text to serve ('-' = stdin; default when piped)"
+    )
     args = ap.parse_args(argv)
     if args.text_file:
         text = sys.stdin.read() if args.text_file == "-" else Path(args.text_file).read_text()
     elif args.text is not None:
         text = args.text
+    elif not sys.stdin.isatty():
+        text = sys.stdin.read()
     else:
-        ap.error("one of --text/--text-file is required")
+        ap.error("no text: pass --text/--text-file or pipe it on stdin")
     text = text.rstrip("\n")
+    if args.display is None:
+        from live.xdisplay import describe, find_display
+
+        try:
+            choice = find_display()
+        except RuntimeError as e:
+            ap.error(str(e))
+        print(describe(choice), flush=True)
+        args.display = choice.display
     with ClipboardOwner(args.display, text) as owner:
         print(f"owning CLIPBOARD on {args.display}: {len(owner.data)} bytes", flush=True)
         try:
