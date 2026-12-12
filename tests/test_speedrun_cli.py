@@ -184,15 +184,6 @@ def test_recorder_observer_puts_step_and_milestone_on_the_status_line():
     assert rec.lines[-1] == {"step": "m2-0025-walk walk(x=1)", "milestone": "M2 (reached M1)"}
 
 
-def test_milestones_in_reads_the_written_report(tmp_path):
-    report = tmp_path / "report.json"
-    assert speedrun.milestones_in(report) == 0
-    report.write_text('{"milestones_reached": ["M1", "M2"]}')
-    assert speedrun.milestones_in(report) == 2
-    report.write_text("not json")
-    assert speedrun.milestones_in(report) == 0
-
-
 # -- the optional OpenCV cross-check ------------------------------------------------
 
 

@@ -5,6 +5,7 @@ the one test that encodes a real video is skipped where ffmpeg is missing.
 """
 
 import json
+import os
 import struct
 import subprocess
 import sys
@@ -64,20 +65,9 @@ def test_ffmpeg_gets_an_environment_without_ld_library_path(monkeypatch):
     assert "LD_LIBRARY_PATH" not in env and "PATH" in env
 
 
-def test_timelapse_is_about_a_minute_per_milestone():
-    assert video.timelapse_speedup(3600.0, 1) == pytest.approx(60.0)
-    assert video.timelapse_speedup(3600.0, 3) == pytest.approx(20.0)
-    assert video.timelapse_speedup(3600.0, 0) == pytest.approx(60.0)  # none reached: one minute
-    assert video.timelapse_speedup(20.0, 1) == 1.0  # never slower than real time
-
-
-def test_timelapse_command_joins_the_parts_of_a_resumed_run(tmp_path):
-    one = video.timelapse_cmd("ffmpeg", [tmp_path / "run.mp4"], tmp_path / "t.mp4", 9.5)
-    assert "[0:v]setpts=PTS/9.5000[v]" in one
-    parts = [tmp_path / "run.mp4", tmp_path / "run-part2.mp4"]
-    two = video.timelapse_cmd("ffmpeg", parts, tmp_path / "t.mp4", 4.0)
-    assert "[0:v][1:v]concat=n=2:v=1:a=0,setpts=PTS/4.0000[v]" in two
-    assert two.count("-i") == 2 and "yuv420p" in two
+def test_there_is_no_second_video_format():
+    """One real-time encode is the only video; the sped-up pass is gone."""
+    assert not [name for name in dir(video) if "timelapse" in name.lower()]
 
 
 def test_remux_is_a_stream_copy_with_the_index_first(tmp_path):
@@ -174,57 +164,69 @@ def test_frame_source_refuses_a_screen_it_cannot_encode(tmp_path):
 # -- retention --------------------------------------------------------------------
 
 
-def run(name, gb, mtime, milestones=(), verified=0):
-    return {
-        "name": name,
-        "bytes": int(gb * 1e9),
-        "mtime": mtime,
-        "milestones": list(milestones),
-        "verified": verified,
-    }
+def run(name, mtime):
+    return {"name": name, "mtime": mtime}
 
 
-def test_prune_deletes_the_oldest_failed_early_runs_first():
-    runs = [
-        run("old-fail", 4, 1),
-        run("new-fail", 4, 5),
-        run("m1-early", 4, 2, ["M1"], 24),
-        run("m1-best", 4, 3, ["M1"], 54),
-        run("m2", 4, 4, ["M1", "M2"], 95),
+def test_prune_plan_keeps_the_newest_five_and_deletes_the_rest():
+    runs = [run(f"run-{i}", i) for i in range(1, 7)]  # six runs, run-1 the oldest
+    assert video.prune_plan(runs) == ["run-1"]
+    assert video.VIDEO_KEEP_RUNS == 5
+    assert video.prune_plan(runs[:5]) == []  # five or fewer: nothing to do
+    assert video.prune_plan([]) == []
+    ten = [run(f"run-{i:02d}", i) for i in range(10)]
+    assert video.prune_plan(ten) == [f"run-{i:02d}" for i in range(5)]
+
+
+def test_prune_plan_goes_by_mtime_then_name_not_by_how_far_a_run_got():
+    # the oldest run is the only one that ever reached anything: it still goes
+    runs = [run("run-a", 1), run("run-b", 9), run("run-c", 8), run("run-d", 7)]
+    runs += [run("run-e", 6), run("run-f", 5), run("run-g", 5)]
+    assert video.prune_plan(runs) == ["run-a", "run-f"]  # a tie on mtime: the later name is newer
+
+
+def test_prune_plan_keep_protects_a_run_outside_the_newest_five():
+    runs = [run(f"run-{i}", i) for i in range(1, 8)]
+    assert video.prune_plan(runs, keep={"run-1"}) == ["run-2", "run-3"]  # run-1 holds a slot
+    assert video.prune_plan(runs, keep={"run-7"}) == ["run-1", "run-2"]  # already newest: free
+    assert video.prune_plan(runs, keep={"not-there"}) == ["run-1", "run-2"]
+    # protecting more than the limit keeps them all and nothing else
+    assert video.prune_plan(runs, keep_runs=1, keep={"run-1", "run-2"}) == [
+        f"run-{i}" for i in range(3, 8)
     ]
-    assert video.prune_plan(runs, int(15e9)) == ["old-fail", "new-fail"]
-    assert video.prune_plan(runs, int(100e9)) == []
 
 
-def test_prune_never_deletes_the_best_run_of_a_milestone_or_the_current_run():
-    runs = [
-        run("m1-only", 10, 1, ["M1"], 54),
-        run("m2-best", 10, 2, ["M1", "M2"], 95),
-        run("current", 10, 3),
-    ]
-    # m2-best is the best run for M1 *and* M2; m1-only is beaten and may go.
-    assert video.prune_plan(runs, int(15e9), keep={"current"}) == ["m1-only"]
-    only = [run("m1-only", 10, 1, ["M1"], 54), run("current", 10, 3)]
-    assert video.prune_plan(only, int(1e9), keep={"current"}) == []  # over the cap, all protected
-
-
-def test_prune_reads_the_copied_reports_and_removes_directories(tmp_path):
+def test_prune_removes_all_but_the_newest_five_directories(tmp_path):
     logs = []
-    for name, size, report in (
-        ("run-a", 3000, None),
-        ("run-b", 3000, {"milestones_reached": ["M1"], "verified_steps": 24}),
-        ("run-c", 3000, {"milestones_reached": [], "verified_steps": 5}),
-    ):
-        d = tmp_path / name
+    for i in range(1, 8):
+        d = tmp_path / f"run-{i}"
         d.mkdir()
-        (d / "run.mp4").write_bytes(b"x" * size)
-        if report is not None:
-            (d / "report.json").write_text(json.dumps(report))
-    doomed = video.prune(tmp_path, cap_bytes=7000, keep={"run-c"}, log=logs.append)
-    assert doomed == ["run-a"]
-    assert not (tmp_path / "run-a").exists() and (tmp_path / "run-b").exists()
-    assert any("run-a" in line for line in logs)
+        (d / "run.mp4").write_bytes(b"x" * 10)
+        os.utime(d, (1000 + i, 1000 + i))
+    (tmp_path / "stray.txt").write_text("not a run directory")
+    doomed = video.prune(tmp_path, keep={"run-1"}, log=logs.append)
+    assert doomed == ["run-2", "run-3"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "run-1", "run-4", "run-5", "run-6", "run-7", "stray.txt",
+    ]  # fmt: skip
+    assert any("run-2" in line for line in logs)
+    assert video.prune(tmp_path, log=logs.append) == []  # five left: a second pass is a no-op
+    assert video.prune(tmp_path, keep_runs=4, log=logs.append) == ["run-1"]  # the oldest goes
     assert video.prune(tmp_path / "missing", log=logs.append) == []  # never raises
+
+
+def test_prune_logs_a_directory_it_cannot_delete(tmp_path, monkeypatch):
+    for i in range(6):
+        (tmp_path / f"run-{i}").mkdir()
+        os.utime(tmp_path / f"run-{i}", (1000 + i, 1000 + i))
+    logs = []
+
+    def boom(path):
+        raise OSError("busy")
+
+    monkeypatch.setattr(video.shutil, "rmtree", boom)
+    assert video.prune(tmp_path, log=logs.append) == []
+    assert any("could not prune" in line for line in logs)
 
 
 # -- the recorder object ------------------------------------------------------------
@@ -290,7 +292,7 @@ def test_a_recorder_that_cannot_start_logs_it_and_the_run_goes_on(tmp_path):
     rec.status(step="m1-0001-walk")
     rec.follow_tick(lambda: 1)
     rec.stop()
-    assert rec.finish(None, 0)["error"]
+    assert rec.finish(None)["error"]
 
 
 def test_status_updates_the_burned_in_line_atomically_and_the_subtitles(tmp_path):
@@ -363,7 +365,7 @@ def test_finish_copies_the_report_with_what_was_recorded(tmp_path, monkeypatch):
     (rec.dir / "run.mp4").write_bytes(b"not really a video")
     report = tmp_path / "report.json"
     report.write_text(json.dumps({"milestones_reached": ["M1"], "verified_steps": 24}))
-    info = rec.finish(report, 1)
+    info = rec.finish(report)
     copied = json.loads((rec.dir / "report.json").read_text())
     assert copied["milestones_reached"] == ["M1"]
     assert copied["video"]["dir"] == str(rec.dir) == info["dir"]
@@ -462,7 +464,7 @@ def test_probe_without_ffprobe_says_so(monkeypatch, tmp_path):
 
 
 @needs_ffmpeg
-def test_stop_and_finish_leave_a_seekable_video_a_timelapse_and_the_report(tmp_path):
+def test_stop_and_finish_leave_one_seekable_video_and_the_report(tmp_path):
     """The whole after-run path on a real (tiny) recording."""
     rec, logs, clock, _ = recorder(tmp_path)
     rec.start()  # a fake process; the video itself is recorded in-process below
@@ -477,14 +479,32 @@ def test_stop_and_finish_leave_a_seekable_video_a_timelapse_and_the_report(tmp_p
     assert head.index(b"moov") < head.index(b"mdat")
     report = tmp_path / "report.json"
     report.write_text(json.dumps({"milestones_reached": ["M1"], "verified_steps": 24}))
-    info = rec.finish(report, 1)
+    info = rec.finish(report)
     assert info["error"] is None and info["parts"][0]["ok"]
     assert info["capture"]["frames"] > 0
-    lapse = info["timelapse"]
-    assert lapse["ok"] and lapse["codec"] == "h264" and lapse["speedup"] == 1.0
-    assert (rec.dir / "timelapse.mp4").exists() and (rec.dir / "report.json").exists()
-    assert json.loads(report.read_text())["video"]["timelapse"]["frames"] > 0
-    assert any("timelapse.mp4" in line for line in logs)
+    # exactly one video, the real-time capture; no time-lapse anywhere
+    assert [p.name for p in rec.dir.glob("*.mp4")] == ["run.mp4"]
+    assert not (rec.dir / "timelapse.mp4").exists() and (rec.dir / "report.json").exists()
+    assert "timelapse" not in info and "timelapse" not in json.loads(report.read_text())["video"]
+    assert "timelapse" not in (rec.dir / "report.json").read_text()
+    assert not any("timelapse" in line for line in logs)
+
+
+def test_finish_runs_the_rolling_retention_but_never_deletes_its_own_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(video, "probe", lambda p: {"ok": False, "path": str(p), "error": "stub"})
+    rec, logs, _, _ = recorder(tmp_path)
+    videos = tmp_path / "videos"
+    for i in range(1, 8):  # seven earlier runs, all newer on disk than this one
+        d = videos / f"run-2026120{i}-000000"
+        d.mkdir(parents=True, exist_ok=True)
+        os.utime(d, (2_000_000_000 + i, 2_000_000_000 + i))
+    rec.start()
+    os.utime(rec.dir, (1000, 1000))  # this run looks oldest, but it is the one being written
+    rec.finish(None)
+    left = sorted(p.name for p in videos.iterdir())
+    assert rec.run_id in left and len(left) == video.VIDEO_KEEP_RUNS
+    assert left == [f"run-2026120{i}-000000" for i in range(4, 8)] + [rec.run_id]
+    assert sum("deleted the recording" in line for line in logs) == 3
 
 
 def test_the_capture_module_is_runnable_as_a_command(tmp_path, monkeypatch):

@@ -17,8 +17,10 @@ What a run leaves under ``~/Videos/factorio-speedrun/<run-id>/``:
   (an hour stays under ~500 MB), with one burned-in status line: run id, game
   tick, current step, milestone;
 - ``run.srt``  - the same status lines as subtitles (seekable, greppable);
-- ``timelapse.mp4`` - the same frames sped up to about a minute per milestone;
 - ``report.json`` - a copy of the run report.
+
+That is the only video format: one real-time encode, no second pass after the
+run. Only the newest ``VIDEO_KEEP_RUNS`` run directories are kept.
 
     python -m live.video capture --fb FB_FILE --out run.mp4 --overlay overlay.txt
 """
@@ -49,9 +51,7 @@ FONT = (
 )
 FPS = 10
 MAXRATE_KBPS = 1000  # 1 Mbit/s * 3600 s = 450 MB: an hour stays under ~500 MB
-TIMELAPSE_SECONDS_PER_MILESTONE = 60.0
-TIMELAPSE_FPS = 30
-VIDEO_CAP_BYTES = 15 * 10**9
+VIDEO_KEEP_RUNS = 5  # rolling retention: this many run directories, the newest
 MILESTONES = ("M1", "M2", "M3", "M5", "M6", "M7", "M8", "M4", "M9", "M10")
 
 
@@ -159,44 +159,6 @@ def encoder_cmd(
     return cmd
 
 
-def timelapse_speedup(duration_s: float, milestones: int) -> float:
-    """How much faster the time-lapse plays: about a minute per milestone."""
-    target = TIMELAPSE_SECONDS_PER_MILESTONE * max(1, milestones)
-    return max(1.0, duration_s / target)
-
-
-def timelapse_cmd(ffmpeg: str, sources: list[Path], out: Path | str, speedup: float) -> list[str]:
-    """ffmpeg command for the time-lapse of one or more recorded parts."""
-    cmd = [ffmpeg, "-loglevel", "error", "-y"]
-    for src in sources:
-        cmd += ["-i", str(src)]
-    if len(sources) > 1:
-        chain = "".join(f"[{i}:v]" for i in range(len(sources)))
-        graph = f"{chain}concat=n={len(sources)}:v=1:a=0,setpts=PTS/{speedup:.4f}[v]"
-    else:
-        graph = f"[0:v]setpts=PTS/{speedup:.4f}[v]"
-    cmd += [
-        "-filter_complex",
-        graph,
-        "-map",
-        "[v]",
-        "-r",
-        str(TIMELAPSE_FPS),
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "26",
-        "-pix_fmt",
-        "yuv420p",
-        "-movflags",
-        "+faststart",
-        str(out),
-    ]
-    return cmd
-
-
 def remux_cmd(ffmpeg: str, src: Path | str, out: Path | str) -> list[str]:
     """Stream-copy a fragmented capture into a plain MP4 with the index first."""
     return [
@@ -286,70 +248,40 @@ def probe(path: Path | str) -> dict:
 # -- retention -----------------------------------------------------------------
 
 
-def _dir_bytes(path: Path) -> int:
-    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+def prune_plan(
+    runs: list[dict], keep_runs: int = VIDEO_KEEP_RUNS, keep: set[str] = frozenset()
+) -> list[str]:
+    """Which run directories to delete so only the newest `keep_runs` remain.
 
-
-def _run_facts(run_dir: Path) -> tuple[list[str], int]:
-    """(milestones reached, steps verified) from a run's copied report."""
-    try:
-        report = json.loads((run_dir / "report.json").read_text())
-    except (OSError, ValueError):
-        return [], 0
-    return list(report.get("milestones_reached") or []), int(report.get("verified_steps") or 0)
-
-
-def prune_plan(runs: list[dict], cap_bytes: int, keep: set[str] = frozenset()) -> list[str]:
-    """Which run directories to delete so the total fits under `cap_bytes`.
-
-    `runs` are dicts with ``name``, ``bytes``, ``mtime``, ``milestones`` (the
-    list a run reached) and ``verified``. The best run for each milestone
-    anybody reached (most steps verified, newest on a tie) is never deleted,
-    nor is anything in `keep`. Among the rest, the runs that got least far go
-    first, oldest first.
+    `runs` are dicts with ``name`` and ``mtime``; newest means latest mtime, the
+    name (run-<stamp>, which sorts by time) breaking a tie. Nothing else
+    protects a run - not how far it got, not its size - except `keep` (the run
+    being written): those stay and take up some of the `keep_runs` slots, so
+    the directory holds `keep_runs` runs, or more only if `keep` alone does.
     """
-    protected = set(keep)
-    reached = {ms for run in runs for ms in run["milestones"]}
-    for ms in reached:
-        best = max(
-            (r for r in runs if ms in r["milestones"]), key=lambda r: (r["verified"], r["mtime"])
-        )
-        protected.add(best["name"])
-    total = sum(r["bytes"] for r in runs)
-    doomed = []
-    order = sorted(
+    protected = {r["name"] for r in runs if r["name"] in keep}
+    slots = max(0, keep_runs - len(protected))
+    newest_first = sorted(
         (r for r in runs if r["name"] not in protected),
-        key=lambda r: (len(r["milestones"]), r["verified"], r["mtime"]),
+        key=lambda r: (r["mtime"], r["name"]),
+        reverse=True,
     )
-    for run in order:
-        if total <= cap_bytes:
-            break
-        doomed.append(run["name"])
-        total -= run["bytes"]
-    return doomed
+    return sorted(r["name"] for r in newest_first[slots:])
 
 
 def prune(
-    root: Path, cap_bytes: int = VIDEO_CAP_BYTES, keep: set[str] = frozenset(), log=print
+    root: Path, keep_runs: int = VIDEO_KEEP_RUNS, keep: set[str] = frozenset(), log=print
 ) -> list[str]:
-    """Keep the video directory under its cap; returns the run ids deleted."""
+    """Rolling retention: delete all but the newest `keep_runs` run directories.
+
+    Returns the run ids deleted; never raises (a failure is a line in the log).
+    """
     try:
-        runs = []
-        for run_dir in sorted(p for p in root.iterdir() if p.is_dir()):
-            milestones, verified = _run_facts(run_dir)
-            runs.append(
-                {
-                    "name": run_dir.name,
-                    "bytes": _dir_bytes(run_dir),
-                    "mtime": run_dir.stat().st_mtime,
-                    "milestones": milestones,
-                    "verified": verified,
-                }
-            )
-        doomed = prune_plan(runs, cap_bytes, keep)
+        runs = [{"name": p.name, "mtime": p.stat().st_mtime} for p in root.iterdir() if p.is_dir()]
+        doomed = prune_plan(runs, keep_runs, keep)
         for name in doomed:
             shutil.rmtree(root / name)
-            log(f"[video] over the {cap_bytes / 1e9:.0f} GB cap: deleted the recording of {name}")
+            log(f"[video] keeping the newest {keep_runs} runs: deleted the recording of {name}")
         return doomed
     except OSError as exc:
         log(f"[video] could not prune {root}: {exc!r}")
@@ -561,7 +493,7 @@ class RunRecorder:
         self._ticker: threading.Thread | None = None
         self._ticker_stop = threading.Event()
 
-    # each part of a resumed run gets its own file; the time-lapse joins them
+    # each part of a resumed run gets its own file (a resumed run is the one case of >1 .mp4)
     def _next_part(self) -> Path:
         first = self.dir / "run.mp4"
         if not first.exists():
@@ -716,53 +648,30 @@ class RunRecorder:
             tmp.unlink(missing_ok=True)
             self.log(f"[video] remux failed, keeping the fragmented file: {res.stderr[-200:]}")
 
-    def finish(self, report_path: Path | None, milestones: int, cap_bytes=VIDEO_CAP_BYTES) -> dict:
-        """After the run: time-lapse, report copy, verification, retention.
+    def finish(self, report_path: Path | None) -> dict:
+        """After the run: report copy, verification, rolling retention.
 
         Returns what was produced (also merged into the copied report under
-        ``"video"``). Never raises.
+        ``"video"``). Never raises. The real-time capture is the only video.
         """
         info: dict = {"dir": str(self.dir), "error": self.failed}
         try:
             parts = [p for p in self.parts() if p.stat().st_size > 0]
             info["parts"] = [probe(p) for p in parts]
-            good = [Path(p["path"]) for p in info["parts"] if p.get("ok")]
             stats = self.video.with_suffix(".stats.json") if self.video else None
             if stats is not None and stats.exists():
                 info["capture"] = json.loads(stats.read_text())
-            ffmpeg = ffmpeg_path()
-            if good and ffmpeg:
-                total = sum(p["duration_s"] for p in info["parts"] if p.get("ok"))
-                speedup = timelapse_speedup(total, milestones)
-                lapse = self.dir / "timelapse.mp4"
-                res = subprocess.run(
-                    timelapse_cmd(ffmpeg, good, lapse, speedup),
-                    capture_output=True,
-                    text=True,
-                    timeout=3600,
-                    env=clean_env(),
-                )
-                if res.returncode != 0:
-                    info["timelapse_error"] = res.stderr.strip()[-300:]
-                info["timelapse"] = probe(lapse)
-                info["timelapse"]["speedup"] = round(speedup, 2)
             if report_path is not None and Path(report_path).exists():
                 report = json.loads(Path(report_path).read_text())
                 report["video"] = info
                 Path(report_path).write_text(json.dumps(report, indent=1))
                 shutil.copyfile(report_path, self.dir / "report.json")
-            prune(self.dir.parent, cap_bytes, keep={self.run_id}, log=self.log)
+            prune(self.dir.parent, keep={self.run_id}, log=self.log)
             for part in info.get("parts", []):
                 self.log(
                     f"[video] {part.get('path')}: {part.get('codec')} "
                     f"{part.get('width')}x{part.get('height')}, {part.get('frames')} frames, "
                     f"{part.get('duration_s')} s, {part.get('bytes', 0) / 1e6:.1f} MB"
-                )
-            if "timelapse" in info:
-                lapse_info = info["timelapse"]
-                self.log(
-                    f"[video] {lapse_info.get('path')}: {lapse_info.get('duration_s')} s "
-                    f"at {lapse_info.get('speedup')}x"
                 )
         except Exception as exc:
             info["error"] = info.get("error") or f"finish failed: {exc!r}"

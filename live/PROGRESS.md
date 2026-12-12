@@ -6,7 +6,7 @@ milestone counts only when a real run's `report.json` lists it in `milestones_re
 and the checks behind it read game state. Companion docs: `live/ROADMAP.md` (what each
 milestone needs), `live/SPEEDRUN.md` (the engine), `live/DESIGN.md` (lessons).
 
-Last updated: 2026-12-12 (session 3 of this file).
+Last updated: 2026-12-12 (session 4 of this file: video pipeline only, no milestone moved).
 
 ## The default command
 
@@ -25,7 +25,8 @@ No arguments: fresh seed-424242 map, private Xvfb, supervised run towards the la
 recorded. OpenCV is **not** in that environment on purpose - the default path must not
 need it. Outputs: the run directory `$FBOT_RUNS/run-<stamp>/` (`run.log`, `report.json`,
 `journal.jsonl`, autosaves) and `~/Videos/factorio-speedrun/run-<stamp>/` (`run.mp4`,
-`run.srt`, `timelapse.mp4`, `report.json`). `--no-video` turns the recording off;
+`run.srt`, `report.json`; one video only, and only the newest 5 run directories are kept).
+`--no-video` turns the recording off;
 `--vision-check` (or `FBOT_VISION_CHECK=1`) adds the OpenCV cross-check and needs
 `p.opencv4` in the shell **and** `env -u LD_LIBRARY_PATH` (see "Environment traps").
 
@@ -260,6 +261,43 @@ Report: `~/.hermes/cache/scratch/fbot/runs/run-20261212-112517/report.json`, vid
   unknown name and `observe()` reads again before failing (`live/state.py`, `live/actions.py`).
   The shorter post-step settle probably exposed it.
 - `.claude/worktrees/` is untracked and not ours; leave it out of commits.
+
+## Session 4 (2026-12-12): one video format, rolling retention of 5
+
+Owner's request: "save a video by default, only one format encoded at realtime" and "make
+it rolling so only the last 5 videos are retained in a directory". Video was already on by
+default; `run.mp4` (the real-time capture, unchanged) is now the only video.
+
+- **Time-lapse removed** (`live/video.py`): `timelapse_speedup`, `timelapse_cmd`, the second
+  ffmpeg pass in `RunRecorder.finish()` and the `timelapse` key of `report.json`'s `video`
+  entry are gone; `finish(report_path)` no longer takes a milestone count (so
+  `speedrun.milestones_in` went too). A run leaves `run.mp4`, `run.srt`, `report.json`
+  (a resumed run adds `run-part2.mp4` etc.; those are real-time parts, not a second format).
+- **Retention** (`prune_plan`/`prune`, `VIDEO_KEEP_RUNS = 5`): sort the run directories by
+  mtime (name breaks ties; `run-<stamp>` sorts by time), keep the newest 5, delete the rest.
+  No byte cap, no "best run per milestone" exemption (the old tests asserted it only
+  because the old rule was a byte cap). The one exemption is `keep`, the run being written:
+  it stays and holds one of the 5 slots, so the directory still ends at 5 runs.
+  `finish()` calls it after the report copy.
+  **The owner's earlier M2/M3 videos named in the table above will be deleted** when a run
+  on this code finishes (run-20261212-010025, -102914 and -081851 are among the oldest);
+  copy any you want out of `~/Videos/factorio-speedrun/` first.
+- **Tests** (`tests/test_video.py`): six runs -> oldest deleted; mtime/name order, not how
+  far a run got; `keep` outside the newest 5; real directories on disk; an unremovable
+  directory is logged; `finish()` on a real ffmpeg recording leaves exactly one `.mp4`, no
+  `timelapse.mp4`, no `timelapse` in `report.json`; `finish()` prunes but never deletes its
+  own run.
+- **Verified** with the real `RunRecorder` (real capture subprocess, real ffmpeg, a
+  synthetic screen file instead of Xvfb) on a scratch root holding 7 older run directories
+  (`~/.hermes/cache/scratch/video-verify`): three were deleted, five remained, the new run
+  directory held `report.json run.capture.log run.ffmpeg.log run.mp4 run.srt run.stats.json`
+  (one `.mp4`, 120 frames of h264 at 12.0 s), and `report.json`'s `video` keys were
+  `capture, dir, error, parts`.
+- **Not done: a live game run.** run-20261212-112517 (M5) was still playing from a snapshot
+  copy when this was written, and a second game would break the "no game of ours running"
+  rule (the helper CLIs pick the newest Xvfb). The recording path a game uses is the same
+  `RunRecorder`; the next real run on this code is the live confirmation. Check it with
+  `ls ~/Videos/factorio-speedrun/` (at most 5 directories, one `.mp4` each).
 
 ## Next
 

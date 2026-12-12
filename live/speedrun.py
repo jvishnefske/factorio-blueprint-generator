@@ -6,8 +6,8 @@
     python live/speedrun.py
 
     # The run is recorded (on by default, --no-video to turn off) to
-    # ~/Videos/factorio-speedrun/<run-id>/: run.mp4, run.srt, timelapse.mp4
-    # and a copy of report.json (live/video.py).
+    # ~/Videos/factorio-speedrun/<run-id>/: run.mp4, run.srt
+    # and a copy of report.json (live/video.py); only the newest 5 runs are kept.
 
     # what the compiler would do, without touching a game
     python live/speedrun.py compile --through M10 --out /tmp/rocket.json
@@ -356,14 +356,6 @@ def recorder_observer(recorder):
     return observe
 
 
-def milestones_in(report_path: Path) -> int:
-    """How many milestones the written report says the run reached."""
-    try:
-        return len(json.loads(Path(report_path).read_text()).get("milestones_reached") or [])
-    except (OSError, ValueError):
-        return 0
-
-
 def cmd_run(args) -> int:
     """The default command: a supervised run from a fresh map towards a launch."""
     from live.lab import create_save
@@ -495,7 +487,7 @@ def cmd_run(args) -> int:
             say(f"[speedrun] PRISTINE CHECK FAILED: {exc}")
         if recorder is not None:
             recorder.stop()
-            recorder.finish(report_path, milestones_in(report_path))
+            recorder.finish(report_path)
     say(f"[speedrun] report written to {report_path}")
     return 0 if outcome is not None and outcome.launched else 1
 

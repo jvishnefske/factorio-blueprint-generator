@@ -131,10 +131,10 @@ Everything a run produces is in its run directory
 Every run is also **recorded** (`--no-video` turns it off) to
 `~/Videos/factorio-speedrun/run-<stamp>/`: `run.mp4` (real time, H.264, 10 fps,
 under ~500 MB per hour, with the run id, game tick, milestone and current step
-burned in), `run.srt` (the same status lines), `timelapse.mp4` (about a minute
-per milestone) and a copy of `report.json`. The recorder is a separate process
-that can neither slow nor stop the run (`live/video.py`); the directory is kept
-under 15 GB, and the best run of each milestone is never deleted.
+burned in), `run.srt` (the same status lines) and a copy of `report.json`. `run.mp4` is
+the only video: one real-time encode, no second pass. The recorder is a separate
+process that can neither slow nor stop the run (`live/video.py`); retention is
+rolling: only the newest 5 run directories are kept.
 
 The run decides and verifies from **memory** - tick, pose, inventory, entities,
 the open GUI and the stack on the cursor - and needs no OpenCV.
