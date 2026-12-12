@@ -92,6 +92,14 @@ WORLD_RECT = (60, 60, 1030, 590)
 # live/runs/m2/gui-probes-tooltip.json).
 POINTER_PARK = (1136, 225)
 HOLD_TRIES = 2  # times to pick a stack before giving up
+# A step that has failed twice is not tried a third time from the same spot:
+# the character walks round to another side of the target first (east, north,
+# west, south in turn), so the click is mapped from a different pose and a
+# different part of the screen.
+ESCALATE_FROM = 3  # the attempt number from which recover() re-approaches
+REAPPROACH_SIDES = ((1.0, 0.0), (0.0, -1.0), (-1.0, 0.0), (0.0, 1.0))
+REAPPROACH_KINDS = frozenset({"place", "insert", "take", "mine", "rotate", "set_recipe", "launch"})
+STEP_CLEARANCE = {"set_recipe": 2.5, "launch": 5.5, "insert": 1.5, "take": 1.5}
 HAND_SETTLE = 1.5  # seconds for a pick-up or a put-back to show in memory
 APPROACH_DISTANCE = 2.5  # tiles from a target when walking closer to click it
 
@@ -406,11 +414,15 @@ class LiveBackend:
                 continue
         raise BackendError("could not close the inventory while holding a stack")
 
-    def recover(self, step: Step, attempt: int) -> None:
+    def recover(self, step: Step, attempt: int) -> str:
         """Between retries: back to a *known* state - world view, empty hand.
 
         Both are read back from memory, so the next attempt starts from what
         the game says is true and not from what the last attempt assumed.
+        From the third attempt on the same thing is not simply tried again:
+        the window gets the keyboard focus back (a key that goes nowhere
+        looks exactly like a GUI that will not open) and the character moves
+        to another side of the target. Returns what was done, for the log.
         """
         self.log(f"[actions] recovering before attempt {attempt} of {step.id}")
         for key in ("w", "a", "s", "d", "ctrl", "shift"):
@@ -420,6 +432,32 @@ class LiveBackend:
             self.health()
         self.gui.close_all()
         self.clear_hand()
+        done = "world view, empty hand"
+        if attempt >= ESCALATE_FROM:
+            self.session.focus()
+            spot = self.reapproach(step, attempt)
+            if spot is not None:
+                done += f", re-approached from ({spot[0]:.1f}, {spot[1]:.1f})"
+        return done
+
+    def reapproach(self, step: Step, attempt: int) -> tuple[float, float] | None:
+        """Walk to another side of the step's target; None if there is none."""
+        if self.mover is None or step.kind not in REAPPROACH_KINDS or "x" not in step.params:
+            return None
+        target = (float(step.params["x"]), float(step.params["y"]))
+        clearance = STEP_CLEARANCE.get(step.kind, 1.0)
+        if step.kind == "place":
+            clearance = max(_entity_size(step.params["entity"])) / 2
+        keep = clearance + APPROACH_DISTANCE
+        dx, dy = REAPPROACH_SIDES[(attempt - ESCALATE_FROM) % len(REAPPROACH_SIDES)]
+        spot = (target[0] + dx * keep, target[1] + dy * keep)
+        self.log(f"[actions] {step.id}: trying from another side, walking to {spot}")
+        try:
+            self.mover.goto(spot[0], spot[1], tol=0.7)
+        except Exception as exc:  # a failed walk must not end the recovery
+            self.log(f"[actions] could not re-approach {step.id}: {exc!r}")
+            return None
+        return spot
 
     def settle(self, step: Step) -> None:
         self.sleep(float(step.params.get("settle", 0.3)))

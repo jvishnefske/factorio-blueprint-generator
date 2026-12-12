@@ -257,6 +257,11 @@ class Outcome:
         return text
 
 
+#: Added to the supervisor's recovery count when it asks the backend to
+#: recover: the engine's own in-place retries came first (live/actions.py
+#: escalates from attempt 3).
+ESCALATION = 2
+
 #: Status used inside an Outcome for a step an earlier process verified.
 SKIPPED_DONE = "verified-earlier"
 
@@ -402,8 +407,14 @@ class Supervisor:
             self.log(f"[supervisor] cannot observe the world: {exc!r}")
             return None
 
-    def _settle_world(self, step: Step, attempt: int) -> None:
-        """Sensors first, then hands and GUIs: back to a known state."""
+    def _settle_world(self, step: Step, attempt: int) -> str:
+        """Sensors first, then hands and GUIs: back to a known state.
+
+        By the time a failure reaches the supervisor the engine has already
+        retried the step in place, so the backend is asked for its escalated
+        recovery (`ESCALATION` attempts in): not the same thing once more,
+        but from somewhere else. Returns what the backend says it did.
+        """
         if self.suite is not None:
             try:
                 self.suite.release_keys()
@@ -413,9 +424,10 @@ class Supervisor:
         recover = getattr(self.engine.backend, "recover", None)
         if recover is not None:
             try:
-                recover(step, attempt)
+                return str(recover(step, attempt + ESCALATION) or "")
             except Exception as exc:
                 self.log(f"[supervisor] backend recover raised {exc!r}")
+        return ""
 
     def _accept(self, step: Step, why: str) -> None:
         result = StepResult(
@@ -490,7 +502,7 @@ class Supervisor:
             self.outcome.stop_reason = "recovery budget for the whole run is spent"
             return False
 
-        self._settle_world(step, attempt)
+        settled = self._settle_world(step, attempt)
         view = self._observe()
         if view is None:
             self.outcome.recoveries.append(Recovery(step.id, attempt, reason, "retry (blind)"))
@@ -504,7 +516,7 @@ class Supervisor:
             return True
 
         repairs = plan_repair(step, result, view, self.craftable, n=attempt)
-        action = "retry"
+        action = f"retry ({settled})" if settled else "retry"
         if repairs:
             action = "repair: " + ", ".join(r.describe() for r in repairs)
             for repair in repairs:

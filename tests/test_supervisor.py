@@ -235,7 +235,7 @@ def test_a_misplaced_building_is_picked_up_and_placed_again(tmp_path):
     assert [(e.x, e.y) for e in world.entities] == [(4.0, 4.0)]
     assert len(out.recoveries) == 1
     assert out.recoveries[0].action.startswith("repair: ")
-    assert world.recovered == [("m1-0001-place", 1)]
+    assert world.recovered == [("m1-0001-place", 1 + sv.ESCALATION)]
 
 
 def test_a_result_that_shows_up_late_is_accepted_not_redone(tmp_path):
@@ -595,3 +595,22 @@ def test_a_milestone_adopted_from_the_journal_has_no_tick_to_claim(tmp_path):
     _, again = supervise(world, steps, tmp_path, suite=TickSuite())
     assert again.milestones_reached == ["M1"]
     assert again.milestone_ticks == {}
+
+
+def test_the_supervisor_asks_for_the_escalated_recovery_and_records_what_it_did(tmp_path):
+    """The engine already retried in place; the supervisor's recoveries are the
+    ones that go somewhere else (live/actions.py escalates from attempt 3)."""
+
+    class Walker(World):
+        def recover(self, step, attempt):
+            super().recover(step, attempt)
+            return f"world view, empty hand, re-approached (attempt {attempt})"
+
+    world = Walker({"stone-furnace": 1})
+    world.dead_places = 1
+    _, out = supervise(world, [place_step()], tmp_path)
+    assert out.complete
+    assert world.recovered == [("m1-0001-place", 1 + sv.ESCALATION)]
+    assert out.recoveries[0].action == (
+        f"retry (world view, empty hand, re-approached (attempt {1 + sv.ESCALATION}))"
+    )

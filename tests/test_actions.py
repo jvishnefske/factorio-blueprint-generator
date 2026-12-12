@@ -46,6 +46,9 @@ class FakeSession:
     def geometry(self):
         return (0, 0, 1280, 720)
 
+    def focus(self):
+        self.calls.append(("focus",))
+
     def key(self, keysym):
         self.calls.append(("key", keysym))
         if keysym in self.dead_keys:
@@ -1192,3 +1195,67 @@ def test_settle_pose_gives_up_loudly():
     st.pose.read = lambda: (next(drift) * 1.0, 0.0)
     live.settle_pose(tries=3)
     assert any("never settled" in line for line in logs)
+
+
+# -- recovery that does not repeat itself ---------------------------------------
+
+
+def test_the_first_retry_restores_the_baseline_and_stays_put():
+    state = FakeState(pose=(10.0, 10.0))
+    mover = TeleportMover(state)
+    live, session, _ = backend(state=state, mover=mover)
+    done = live.recover(step("place", entity="stone-furnace", x=14.0, y=10.0), 2)
+    assert done == "world view, empty hand"
+    assert mover.trips == [] and ("focus",) not in session.calls
+
+
+def test_a_step_that_failed_twice_is_tried_from_another_side_each_time():
+    """Not the same click four times: east of the target, then north, west,
+    south - a different pose and a different part of the screen every time."""
+    state = FakeState(pose=(10.0, 10.0))
+    mover = TeleportMover(state)
+    live, session, _ = backend(state=state, mover=mover)
+    place = step("place", entity="stone-furnace", x=14.0, y=10.0)
+    keep = 1.0 + actions.APPROACH_DISTANCE  # a 2x2 furnace: half its size, plus the stand-off
+    done = [live.recover(place, attempt) for attempt in (3, 4, 5, 6, 7)]
+    assert mover.trips == [
+        (14.0 + keep, 10.0),
+        (14.0, 10.0 - keep),
+        (14.0 - keep, 10.0),
+        (14.0, 10.0 + keep),
+        (14.0 + keep, 10.0),
+    ]
+    assert "re-approached from (17.5, 10.0)" in done[0]
+    assert session.calls.count(("focus",)) == 5  # a key that goes nowhere looks the same
+    for spot in mover.trips:
+        state.pose.xy = spot
+        assert live.clickable(live.screen((14.0, 10.0)))  # the target is on the world from there
+
+
+def test_reapproach_keeps_clear_of_big_things_and_leaves_other_steps_alone():
+    state = FakeState(pose=(0.0, 0.0))
+    mover = TeleportMover(state)
+    live, _, _ = backend(state=state, mover=mover)
+    assert live.reapproach(step("launch", x=50.0, y=40.0), 3) == (
+        50.0 + 5.5 + actions.APPROACH_DISTANCE,
+        40.0,
+    )
+    assert live.reapproach(step("walk", x=5.0, y=5.0), 3) is None
+    assert live.reapproach(step("craft", item="x", count=1), 3) is None
+    assert live.reapproach(step("mine_resource", resource="coal", count=1, x=1.0, y=1.0), 3) is None
+    nomover, _, _ = backend(state=FakeState())
+    assert nomover.reapproach(step("take", x=5.0, y=5.0, item="x", count=1), 3) is None
+
+
+def test_a_walk_that_fails_does_not_end_the_recovery():
+    class Stuck:
+        def goto(self, x, y, tol=1.0):
+            raise RuntimeError("no path")
+
+    logs = []
+    live, _, _ = backend(state=FakeState(), mover=Stuck())
+    live.log = logs.append
+    assert (
+        live.recover(step("take", x=5.0, y=5.0, item="x", count=1), 3) == "world view, empty hand"
+    )
+    assert any("could not re-approach" in line for line in logs)
