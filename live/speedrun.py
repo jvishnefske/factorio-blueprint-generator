@@ -44,6 +44,7 @@ from factorio_bot import gamedata  # noqa: E402
 from live import compiler as co  # noqa: E402
 from live.engine import Engine  # noqa: E402
 from live.mission import Mission  # noqa: E402
+from live.perf import provenance  # noqa: E402
 from live.simworld import SimMap, SimWorld  # noqa: E402
 
 
@@ -447,6 +448,7 @@ def cmd_run(args) -> int:
         def extra() -> dict:
             progress = getattr(rig.research, "progress", None) or {}
             return {
+                **provenance(args),
                 "plan": plan,
                 "workdir": str(workdir),
                 "game_state": {
