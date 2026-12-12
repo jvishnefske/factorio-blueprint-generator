@@ -41,7 +41,7 @@ Compiled order is M1, M2, M3, M5, M6, M7, M8, M4, M9, M10 (`live/ROADMAP.md` sec
 |---|---|---|---|---|---|---|
 | M0 | read-only state API (inventory, entities, pose, tick; now also GUI type and cursor stack) | - | yes (sensor, not a mission stage) | - | - | - |
 | M1 | every action primitive verified once: walk, chop, craft, place, insert, take, mine, rotate, smelt 8 plates | 24 | **yes** | run-20261212-010025 | 10449 | `~/Videos/factorio-speedrun/run-20261212-010025/run.mp4` |
-| M2 | first plates unattended: 2 burner drills on iron feeding furnaces, 2x50 plates taken | 39 | see "This session" | | | |
+| M2 | first plates unattended: 2 burner drills on iron feeding furnaces, 2x50 plates taken | 39 | **yes** (0 recoveries) | run-20261212-010025 | 50163 | same file as M1 |
 | M3 | steam power, a lab, hand-fed red science, `automation` researched | 147 | no | | | |
 | M5 | red science automated at the planned rate | 2118 | no | | | |
 | M6 | green science, growing mining and smelting | 1035 | no | | | |
