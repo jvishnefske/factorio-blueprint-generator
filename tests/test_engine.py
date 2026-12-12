@@ -206,6 +206,31 @@ def test_wait_step_polls_until_the_world_catches_up():
     assert backend.calls == []  # a wait performs no action
 
 
+def test_a_long_poll_interval_is_capped_so_a_wait_does_not_overshoot_by_it():
+    """The world is ready 16 s in; a 15 s interval would notice at 30 s."""
+    backend = FakeBackend(inventory={})
+    now = {"t": 0.0}
+    looks = []
+
+    def fake_sleep(seconds):
+        looks.append(seconds)
+        now["t"] += seconds
+        if now["t"] >= 16.0:
+            backend.inventory["iron-plate"] = 8
+
+    step = m.Step(
+        id="w",
+        kind="wait",
+        params={"poll": 15.0},
+        expect=[m.has_item("iron-plate", 8)],
+        timeout=300.0,
+    )
+    engine = eng.Engine(backend, log=lambda *_: None, clock=lambda: now["t"], sleep=fake_sleep)
+    assert engine.run(m.Mission(name="t", steps=[step])).ok
+    assert max(looks) == eng.WAIT_POLL_MAX
+    assert now["t"] <= 16.0 + eng.WAIT_POLL_MAX
+
+
 def test_wait_step_times_out_once_without_retrying():
     backend = FakeBackend(inventory={})
     now = {"t": 0.0}
