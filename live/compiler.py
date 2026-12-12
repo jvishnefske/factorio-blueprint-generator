@@ -971,10 +971,16 @@ class Compiler:
         while left > 0:
             round_total = 0
             loads = []
+            # Every pair works at once, so the order is shared out evenly. It
+            # used to fill the first pair to a full stack before the second got
+            # anything: M3's 408 plates then came out of one drill in four
+            # serial ~300 s waits, with the other pair idle (measured in
+            # run-20261212-081851, and in the simulator on the same map).
+            share = -(-left // len(pairs))
             for drill, furnace, _plate in pairs:
                 if round_total >= left:
                     break
-                take = min(self.PLATES_PER_LOAD, left - round_total)
+                take = min(self.PLATES_PER_LOAD, share, left - round_total)
                 loads.append((drill, furnace, take))
                 round_total += take
             # The pair has to run long enough to smelt `take` plates: the

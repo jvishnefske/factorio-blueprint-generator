@@ -532,6 +532,23 @@ def test_m3_powers_a_lab_and_finishes_the_first_research():
     assert world.nominal_power() >= 900_000
 
 
+def test_harvest_shares_the_order_across_the_pairs_instead_of_filling_one():
+    """Both drills run at once. Filling the first pair to a full stack before
+    the second got anything made a 108-plate order a 100-plate wait on one
+    drill (four such waits of ~300 s in the first live M3)."""
+    comp = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD)
+    comp.pairs = [((1.0, 1.0), (3.0, 3.0), "iron-plate"), ((8.0, 1.0), (10.0, 3.0), "iron-plate")]
+    comp.stock["coal"] = 100
+    comp.harvest("iron-plate", 108)
+    waits = [s for s in comp.steps if s.kind == "wait"]
+    wanted = sorted(c.args["at_least"] for s in waits for c in s.expect)
+    assert wanted == [54, 54]
+    comp.steps.clear()
+    comp.harvest("iron-plate", 400)  # a stack is the most a furnace holds
+    wanted = sorted(c.args["at_least"] for s in comp.steps if s.kind == "wait" for c in s.expect)
+    assert wanted == [100, 100, 100, 100]
+
+
 def test_trigger_techs_are_waited_for_not_queued():
     mission = co.compile_mission(terrain=SimMap.nauvis_like(), gd=GD, through="M3")
     queued = {s.params["tech"] for s in mission.steps if s.kind == "research"}
