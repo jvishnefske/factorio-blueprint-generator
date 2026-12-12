@@ -57,6 +57,32 @@ def test_blocked_from_entities_uses_the_collision_test_and_skips_the_character()
     assert blocked == {(4, 0), (7, 1), (8, 1), (7, 2), (8, 2)}
 
 
+def test_a_building_turned_a_quarter_blocks_its_turned_footprint():
+    """A steam engine lying east-west is 5 wide and 3 tall. The game data lists
+    it 3x5, and the grid used to block the wrong cross of cells."""
+
+    @dataclass
+    class Turned(Ent):
+        direction: int | None = None
+
+    sizes = {"steam-engine": (3, 5)}.__getitem__
+    lying = Turned("steam-engine", "Generator", -29.5, -27.5, ptr=1, direction=4)
+    cells = livenav.blocked_from_entities([lying], lambda e: True, sizes)
+    assert cells == {(x, y) for x in range(-32, -27) for y in range(-29, -26)}
+    upright = Turned("steam-engine", "Generator", -29.5, -27.5, ptr=1, direction=0)
+    cells = livenav.blocked_from_entities([upright], lambda e: True, sizes)
+    assert cells == {(x, y) for x in range(-31, -28) for y in range(-30, -25)}
+
+
+def test_crash_site_wreckage_blocks_its_real_off_centre_box():
+    """Live, 2026-12-12: a walk slid along this wreck for five minutes. The
+    one-tile guess left (-14, -4) and the row y=-3 open; the game's box
+    ({-1.1, -0.6}, {1.0, 1.0}) covers them."""
+    wreck = Ent("crash-site-spaceship-wreck-medium-2", "ContainerEntity", -14.96, -3.57, ptr=1)
+    cells = livenav.blocked_from_entities([wreck], lambda e: True)
+    assert cells == {(x, y) for x in range(-17, -13) for y in range(-5, -2)}
+
+
 def test_blocked_from_tiles_offsets_by_the_window_origin():
     rows = [[False, True], [True, False]]
     assert livenav.blocked_from_tiles(rows, -5, 10) == {(-4, 10), (-5, 11)}

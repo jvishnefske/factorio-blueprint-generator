@@ -44,6 +44,28 @@ def box_cells(x: float, y: float, half_w: float, half_h: float) -> set[tuple[int
     return {(cx, cy) for cx in range(x0, x1 + 1) for cy in range(y0, y1 + 1)}
 
 
+#: Collision boxes of the crash-site wreckage, (x0, y0, x1, y1) about the
+#: entity position, from base/prototypes/entity/crash-site.lua (2.0.77). They
+#: are not buildings, so the game data has no footprint for them, and the
+#: one-tile class guess let a path clip a 2x2 wreck: live (2026-12-12) a walk
+#: slid along "wreck-medium-2" for five minutes. The boxes are off-centre,
+#: which is why they are kept whole instead of as half-extents.
+WRECK_BOXES = {
+    "crash-site-spaceship": (-8.7, -3.3, 6.9, 4.5),
+    "crash-site-spaceship-wreck-big-1": (-0.9, -0.1, 1.4, 1.2),
+    "crash-site-spaceship-wreck-big-2": (-1.6, -1.6, 1.3, 1.3),
+    "crash-site-spaceship-wreck-medium-1": (-1.2, -1.0, 1.2, 0.7),
+    "crash-site-spaceship-wreck-medium-2": (-1.1, -0.6, 1.0, 1.0),
+    "crash-site-spaceship-wreck-medium-3": (-0.8, -1.4, 0.7, 1.4),
+    "crash-site-spaceship-wreck-small-1": (-1.0, -1.0, 0.8, 0.8),
+    "crash-site-spaceship-wreck-small-2": (-0.7, 0.0, 0.7, 0.8),
+    "crash-site-spaceship-wreck-small-3": (-0.7, -0.8, 1.2, 0.6),
+    "crash-site-spaceship-wreck-small-4": (-0.9, -0.8, 1.1, 0.6),
+    "crash-site-spaceship-wreck-small-5": (-0.8, -0.6, 0.9, 0.2),
+    "crash-site-spaceship-wreck-small-6": (-0.4, -0.2, 1.5, 0.8),
+}
+
+
 def half_extent(name: str, cls: str, size_of=None) -> tuple[float, float]:
     """Half the collision footprint of an entity, in tiles.
 
@@ -62,18 +84,34 @@ def half_extent(name: str, cls: str, size_of=None) -> tuple[float, float]:
     return (half, half)
 
 
+def collision_box(ent, size_of=None) -> tuple[float, float, float, float]:
+    """The box an entity blocks, (x0, y0, x1, y1) in map coordinates.
+
+    A building turned a quarter (direction 4 or 12) has its sides swapped: a
+    steam engine lying east-west is 5x3, not the 3x5 the game data lists.
+    """
+    box = WRECK_BOXES.get(ent.name)
+    if box is not None:
+        return (ent.x + box[0], ent.y + box[1], ent.x + box[2], ent.y + box[3])
+    hw, hh = half_extent(ent.name, ent.cls, size_of)
+    if getattr(ent, "direction", None) in (4, 12):
+        hw, hh = hh, hw
+    return (ent.x - hw, ent.y - hh, ent.x + hw, ent.y + hh)
+
+
 def blocked_from_entities(entities, collides, size_of=None) -> set[tuple[int, int]]:
     """Blocked cells from decoded entities.
 
-    `entities` yields objects with ``name``, ``cls``, ``x``, ``y``;
-    `collides(entity) -> bool` is the collision-mask test.
+    `entities` yields objects with ``name``, ``cls``, ``x``, ``y`` (and
+    ``direction`` where the class stores one); `collides(entity) -> bool` is
+    the collision-mask test.
     """
     blocked: set[tuple[int, int]] = set()
     for ent in entities:
         if ent.cls == "Character" or not collides(ent):
             continue
-        hw, hh = half_extent(ent.name, ent.cls, size_of)
-        blocked |= box_cells(ent.x, ent.y, hw, hh)
+        x0, y0, x1, y1 = collision_box(ent, size_of)
+        blocked |= box_cells((x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0) / 2.0, (y1 - y0) / 2.0)
     return blocked
 
 
