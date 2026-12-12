@@ -52,6 +52,27 @@ SYM_RECIPE_INDEX = "_ZN13PrototypeListI15RecipePrototypeE16indexToPrototypeE"
 
 CONTROLLER_CHARACTER_OFF = 0x170  # CharacterController+0x170 = Character*
 CHARACTER_MAIN_INV_OFF = 0x3C0  # Inventory embedded in Character (not a pointer)
+# The stack on the cursor ("in hand") is one ItemStack embedded in the
+# Character, in the same 24-byte layout as an inventory slot, and the slot it
+# was picked from sits next to the main inventory (0xFFFF = none). Measured
+# live 2026-12-12 with three different items (live/runs/m2/gui-memory.json).
+CHARACTER_CURSOR_STACK_OFF = 0x4D8
+CHARACTER_CURSOR_SLOT_OFF = 0x3E0
+# What GUI the player has open, as the game itself records it:
+# CharacterController+0x48 points at a cell holding `defines.gui_type`
+# (0 none, 1 entity, 3 controller = the character screen, 4 production, ...),
+# and CharacterController+0x8 is the player's Targeter, whose +0x58 points at
+# the open GUI object (ControllerGui, MiningDrillGui, ...; null when none).
+# The game menu and the technology screen are not "opened" GUIs: both read 0
+# here, and both freeze the tick - that is how they are told apart from the
+# world view (live/gui.py).
+CONTROLLER_GUI_TYPE_PTR_OFF = 0x48
+CONTROLLER_TARGETER_OFF = 0x8
+TARGETER_OPENED_GUI_OFF = 0x58
+GUI_TYPE_NONE = 0
+GUI_TYPE_ENTITY = 1
+GUI_TYPE_CONTROLLER = 3
+GUI_TYPE_MAX = 64  # anything above is not a gui_type: the layout does not hold
 INV_SLOTS_OFF = 8  # Inventory+8 = ItemStack array (heap, length-prefixed)
 SLOT_BYTES = 24
 MAX_SLOTS = 1024  # sanity bound on the u64 slot count at array-8
@@ -607,6 +628,50 @@ class State:
             name = self.item_name(item_id) or f"item#{item_id}"
             out[index] = (name, count)
         return out
+
+    def cursor_stack(self) -> tuple[str, int] | None:
+        """What the player holds on the cursor, as (item name, count), or None.
+
+        A stack that is "in hand" is not in the inventory array, so without
+        this a held item looks like a missing one ("no stone-furnace in the
+        inventory", live run 2026-12-11) and an empty hand cannot be told
+        from a full one - which is why the bot used to press Q blindly.
+        """
+        char = self._read_u64(self.controller + CONTROLLER_CHARACTER_OFF)
+        if not char:
+            raise RuntimeError("no character (controller holds a null Character*)")
+        stacks = decode_stacks(self._read(char + CHARACTER_CURSOR_STACK_OFF, SLOT_BYTES))
+        if not stacks:
+            return None
+        item_id, count, _quality = stacks[0]
+        return (self.item_name(item_id) or f"item#{item_id}", count)
+
+    def gui_type(self) -> int:
+        """The game's own ``gui_type`` of the GUI the player has open (0 = none).
+
+        Raises RuntimeError when the cell does not hold a plausible value, so
+        a layout that has moved is an error and never a silent "no GUI".
+        """
+        cell = self._read_u64(self.controller + CONTROLLER_GUI_TYPE_PTR_OFF)
+        if not _plausible_ptr(cell):
+            raise RuntimeError(f"gui-type pointer is not a pointer ({cell:#x})")
+        value = self._read(cell, 1)[0]
+        if value > GUI_TYPE_MAX:
+            raise RuntimeError(f"implausible gui_type {value}")
+        return value
+
+    def gui_class(self) -> str | None:
+        """Class name of the open GUI object (``ControllerGui``, ...), or None."""
+        targeter = self._read_u64(self.controller + CONTROLLER_TARGETER_OFF)
+        if not _plausible_ptr(targeter):
+            return None
+        gui = self._read_u64(targeter + TARGETER_OPENED_GUI_OFF)
+        if not _plausible_ptr(gui):
+            return None
+        try:
+            return self._class_at(gui)
+        except OSError:
+            return None
 
     def slot_of(self, item: str) -> int | None:
         """Lowest main-inventory slot index holding `item` (None if absent)."""

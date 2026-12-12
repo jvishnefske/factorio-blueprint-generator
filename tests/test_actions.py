@@ -22,7 +22,15 @@ from live.state import EntityView, Snapshot  # noqa: E402
 
 
 class FakeSession:
-    """Records every synthetic input instead of sending it to an X server."""
+    """Records every synthetic input instead of sending it to an X server.
+
+    It also plays the few rules of the game the hand logic depends on, against
+    the FakeState in `game`: E toggles the character screen, a click on an
+    inventory slot while it is open picks that stack up, Q and Escape put a
+    held stack back, a ctrl+click in the world hands the stack over, a plain
+    click in the world places one item - or, with an empty hand, opens
+    whatever was clicked - and T opens the technology screen.
+    """
 
     def __init__(self, gui_states=None, slot_filled=True, workdir=None):
         self.calls: list[tuple] = []
@@ -30,18 +38,38 @@ class FakeSession:
         self._filled = slot_filled
         self.display = ":99"
         self.workdir = Path(workdir or "/tmp")
+        self.game = None  # the FakeState this session acts on
+        self.open = False  # is the character screen up?
+        self.ctrl = False
+        self.dead_keys: set[str] = set()  # keys the "game" ignores
 
     def geometry(self):
         return (0, 0, 1280, 720)
 
     def key(self, keysym):
         self.calls.append(("key", keysym))
+        if keysym in self.dead_keys:
+            return
+        if keysym == "e":
+            self.open = not self.open
+        elif keysym == "t":
+            self.open = True
+        elif keysym == "Escape":
+            self.open = False
+            if self.game is not None:
+                self.game.put_back()
+        elif keysym == "q" and self.game is not None:
+            self.game.put_back()
 
     def key_down(self, keysym):
         self.calls.append(("key_down", keysym))
+        if keysym == "ctrl":
+            self.ctrl = True
 
     def key_up(self, keysym):
         self.calls.append(("key_up", keysym))
+        if keysym == "ctrl":
+            self.ctrl = False
 
     def type_text(self, text):
         self.calls.append(("type", text))
@@ -57,6 +85,18 @@ class FakeSession:
 
     def click(self, x, y, button=1, dwell=0.0):
         self.calls.append(("click", x, y, button))
+        if self.game is None or button != 1:
+            return
+        if self.open:
+            for slot in range(80):
+                if actions.inv_slot_px(slot) == (x, y):
+                    self.game.pick(slot)
+        elif self.ctrl:
+            self.game.cursor = None  # the whole stack goes into the entity
+        elif self.game.cursor is not None:
+            self.game.use_one()  # a building placed from the stack
+        else:
+            self.open = True  # an empty-handed click opens the thing clicked
 
     def _xdotool(self, *args, check=True):
         self.calls.append(("xdotool", *args))
@@ -66,12 +106,15 @@ class FakeSession:
         self.calls.append(("wait_gui", state))
         if self.gui_states and self.gui_states.pop(0) == "fail":
             raise RuntimeError(f"GUI never reached {state}")
+        if (state == "window") != self.open:
+            raise RuntimeError(f"GUI never reached {state} (now {self.gui_state()})")
 
     def gui_state(self):
-        return "world"
+        return "window" if self.open else "world"
 
     def close_guis(self, tries=6):
         self.calls.append(("close_guis",))
+        self.open = False
 
     def slot_filled(self, x, y):
         self.calls.append(("slot_filled", x, y))
@@ -98,13 +141,40 @@ class FakeState:
         self.entities = list(entities or [])
         self.pose = FakePose(*pose)
         self.reads = 0
+        self.cursor = None  # (item, count) on the cursor, as State.cursor_stack()
+        self.sticky = False  # a stack that will not go back (a full inventory)
+        self.unpickable = False  # clicks on slots do nothing (a GUI in the way)
 
     def read_inventory(self):
         self.reads += 1
-        return dict(self.inventory)
+        return {name: count for name, count in self.inventory.items() if count}
 
     def read_slots(self):
-        return {i: (name, count) for i, (name, count) in enumerate(self.inventory.items())}
+        return {i: (name, count) for i, (name, count) in enumerate(self.inventory.items()) if count}
+
+    def cursor_stack(self):
+        return self.cursor
+
+    def pick(self, slot):
+        """A click on inventory slot `slot`: the stack moves to the cursor."""
+        names = list(self.inventory)
+        if self.unpickable or self.cursor is not None or slot >= len(names):
+            return
+        name = names[slot]
+        if self.inventory[name] > 0:
+            self.cursor = (name, self.inventory[name])
+            self.inventory[name] = 0  # a held stack is not in the inventory array
+
+    def put_back(self):
+        if self.cursor is not None and not self.sticky:
+            name, count = self.cursor
+            self.inventory[name] = self.inventory.get(name, 0) + count
+            self.cursor = None
+
+    def use_one(self):
+        if self.cursor is not None:
+            name, count = self.cursor
+            self.cursor = (name, count - 1) if count > 1 else None
 
     def slot_of(self, item):
         for index, (name, count) in self.read_slots().items():
@@ -142,6 +212,7 @@ def backend(**kw):
         clock=lambda: clock["t"],
         **kw,
     )
+    session.game = state
     return live, session, state
 
 
@@ -198,6 +269,82 @@ def test_hold_refuses_when_memory_says_the_item_is_not_there():
     live, session, state = backend(state=FakeState(inventory={"coal": 5}))
     with pytest.raises(BackendError, match="no stone-furnace in the inventory"):
         live.hold("stone-furnace")
+
+
+def test_hold_is_proven_by_the_cursor_stack_in_memory():
+    live, session, state = backend(state=FakeState(inventory={"coal": 5, "stone-furnace": 2}))
+    live.hold("stone-furnace")
+    assert state.cursor == ("stone-furnace", 2)
+    assert not session.open  # back in the world view, the stack still in hand
+
+
+def test_hold_uses_a_stack_that_is_already_on_the_cursor():
+    """Live, 2026-12-11: the game had been saved with two furnaces in hand.
+    They are not in the inventory array, the bot looked only there, and the
+    run stopped on "no stone-furnace in the inventory"."""
+    state = FakeState(inventory={"coal": 5})
+    state.cursor = ("stone-furnace", 2)
+    live, session, _ = backend(state=state)
+    assert live.hold("stone-furnace") is None
+    assert not [c for c in session.calls if c[0] in ("click", "key")]
+
+
+def test_hold_puts_a_different_stack_back_first():
+    state = FakeState(inventory={"coal": 0, "stone-furnace": 2})
+    state.cursor = ("coal", 5)
+    live, session, _ = backend(state=state)
+    live.hold("stone-furnace")
+    assert state.cursor == ("stone-furnace", 2) and state.inventory["coal"] == 5
+    assert session.calls.index(("key", "q")) < session.calls.index(("key", "e"))
+
+
+def test_hold_starts_over_from_the_world_view_when_the_click_picks_nothing():
+    """A click that did not land is not answered with another E (it toggles):
+    the bot goes back to the world view, reads the slot again, and retries -
+    a bounded number of times."""
+    state = FakeState(inventory={"stone-furnace": 2})
+    state.unpickable = True
+    live, session, _ = backend(state=state)
+    with pytest.raises(BackendError, match="could not pick up stone-furnace"):
+        live.hold("stone-furnace")
+    clicks = [c for c in session.calls if c[0] == "click"]
+    assert len(clicks) == actions.HOLD_TRIES
+    assert session.calls.count(("close_guis",)) == actions.HOLD_TRIES
+    assert not session.open
+
+
+def test_open_inventory_never_presses_e_twice_on_a_guess():
+    """The loop two live runs died in: the screen was open, the sensor said
+    it was not, and every retry pressed E again - closing it. Now a miss goes
+    back to the world view (read back) before E is pressed again."""
+    session = FakeSession(gui_states=["fail"])  # the first wait does not see it
+    live, session, _ = backend(session=session)
+    live.open_inventory()
+    assert session.open
+    keys = [c for c in session.calls if c in (("key", "e"), ("close_guis",))]
+    assert keys == [("key", "e"), ("close_guis",), ("key", "e")]
+
+
+def test_open_inventory_gives_up_in_the_world_view():
+    session = FakeSession(gui_states=["fail", "fail"])
+    live, session, _ = backend(session=session)
+    with pytest.raises(actions.GuiTimeout, match="never opened"):
+        live.open_inventory()
+    assert not session.open
+    assert session.calls.count(("key", "e")) == 2
+
+
+def test_close_inventory_reads_the_state_before_every_e():
+    live, session, _ = backend()
+    live.close_inventory()  # already closed: nothing to press
+    assert session.calls == []
+    session.key("e")
+    live.close_inventory()
+    assert not session.open and session.calls.count(("key", "e")) == 2
+    session.key("e")
+    session.dead_keys.add("e")
+    with pytest.raises(BackendError, match="could not close the inventory"):
+        live.close_inventory()
 
 
 # -- primitives ----------------------------------------------------------------
@@ -273,15 +420,25 @@ def test_craft_reports_an_empty_search_instead_of_clicking():
 
 
 def test_place_holds_the_item_rotates_and_clicks_the_cursor_tile():
-    state = FakeState(inventory={"stone-furnace": 1}, pose=(10.0, 10.0))
+    state = FakeState(inventory={"stone-furnace": 2}, pose=(10.0, 10.0))
     live, session, _ = backend(state=state)
     detail = live.do_place(step("place", entity="stone-furnace", x=12.0, y=10.0, direction=8))
     rotates = [c for c in session.calls if c == ("key", "r")]
     assert len(rotates) == 2  # direction 8 = two quarter turns
     want = live.screen(actions.cursor_point((12.0, 10.0), (2, 2)))
     assert ("click", want[0], want[1], 1) in session.calls
-    assert ("key", "q") in session.calls  # the hand is cleared afterwards
+    # The rest of the stack goes back, and memory confirms the hand is empty.
+    assert ("key", "q") in session.calls
+    assert state.cursor is None and state.inventory["stone-furnace"] == 1
     assert "stone-furnace" in detail
+
+
+def test_placing_the_last_one_leaves_nothing_to_clear_and_presses_no_q():
+    state = FakeState(inventory={"stone-furnace": 1}, pose=(10.0, 10.0))
+    live, session, _ = backend(state=state)
+    live.do_place(step("place", entity="stone-furnace", x=12.0, y=10.0))
+    assert state.cursor is None
+    assert ("key", "q") not in session.calls
 
 
 def test_rotate_hovers_then_presses_r():
@@ -541,8 +698,8 @@ def drop_backend(state, item="coal"):
         if keysym == "z":
             if state.lost > 0:
                 state.lost -= 1
-            elif state.inventory.get(item, 0) > 0:
-                state.inventory[item] -= 1
+            elif state.cursor is not None and state.cursor[0] == item:
+                state.use_one()  # the drop key hands over one item from the cursor
 
     session.key_up = key_up
     return live, session
@@ -587,10 +744,19 @@ def test_insert_with_nothing_to_insert_is_a_backend_error():
 def test_take_uses_an_empty_hand_ctrl_click():
     live, session, _ = backend(state=FakeState(pose=(0.0, 0.0)))
     detail = live.do_take(step("take", x=2.0, y=0.0, item="iron-plate", count=8))
-    # empty hand first - with the pointer parked on the HUD (Q is also the pipette)
-    assert session.calls[:2] == [("move", *actions.HUD_PARK), ("key", "q")]
+    # The hand is empty (memory says so): no Q, which would be the pipette.
+    assert ("key", "q") not in session.calls
     assert ("key_down", "ctrl") in session.calls
     assert "iron-plate" in detail
+
+
+def test_take_empties_a_full_hand_first_with_the_pointer_parked():
+    state = FakeState(inventory={"coal": 0}, pose=(0.0, 0.0))
+    state.cursor = ("coal", 4)
+    live, session, _ = backend(state=state)
+    live.do_take(step("take", x=2.0, y=0.0, item="iron-plate", count=8))
+    assert session.calls[:2] == [("move", *actions.POINTER_PARK), ("key", "q")]
+    assert state.cursor is None and state.inventory["coal"] == 4
 
 
 def test_set_recipe_searches_the_picker():
@@ -733,10 +899,13 @@ def test_observe_uses_an_injected_research_reader():
 
 
 def test_recover_clears_the_hand_and_the_guis():
-    live, session, _ = backend()
+    state = FakeState(inventory={"coal": 0})
+    state.cursor = ("coal", 3)
+    live, session, _ = backend(state=state)
+    session.open = True
     live.recover(step("craft", item="x", count=1), 2)
-    assert ("key", "q") in session.calls
     assert ("close_guis",) in session.calls
+    assert not session.open and state.cursor is None and state.inventory["coal"] == 3
 
 
 def test_engine_runs_a_mission_against_the_live_backend():
@@ -898,14 +1067,44 @@ def test_autosave_research_survives_an_oracle_failure(tmp_path, monkeypatch):
     assert any("research read failed" in line for line in logs)
 
 
-def test_clear_hand_parks_the_pointer_on_the_hud_before_pressing_q():
+def test_clear_hand_presses_nothing_when_memory_says_the_hand_is_empty():
     """Q with an empty hand is the pipette: over ore it pulls a mining drill
-    out of the inventory. Over the HUD there is nothing to pick."""
+    out of the inventory (live: "no burner-mining-drill in the inventory" one
+    step later). The cursor stack is read from memory, so an empty hand is
+    known to be empty and no key is pressed at all."""
     live, session, _ = backend()
     live.clear_hand()
-    assert session.calls[0] == ("move", *actions.HUD_PARK)
-    assert session.calls[1] == ("key", "q")
-    assert not live.clickable(actions.HUD_PARK)
+    assert session.calls == []
+
+
+def test_clear_hand_parks_the_pointer_presses_q_and_reads_the_result_back():
+    state = FakeState(inventory={"coal": 0})
+    state.cursor = ("coal", 7)
+    live, session, _ = backend(state=state)
+    live.clear_hand()
+    assert session.calls == [("move", *actions.POINTER_PARK), ("key", "q")]
+    assert state.cursor is None and state.inventory["coal"] == 7
+
+
+def test_the_pointer_rests_where_nothing_raises_a_tooltip():
+    """It used to rest on the research panel at (1150, 52). The panel's
+    tooltip reaches down to y=300 and left to x=706 - over the character
+    screen's title bar, where the GUI classifier reads its pixels."""
+    live, _, _ = backend()
+    x, y = actions.POINTER_PARK
+    assert not live.clickable(actions.POINTER_PARK)  # not on the world: nothing to pipette
+    assert 1062 <= x <= 1210 and 140 <= y <= 310  # on the minimap (measured frame)
+    assert y > 120  # below the research panel and the shortcut row
+
+
+def test_clear_hand_says_so_when_the_stack_will_not_go_back():
+    state = FakeState()
+    state.cursor = ("coal", 7)
+    state.sticky = True
+    live, session, _ = backend(state=state)
+    with pytest.raises(BackendError, match="could not put coal back"):
+        live.clear_hand()
+    assert session.calls.count(("key", "q")) == 3
 
 
 def test_clickable_excludes_the_quickbar_and_the_minimap():
@@ -962,8 +1161,8 @@ def test_recover_releases_everything_and_checks_the_sensors_first():
     for key in ("w", "a", "s", "d", "ctrl", "shift"):
         assert ("key_up", key) in session.calls
     assert ("up", 3) in session.calls  # a mining hold must not stay down either
-    assert checked and checked[0] <= session.calls.index(("key", "q"))
-    assert session.calls[-1] == ("close_guis",)
+    assert checked and checked[0] <= session.calls.index(("close_guis",))
+    assert session.calls[-1] == ("close_guis",)  # empty hand: nothing more to press
 
 
 def test_settle_pose_releases_movement_keys_and_waits_for_stillness():

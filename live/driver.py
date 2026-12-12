@@ -68,7 +68,12 @@ MENU_GREEN = ((530, 273), (750, 273))  # the Resume button, either side of its c
 MENU_EXIT = (560, 475)  # the red Exit button
 MENU_TITLE = (640, 236)  # the menu's title bar (frame grey)
 TECH_FRAME = ((800, 47), (640, 675), (36, 360), (1242, 360), (1000, 670))
-WINDOW_TITLE = ((637, 177), (760, 177))  # the character screen's title bar
+# The character screen's title bar. Three probes and a majority, because one
+# of them can be covered: with the pointer resting on the research panel, the
+# panel's tooltip hid (760, 177), the open screen read as "world", and two
+# live runs died retrying E (live/runs/m2/gui-probes-tooltip.json).
+WINDOW_TITLE = ((637, 177), (760, 177), (560, 177))
+WINDOW_QUORUM = 2
 GUI_PROBES = (*MENU_GREEN, MENU_EXIT, MENU_TITLE, *TECH_FRAME, *WINDOW_TITLE)
 
 FRAME_GREY = 49  # the GUI frame color is (49, 48, 49)
@@ -118,7 +123,7 @@ def classify_gui(pixels: list[tuple[int, int, int]]) -> str:
         return "menu"
     if sum(_is_frame_grey(by[p]) for p in TECH_FRAME) >= len(TECH_FRAME) - 1:
         return "tech"
-    if all(_is_frame_grey(by[p]) for p in WINDOW_TITLE):
+    if sum(_is_frame_grey(by[p]) for p in WINDOW_TITLE) >= WINDOW_QUORUM:
         return "window"
     return "world"
 
@@ -144,6 +149,7 @@ class GameSession:
         self.xvfb: subprocess.Popen | None = None
         self.game: subprocess.Popen | None = None
         self.window: str | None = None
+        self._pointer: tuple[int, int] | None = None  # where we last put the pointer
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -267,7 +273,20 @@ class GameSession:
         self._xdotool("keyup", keysym)
 
     def mouse_move(self, x: int, y: int) -> None:
+        """Warp the pointer, waiting for the X server to report it moved.
+
+        ``--sync`` waits until the pointer has *left* where it was - so a
+        move to the spot it is already on waits out xdotool's whole patience,
+        15 seconds (500 polls of 30 ms). Every placement, insert and take
+        parks the pointer on its target and then clicks that same target:
+        measured live, 19 s per placement of which 15 s were this. A move to
+        the last commanded position is therefore sent without the wait.
+        """
+        if self._pointer == (x, y):
+            self._xdotool("mousemove", str(x), str(y))
+            return
         self._xdotool("mousemove", "--sync", str(x), str(y))
+        self._pointer = (x, y)
 
     def click(self, x: int, y: int, button: int = 1, dwell: float = 0.45) -> None:
         # The game samples its own cursor per frame; under software rendering a

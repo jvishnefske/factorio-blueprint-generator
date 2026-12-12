@@ -350,3 +350,93 @@ def test_entity_contents_survives_a_burner_that_went_away():
     contents, fuel = state.entity_contents(ent, vptr)
     assert contents == {"iron-ore": 1} and fuel == {}
     assert state.burner_pointer_offsets(0xDEAD_0000, vptr) == []  # unreadable entity
+
+
+# -- the cursor stack and the open GUI (measured live 2026-12-12) ---------------
+
+
+def player_state(cursor: bytes = b"", gui_type: int = 0, gui_class: str | None = None):
+    """A State over fake memory laid out as measured (live/runs/m2/gui-memory.json)."""
+    import live.state as st
+
+    base = 0x5E00_0000_0000
+    vt = {"ControllerGui": 0x100, "MiningDrillGui": 0x200}
+    mem = SparseMemory()
+    controller, char = 0x7400_0000_1000, 0x7400_0000_8000
+    targeter, cell, gui = 0x5E6C_0000_2000, 0x7400_0000_F000, 0x5E6C_0000_7000
+    mem.write(controller, bytes(0x200))
+    mem.write(char, bytes(0x600))
+    mem.write(targeter, bytes(0x100))
+    mem.u64(controller + st.CONTROLLER_CHARACTER_OFF, char)
+    mem.u64(controller + st.CONTROLLER_GUI_TYPE_PTR_OFF, cell)
+    mem.u64(controller + st.CONTROLLER_TARGETER_OFF, targeter)
+    mem.write(cell, bytes([gui_type]) + bytes(7))
+    mem.write(char + st.CHARACTER_CURSOR_STACK_OFF, cursor.ljust(st.SLOT_BYTES, b"\0"))
+    if gui_class is not None:
+        mem.u64(targeter + st.TARGETER_OPENED_GUI_OFF, gui)
+        mem.u64(gui, base + vt[gui_class] + 0x10)
+    state = object.__new__(st.State)
+    state.base = base
+    state.controller = controller
+    state.vtables = st.VTableIndex([(addr, 0x80, name) for name, addr in vt.items()])
+    state._read = mem.read
+    state.item_name = {0x62: "stone-furnace", 0x86: "coal"}.get
+    return state, mem, controller
+
+
+def test_cursor_stack_is_decoded_from_the_bytes_measured_live():
+    """`02000000 62000132` at Character+0x4D8: two stone furnaces in hand."""
+    state, _, _ = player_state(cursor=bytes.fromhex("02000000 62000132"))
+    assert state.cursor_stack() == ("stone-furnace", 2)
+    state, _, _ = player_state(cursor=bytes.fromhex("14000000 86000132"))
+    assert state.cursor_stack() == ("coal", 20)
+
+
+def test_an_empty_hand_reads_as_none_and_an_unknown_item_is_never_dropped():
+    state, _, _ = player_state(cursor=bytes(8))
+    assert state.cursor_stack() is None
+    state, _, _ = player_state(cursor=slot(3, 0x777))
+    assert state.cursor_stack() == ("item#1911", 3)
+
+
+def test_cursor_stack_needs_a_character():
+    import live.state as st
+
+    state, mem, controller = player_state()
+    mem.u64(controller + st.CONTROLLER_CHARACTER_OFF, 0)
+    with pytest.raises(RuntimeError, match="no character"):
+        state.cursor_stack()
+
+
+@pytest.mark.parametrize(
+    ("gui_type", "gui_class"),
+    [(0, None), (3, "ControllerGui"), (1, "MiningDrillGui")],
+)
+def test_gui_type_and_class_are_the_games_own_record(gui_type, gui_class):
+    state, _, _ = player_state(gui_type=gui_type, gui_class=gui_class)
+    assert state.gui_type() == gui_type
+    assert state.gui_class() == gui_class
+
+
+def test_a_gui_type_cell_that_is_not_a_gui_type_is_an_error_not_no_gui():
+    """A layout that moved must fail loudly: 0 would read as "nothing open"."""
+    import live.state as st
+
+    state, mem, controller = player_state(gui_type=200)
+    with pytest.raises(RuntimeError, match="implausible gui_type"):
+        state.gui_type()
+    mem.u64(controller + st.CONTROLLER_GUI_TYPE_PTR_OFF, 0x10)
+    with pytest.raises(RuntimeError, match="not a pointer"):
+        state.gui_type()
+
+
+def test_gui_class_is_none_when_the_chain_does_not_resolve():
+    import live.state as st
+
+    state, mem, controller = player_state(gui_type=3, gui_class="ControllerGui")
+    mem.u64(controller + st.CONTROLLER_TARGETER_OFF, 0)
+    assert state.gui_class() is None
+    state, mem, controller = player_state(gui_type=3, gui_class="ControllerGui")
+    targeter = struct.unpack("<Q", mem.read(controller + st.CONTROLLER_TARGETER_OFF, 8))[0]
+    mem.u64(targeter + st.TARGETER_OPENED_GUI_OFF, 0x7FFF_0000_0000)  # unmapped
+    assert state.gui_class() is None

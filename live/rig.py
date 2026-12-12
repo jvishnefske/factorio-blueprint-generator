@@ -56,6 +56,7 @@ class LiveRig:
         self.backend = None
         self.suite = None
         self.research = None
+        self.gui = None
         self.boots = 0
 
     # -- lifecycle ---------------------------------------------------------
@@ -101,6 +102,7 @@ class LiveRig:
         # short-lived copy: settle on the group that is still counting.
         time.sleep(2.0)
         self.suite.promote_mirror()
+        self.gui = self._gui_sensor()
         self.mover = TickMover(self.xi, self.tick, self.pose, log=self.log)
         self.nav = LiveNav(
             self.mover,
@@ -120,7 +122,25 @@ class LiveRig:
             research=self.research,
             log=self.log,
             health=self.suite.ensure,
+            gui=self.gui,
         )
+
+    def _gui_sensor(self):
+        """GUI state from memory if the reader proves itself here, else pixels.
+
+        The proof is a round trip on the real game (live/gui.selftest): no
+        GUI, the character screen after E, no GUI after E again. A build
+        whose layout moved fails it, says so, and runs on the pixel
+        classifier the bot used before.
+        """
+        from live.gui import MemoryGui, PixelGui, selftest
+
+        gui = MemoryGui(self.session, self.state, self.suite.tick_alive, log=self.log)
+        if selftest(gui, self.session, log=self.log):
+            return gui
+        self.log("[rig] GUI state falls back to the pixel classifier for this session")
+        self.session.close_guis()
+        return PixelGui(self.session)
 
     def alive(self) -> bool:
         game = getattr(self.session, "game", None)

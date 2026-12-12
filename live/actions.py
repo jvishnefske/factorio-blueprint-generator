@@ -48,6 +48,7 @@ from pathlib import Path
 
 from live.bpimport import PX_PER_TILE, world_to_screen
 from live.engine import BackendError
+from live.gui import WINDOW, WORLD, GuiTimeout, PixelGui
 from live.mission import EntitySpec, Step, WorldView
 
 # -- GUI geometry (1280x720 window, UI scale 100%) ----------------------------
@@ -83,7 +84,15 @@ MINE_RELOCATIONS = 3  # walks to thicker ore before a mining order gives up
 # side panel (right), the quickbar and weapon panel (bottom) and the window's
 # black margin. Measured from screenshots; (x0, y0, x1, y1).
 WORLD_RECT = (60, 60, 1030, 590)
-HUD_PARK = (1150, 52)  # on the research panel: nothing there to pipette
+# Where the pointer rests while Q is pressed: on the minimap. Nothing there to
+# pipette, and - unlike the research panel at (1150, 52), where it used to
+# rest - nothing that raises a tooltip. That tooltip covered the pixel the
+# GUI classifier read, an open character screen was taken for the world view,
+# and two live runs died on "GUI never reached state 'window'" (measured:
+# live/runs/m2/gui-probes-tooltip.json).
+POINTER_PARK = (1136, 225)
+HOLD_TRIES = 2  # times to pick a stack before giving up
+HAND_SETTLE = 1.5  # seconds for a pick-up or a put-back to show in memory
 APPROACH_DISTANCE = 2.5  # tiles from a target when walking closer to click it
 
 
@@ -189,11 +198,15 @@ class LiveBackend:
         radius: float = 24.0,
         px_per_tile: float = PX_PER_TILE,
         health=None,
+        gui=None,
         log=print,
         sleep=time.sleep,
         clock=time.monotonic,
         wall=time.time,
     ):
+        # Which GUI is up: live/gui.MemoryGui in a real run (the rig builds
+        # it once the sensors are locked), the pixel classifier otherwise.
+        self.gui = gui or PixelGui(session)
         self.sleep = sleep  # injectable so the unit tests do not really wait
         self.clock = clock
         self.wall = wall  # wall-clock time, comparable with a save file's mtime
@@ -322,59 +335,131 @@ class LiveBackend:
 
     # -- housekeeping ------------------------------------------------------
 
+    def held(self) -> tuple[str, int] | None:
+        """The stack on the cursor as (item, count), from memory; None = empty."""
+        return self.state.cursor_stack()
+
+    def _await_hand(self, want, timeout: float = HAND_SETTLE) -> bool:
+        """Poll memory until `want(held)` is true; False when it never is."""
+        deadline = self.clock() + timeout
+        while True:
+            if want(self.held()):
+                return True
+            if self.clock() >= deadline:
+                return False
+            self.sleep(0.1)
+
     def clear_hand(self) -> None:
-        """Put whatever is on the cursor back (q) - with the pointer on the HUD.
+        """Put whatever is on the cursor back - only if memory says something is.
 
         Q is two keys in one: with something in hand it clears the cursor, and
         with an *empty* hand it is the pipette - it picks up whatever building
         would go on the thing under the pointer. Over an ore tile that is a
         mining drill: live, a routine "clear the hand" above the iron patch
         pulled the drill stack out of the inventory onto the cursor, and the
-        next step reported "no burner-mining-drill in the inventory". Over the
-        HUD there is nothing to pipette, so that is where the pointer goes
-        first.
+        next step reported "no burner-mining-drill in the inventory". So the
+        key is only pressed when the cursor stack read from memory is not
+        empty, with the pointer resting where there is nothing to pipette,
+        and the result is read back.
         """
-        self.session.mouse_move(*HUD_PARK)
-        self.sleep(0.15)
-        self.session.key("q")
-        self.sleep(0.2)
+        held = self.held()
+        if held is None:
+            return
+        for _ in range(3):
+            self.session.mouse_move(*POINTER_PARK)
+            self.sleep(DWELL)  # the game samples its pointer once per frame
+            self.session.key("q")
+            if self._await_hand(lambda now: now is None):
+                return
+        raise BackendError(f"could not put {held[0]} back: it is still on the cursor")
+
+    def open_inventory(self) -> None:
+        """Open the character screen and *see* it open, or raise.
+
+        E toggles. Pressing it again because the screen "did not open" closes
+        a screen that did - the loop two live runs died in - so a miss is
+        answered by going back to the world view first (Escape, read back),
+        never by a second E on a guess.
+        """
+        for attempt in (1, 2):
+            if self.gui.state() != WORLD:
+                self.gui.close_all()
+            self.session.key("e")
+            try:
+                self.gui.wait(WINDOW)
+                return
+            except GuiTimeout as exc:
+                self.log(f"[actions] the character screen did not open (try {attempt}): {exc}")
+        self.gui.close_all()
+        raise GuiTimeout("the character screen never opened")
+
+    def close_inventory(self) -> None:
+        """Close the character screen with E, which keeps a held stack."""
+        for _ in range(4):
+            if self.gui.state() == WORLD:
+                return
+            self.session.key("e")  # E keeps the stack; Escape would cancel it
+            try:
+                self.gui.wait(WORLD, timeout=2.0)
+                return
+            except GuiTimeout:
+                continue
+        raise BackendError("could not close the inventory while holding a stack")
 
     def recover(self, step: Step, attempt: int) -> None:
-        """Between retries: drop the cursor stack and get back to the world."""
+        """Between retries: back to a *known* state - world view, empty hand.
+
+        Both are read back from memory, so the next attempt starts from what
+        the game says is true and not from what the last attempt assumed.
+        """
         self.log(f"[actions] recovering before attempt {attempt} of {step.id}")
         for key in ("w", "a", "s", "d", "ctrl", "shift"):
             self.session.key_up(key)  # nothing a dead attempt held may stay down
         self.session.mouse_up(3)
         if self.health is not None:
             self.health()
+        self.gui.close_all()
         self.clear_hand()
-        self.session.close_guis()
 
     def settle(self, step: Step) -> None:
         self.sleep(float(step.params.get("settle", 0.3)))
 
     # -- inventory handling ------------------------------------------------
 
-    def hold(self, item: str) -> int:
-        """Pick the stack of `item` onto the cursor; returns the slot used.
+    def hold(self, item: str) -> int | None:
+        """Get a stack of `item` onto the cursor; returns the slot it came from.
 
         The slot comes from memory (R1), so this never guesses which slot a
-        crafted item merged into.
+        crafted item merged into - and so does the proof that the click
+        worked: the stack is on the cursor when memory says it is. Returns
+        None when the item was already in hand (a retry, or a game saved
+        mid-step: the cursor stack is not in the inventory array, and looking
+        only there used to report "no stone-furnace in the inventory").
         """
-        slot = self.state.slot_of(item)
-        if slot is None:
-            raise BackendError(f"no {item} in the inventory")
-        self.session.key("e")
-        self.session.wait_gui("window")
-        self.sleep(0.4)
-        self.session.click(*inv_slot_px(slot))
-        self.sleep(0.3)
-        for _ in range(4):
-            self.session.key("e")  # E keeps the stack; Escape would cancel it
-            self.sleep(0.8)
-            if self.session.gui_state() == "world":
+        held = self.held()
+        if held is not None and held[0] == item:
+            if self.gui.state() != WORLD:
+                self.close_inventory()
+            return None
+        if held is not None:
+            self.clear_hand()
+        for attempt in range(1, HOLD_TRIES + 1):
+            slot = self.state.slot_of(item)
+            if slot is None:
+                raise BackendError(f"no {item} in the inventory")
+            self.open_inventory()
+            self.sleep(0.4)
+            self.session.click(*inv_slot_px(slot))
+            if self._await_hand(lambda now: now is not None and now[0] == item):
+                self.close_inventory()
                 return slot
-        raise BackendError("could not close the inventory while holding a stack")
+            self.log(
+                f"[actions] slot {slot} did not put {item} on the cursor "
+                f"(try {attempt}, holding {self.held()}); starting over from the world view"
+            )
+            self.gui.close_all()
+            self.clear_hand()
+        raise BackendError(f"could not pick up {item}: the cursor never held it")
 
     # -- primitives --------------------------------------------------------
 
@@ -396,21 +481,21 @@ class LiveBackend:
         # cables, two belts): clicking once per item would spend twice the
         # plates the plan budgeted.
         clicks = max(1, -(-count // _result_amount(recipe, item)))
+        self.clear_hand()  # a held stack is not in the inventory the recipe draws on
         before = self.state.read_inventory().get(item, 0)
-        self.session.key("e")
-        self.session.wait_gui("window")
+        self.open_inventory()
         self.sleep(0.5)
         self.session.key("ctrl+f")
         self.sleep(0.8)
         self.session.type_text(name)
         self.sleep(1.5)
         if not self.session.slot_filled(*FIRST_RECIPE_SLOT):
-            self.session.close_guis()
+            self.gui.close_all()
             return f"recipe search for {name!r} showed no result"
         for _ in range(clicks):
             self.session.click(*FIRST_RECIPE_SLOT)
             self.sleep(0.25)
-        self.session.close_guis()
+        self.gui.close_all()
         return self._await_crafted(item, before, count, clicks, float(step.timeout or 600.0))
 
     def _await_crafted(self, item: str, before: int, count: int, clicks: int, timeout: float):
@@ -627,6 +712,7 @@ class LiveBackend:
         """
         item = step.params["item"]
         center = (float(step.params["x"]), float(step.params["y"]))
+        self.clear_hand()  # a stack left on the cursor is not in the count below
         have = self.state.read_inventory().get(item, 0)
         want = int(step.params.get("count") or have)
         if have < 1:
@@ -710,7 +796,7 @@ class LiveBackend:
         sx, sy = self.aim(center, clearance=2.5)
         self.session.click(sx, sy, 1, dwell=DWELL)
         try:
-            self.session.wait_gui("window")
+            self.gui.wait(WINDOW)
         except RuntimeError:
             return f"machine GUI never opened at ({sx}, {sy})"
         self.sleep(0.5)
@@ -721,11 +807,11 @@ class LiveBackend:
         self.session.type_text(recipe)
         self.sleep(1.5)
         if not self.session.slot_filled(*FIRST_RECIPE_SLOT):
-            self.session.close_guis()
+            self.gui.close_all()
             return f"recipe picker showed no result for {recipe!r}"
         self.session.click(*FIRST_RECIPE_SLOT)
         self.sleep(0.4)
-        self.session.close_guis()
+        self.gui.close_all()
         return f"set {recipe} on the machine at {center}"
 
     def do_research(self, step: Step) -> str:
@@ -746,7 +832,7 @@ class LiveBackend:
             self.clear_hand()
             self.session.key("t")
             try:
-                self.session.wait_gui("window")
+                self.gui.wait(WINDOW)
             except RuntimeError:
                 return "technology screen never opened"
             self.sleep(0.8)
@@ -756,14 +842,14 @@ class LiveBackend:
             self.sleep(1.5)
             slot = (TECH_FIRST_RESULT[0] + index * TECH_RESULT_PITCH, TECH_FIRST_RESULT[1])
             if not self.session.slot_filled(*slot):
-                self.session.close_guis()
+                self.gui.close_all()
                 return detail
             started = self.wall()
             self.session.click(*slot)
             self.sleep(0.6)
             self.session.click(*RESEARCH_START)
             self.sleep(0.5)
-            self.session.close_guis()
+            self.gui.close_all()
             verdict = self._await_research(tech, started, timeout)
             detail = f"result {index + 1} for {name!r}: {verdict}"
             if not verdict.startswith("other:"):
@@ -799,7 +885,7 @@ class LiveBackend:
         with ClipboardOwner(self.session.display, blueprint):
             self.session.click(*IMPORT_SHORTCUT, dwell=DWELL)
             try:
-                self.session.wait_gui("window")
+                self.gui.wait(WINDOW)
             except RuntimeError:
                 return "the import dialog never opened (construction robotics?)"
             self.sleep(0.6)
@@ -821,13 +907,13 @@ class LiveBackend:
         sx, sy = self.aim(center, clearance=5.5)
         self.session.click(sx, sy, 1, dwell=DWELL)
         try:
-            self.session.wait_gui("window")
+            self.gui.wait(WINDOW)
         except RuntimeError:
             return f"silo GUI never opened at ({sx}, {sy})"
         self.sleep(0.6)
         self.session.click(*SILO_LAUNCH)
         self.sleep(1.5)
-        self.session.close_guis()
+        self.gui.close_all()
         self.launch_presses += 1
         return self._await_launch(before, float(step.timeout or 600.0))
 
