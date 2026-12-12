@@ -117,8 +117,55 @@ def test_video_is_on_by_default_and_no_video_turns_it_off(monkeypatch):
 class Args:
     def __init__(self, **kw):
         self.no_video = False
+        self.no_stream = False
         self.video_dir = None
         self.__dict__.update(kw)
+
+
+def test_the_live_view_is_on_by_default_and_has_its_own_switches(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(speedrun, "cmd_run", lambda args: seen.setdefault("args", args) and 0)
+    speedrun.main([])
+    args = seen["args"]
+    assert args.no_stream is False and args.stream_port == 8097
+    assert args.stream_bind is None and args.stream_allow is None  # -> 192.168.1.148, any client
+    seen.clear()
+    speedrun.main(
+        ["--no-stream", "--stream-bind", "127.0.0.1", "--stream-port", "9000",
+         "--stream-allow", "10.0.0.0/8", "--stream-allow", "192.168.1.0/24"]
+    )  # fmt: skip
+    args = seen["args"]
+    assert args.no_stream is True and args.no_video is False  # the recording is separate
+    assert (args.stream_bind, args.stream_port) == ("127.0.0.1", 9000)
+    assert args.stream_allow == ["10.0.0.0/8", "192.168.1.0/24"]
+
+
+def test_the_recorder_gets_a_scratch_stream_directory_beside_the_run_not_in_the_archive(
+    monkeypatch, tmp_path
+):
+    from live import video
+
+    monkeypatch.setattr(video.RunRecorder, "start", lambda self: True)
+    run = tmp_path / "scratch" / "run-20261212-010203"
+    rec = speedrun.start_recorder(
+        Args(video_dir=str(tmp_path / "archive"), stream_bind="127.0.0.1", stream_port=9001,
+             stream_allow=["10.0.0.0/8"]),
+        run,
+        print,
+    )  # fmt: skip
+    assert rec.stream_dir == run / "stream"
+    assert not str(rec.stream_dir).startswith(str(tmp_path / "archive"))
+    assert (rec.stream_bind, rec.stream_port, rec.stream_allow) == (
+        "127.0.0.1",
+        9001,
+        ["10.0.0.0/8"],
+    )
+    said = []
+    off = speedrun.start_recorder(Args(video_dir=str(tmp_path), no_stream=True), run, said.append)
+    assert off.stream_dir is None  # recorded, but not streamed
+    assert any("--no-stream" in line for line in said)
+    # --no-video turns both off: the stream is a tap of the recording
+    assert speedrun.start_recorder(Args(no_video=True, no_stream=False), run, print) is None
 
 
 def test_start_recorder_records_into_the_run_id_directory(monkeypatch, tmp_path):

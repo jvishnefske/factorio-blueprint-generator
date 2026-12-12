@@ -136,6 +136,38 @@ the only video: one real-time encode, no second pass. The recorder is a separate
 process that can neither slow nor stop the run (`live/video.py`); retention is
 rolling: only the newest 5 run directories are kept.
 
+### Watching a run live, from a phone
+
+The same frames also feed a second real-time output: a low-bitrate **HLS** stream
+(480p, 10 fps, ~500 kbit/s, 2 s segments, a window of the last 6) that a phone's
+browser plays in a plain `<video>` tag. It is "watch now", view-only and not an
+archive (`run.mp4` is the archive); the playlist and segments are scratch files in
+`<run dir>/stream/` and are deleted when the run ends. `live/stream.py` has the
+ffmpeg command and a small static file server (its own niced process, one address,
+three kinds of path: the page, `stream.m3u8`, `seg-N.ts`) that serves them on
+`http://192.168.1.148:8097/` while the run is going.
+
+To watch from outside the LAN, open `https://fbot.<site host>` (the homelab-flux
+`fbot-stream` app) on the phone, log in once with the Keycloak passkey, and the
+page plays the stream: no app and no VNC client. The file server is unauthenticated
+plain HTTP by design; the login is done by that ingress, so do not port-forward
+`:8097` anywhere. For interactive control or takeover on the LAN use
+`live/vncview.py` instead.
+
+| flag | effect |
+|---|---|
+| `--no-video` | no recording **and** no live view (the stream taps the recorder's capture) |
+| `--no-stream` | record, but serve no live view |
+| `--stream-bind ADDR` / `$FBOT_STREAM_BIND` | listen address (default `192.168.1.148`) |
+| `--stream-port N` | port (default `8097`; the cluster's EndpointSlice points here) |
+| `--stream-allow CIDR` | repeatable; only serve clients in these networks (default: any that can reach the bind address - the cluster nodes' addresses are what the ingress connects from) |
+
+A dead stream encoder, a port that is already taken or an address this host does not
+have costs the run nothing: it is a `[stream]` line in the run log and the recording
+carries on. The page loads `hls.js` (for Android/desktop browsers; iOS Safari plays
+HLS natively) from jsDelivr, version-pinned with a Subresource Integrity hash: the
+library is ~620 kB minified, which is not worth vendoring into this repo.
+
 The run decides and verifies from **memory** - tick, pose, inventory, entities,
 the open GUI and the stack on the cursor - and needs no OpenCV.
 `--vision-check` (or `FBOT_VISION_CHECK=1`, with OpenCV installed) adds an

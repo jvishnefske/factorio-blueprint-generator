@@ -525,7 +525,7 @@ def test_the_capture_module_is_runnable_as_a_command(tmp_path, monkeypatch):
     )
     assert code == 0
     assert seen["args"] == (Path("fb"), Path("o.mp4"), Path("t.txt"))
-    assert seen["kw"] == {"fps": 12, "stats": None}
+    assert seen["kw"] == {"fps": 12, "stats": None, "hls_dir": None}
 
 
 def test_video_root_default_and_override(monkeypatch, tmp_path):
