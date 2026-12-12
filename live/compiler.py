@@ -343,9 +343,16 @@ class Config:
     plates_target: int = 100  # M2 exit test
     bootstrap_furnaces: int = 4
     bootstrap_drills: int = 2
-    red_packs: int = 60  # hand-made red science for the first research
+    #: Hand-made red science for the first research: None is what the two
+    #: technologies need (10 + 25 units, one pack each) and a few spare, a number
+    #: overrides it.
+    red_packs: int | None = None
     use_blueprints: bool = True  # stamp modules once construction-robotics is in
     monitor_chest: str = "wooden-chest"
+
+
+#: Researched with hand-made science at the end of M3 (what M5 needs first).
+M3_TECHS = ("automation", "electric-mining-drill")
 
 
 class Compiler:
@@ -1304,18 +1311,37 @@ class Compiler:
         self.wait_for([m.researched("automation-science-pack")], timeout=300.0, poll=10.0)
         self.researched.add("automation-science-pack")
 
-        # Hand-made red science for the two technologies M5 needs.
+        # Hand-made red science for the two technologies M5 needs. The lab
+        # does not wait for all of it: a first batch goes in and both
+        # technologies are queued, and the rest is made - harvest waits and
+        # crafting included - while the lab works through the first batch
+        # (a unit is 10 s of lab time against 5 s to craft a pack, and the
+        # plates are the slow part). Making all of it first put ~700 s of
+        # harvest and hand-crafting in front of 350 s of research, one after
+        # the other.
         packs = self.cfg.red_packs
-        self.supply({"automation-science-pack": packs})
-        self.insert(lab, "automation-science-pack", packs)
-        self.research("automation", wait=False)
-        self.research("electric-mining-drill", wait=False)
+        if packs is None:
+            # A unit is one pack; a few spare cover a lab that ends a unit short.
+            packs = sum(self.gd.techs[t].unit_count or 0 for t in M3_TECHS) + self.PACK_SPARE
+        pack = "automation-science-pack"
+        first = min(packs, self.FIRST_PACK_BATCH)
+        self.supply({pack: first})
+        self.insert(lab, pack, first)
+        for tech in M3_TECHS:
+            self.research(tech, wait=False)
+        if packs > first:
+            self.supply({pack: packs - first})
+            self.insert(lab, pack, packs - first)
         self.await_researched("automation")
         self.await_researched("electric-mining-drill")
         self.checkpoint(
             "m3-first-research",
             [m.researched("automation"), m.researched("electric-mining-drill")],
         )
+
+    #: Packs put in the lab before the rest are made: 20 is 200 s of lab time.
+    FIRST_PACK_BATCH = 20
+    PACK_SPARE = 5
 
     #: The first steam plant, drawn for a pump on tile (0, 0) that faces north
     #: (water north of it): name -> (top-left dx, dy, width, height). The rest

@@ -549,6 +549,29 @@ def test_harvest_shares_the_order_across_the_pairs_instead_of_filling_one():
     assert wanted == [100, 100, 100, 100]
 
 
+def test_m3_starts_the_lab_on_a_first_batch_and_makes_the_rest_while_it_works():
+    """The lab is fed 20 packs, both techs are queued, and only then the other
+    20 (35 needed + 5 spare) are harvested for, crafted and inserted: the
+    research no longer starts after all the science is made."""
+    mission = co.compile_mission(terrain=SimMap.nauvis_like(), gd=GD, through="M3")
+    steps = [s for s in mission.steps if s.milestone == "M3"]
+    pack = "automation-science-pack"
+    into_lab = [
+        (i, s.params["count"])
+        for i, s in enumerate(steps)
+        if s.kind == "insert" and s.params["item"] == pack
+    ]
+    assert [count for _, count in into_lab] == [20, 20]
+    queued = [i for i, s in enumerate(steps) if s.kind == "research"]
+    assert len(queued) == 2
+    # first batch in, then both techs queued, then the second batch is made
+    assert into_lab[0][0] < queued[0] < queued[1] < into_lab[1][0]
+    crafts = [i for i, s in enumerate(steps) if s.kind == "craft" and s.params["item"] == pack]
+    assert crafts[-1] > queued[1]
+    needed = sum(GD.techs[t].unit_count for t in co.M3_TECHS)
+    assert sum(count for _, count in into_lab) == needed + co.Compiler.PACK_SPARE
+
+
 def test_m3_queues_both_researches_before_waiting_for_either():
     """A tech clicked while another runs joins the game's research queue, so
     the second one does not wait for an autosave to confirm the first."""
