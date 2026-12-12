@@ -20,6 +20,7 @@ FBOT_RUNS=$HOME/.hermes/cache/scratch/fbot/runs \
   --run 'python live/speedrun.py'
 ```
 
+(`./speedrun` at the repo root is the same command with the nix-shell wrapped around it.)
 No arguments: fresh seed-424242 map, private Xvfb, supervised run towards the launch,
 recorded. OpenCV is **not** in that environment on purpose - the default path must not
 need it. Outputs: the run directory `$FBOT_RUNS/run-<stamp>/` (`run.log`, `report.json`,
@@ -51,7 +52,9 @@ Compiled order is M1, M2, M3, M5, M6, M7, M8, M4, M9, M10 (`live/ROADMAP.md` sec
 | M9 | purple/yellow science, `rocket-silo` researched | 228 | no | | | |
 | M10 | silo built, rocket launched | 14 | no | | | |
 
-Earlier M1 runs for comparison: run-20261211-154901 reached M1 at tick 23732 (it spent
+M2 was reached twice on 2026-12-12, from two fresh maps: run-20261212-010025 (the default
+command, table above) and run-20261212-011923 (`--through M2 --vision-check`; M1 at tick
+11138, M2 at tick 52060). Earlier M1 runs for comparison: run-20261211-154901 reached M1 at tick 23732 (it spent
 15 s per placement, insert and take on a pointer stall, fixed below).
 
 ## Sensing: what comes from memory, and what does not (yet)
@@ -114,10 +117,53 @@ Starting point: furthest milestone M1; run-20261211-154901 stopped at `m2-0055-s
    Every placement, insert and take did that. Measured in the lab: placement 19 s -> 4 s,
    insert 20 s -> 4 s. M1 went from tick 23732 to tick 10449.
 
-## Current blocker
+7. **Not the same click four times** (commit `14947de`): from the third attempt on,
+   `recover()` refocuses the window and walks to another side of the target before the
+   next try; the supervisor's recoveries use that escalated form and say so in the report.
+8. **Result**: run-20261212-010025 (default command, fresh map, no OpenCV installed)
+   reached **M2 at tick 50163 with 0 recoveries** (M1 at tick 10449): the M2 checkpoint
+   read `iron-plate=107>=100` from memory. Report:
+   `~/.hermes/cache/scratch/fbot/runs/run-20261212-010025/report.json`; video (20 min,
+   83 MB, 0 dropped frames) and 2-minute time-lapse under
+   `~/Videos/factorio-speedrun/run-20261212-010025/`.
+9. **`--vision-check`** (`live/visioncheck.py`, commit `f980a28`): OpenCV as a witness for
+   four facts - GUI open/closed, entity appeared at the placed tile, character moved as
+   far as the screen scrolled, inventory slot occupancy. Tried live on a
+   second full run, run-20261212-011923 (`--through M2 --vision-check`, OpenCV installed):
+   M2 again (63/63 steps, 0 recoveries, tick 52060), and **78 agreements, 0 disagreements,
+   19 unknown** - GUI 46/0/0, inventory slots 21/0/5, placements 8/0/2, pose 3/0/12 (most
+   walks are longer than two overlapping frames, which is "unknown", never a guess).
+   Tests: 776 pass without OpenCV (50 skipped, all `importorskip("cv2")`), 826 with.
 
-See the end of "This session" - updated when the run in progress ends.
+## Current blocker: `m3-0090-power`, the offshore pump
+
+run-20261212-010025 stopped at step 90 of 10051 (89 verified), in M3:
+`place(entity='offshore-pump', x=-35.5, y=-23.5, direction=0)` - "no offshore-pump within
+0.6 of (-35.5, -23.5); offshore-pump delta +0", twelve times. The video shows why, at
+19:10 (`run.mp4`, tick 66280): the game prints **"Cannot build on Sand"** at the click.
+The compiler put the pump on a sand tile next to the lake. In 2.0 an offshore pump is not
+built *beside* water: its footprint has to lie on the shoreline in the orientation the
+game accepts (part on water, output towards land). So this is a planner bug - the site
+and the direction `live/compiler.py` chooses for the pump - not an input or sensing bug:
+the click landed where it was aimed, the item stayed in the inventory, and memory
+reported exactly that.
+
+Not yet known, and worth a lab session before touching the compiler: which tiles and
+which of the four directions the game accepts at a given shore (hold the pump over the
+shore in a lab game and read `cursor_stack()` / the entity list after each click), and
+whether the boiler and engine sites the compiler derived from the pump position still
+connect once the pump moves. `live/simworld.py` should then refuse the placement the
+real game refuses, so this class of error shows up offline.
 
 ## Next
 
-To be written when the run in progress ends.
+Fix the offshore-pump site: in a lab session (`live/lab.py`, or boot a `LiveRig` on a copy
+of `run-20261212-010025/game/saves/_autosave*.zip` - the character already holds the
+pump, pipes, boiler and engine there) find the placement rule for the pump on this map's
+lake at about (-36, -24), teach `live/compiler.py` to pick a shoreline tile and direction
+that satisfy it and to route the pipe/boiler/engine from the pump's real output, make
+`live/simworld.py` reject a pump that is not on a shore, then run the default command
+again until `report.json` shows M3 (steam power, a lab, `automation` researched). M3 is
+also the first milestone with a research step: without `--research` it comes back
+*unverified* (the supervised default run attaches the autosave reader, so check that the
+`researched` condition actually passes there). Budget one session for it; do not start M5.

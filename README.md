@@ -128,15 +128,30 @@ Everything a run produces is in its run directory
 | `journal.jsonl` | one line per executed step with its checks and observed delta |
 | `mission.json` | the compiled mission |
 
+Every run is also **recorded** (`--no-video` turns it off) to
+`~/Videos/factorio-speedrun/run-<stamp>/`: `run.mp4` (real time, H.264, 10 fps,
+under ~500 MB per hour, with the run id, game tick, milestone and current step
+burned in), `run.srt` (the same status lines), `timelapse.mp4` (about a minute
+per milestone) and a copy of `report.json`. The recorder is a separate process
+that can neither slow nor stop the run (`live/video.py`); the directory is kept
+under 15 GB, and the best run of each milestone is never deleted.
+
+The run decides and verifies from **memory** - tick, pose, inventory, entities,
+the open GUI and the stack on the cursor - and needs no OpenCV.
+`--vision-check` (or `FBOT_VISION_CHECK=1`, with OpenCV installed) adds an
+independent witness: `live/visioncheck.py` compares what memory says with what
+the screen shows and counts agreements and disagreements in the report.
+
 The exit status is 0 only if a rocket was launched, and "launched" is only
 ever read from the game: `force.rockets_launched` in an autosave, dumped
 through the oracle on a copy. Pressing the launch button is not evidence.
 `./speedrun --workdir <run dir>` resumes a run from its newest autosave.
 
-**How far it gets today** is recorded, with the run reports it comes from, in
-`live/ROADMAP.md` ("Default-run results"). In short: the default command
-plays the early game for real; it does not reach a rocket launch yet, and the
-roadmap lists exactly what stands in between.
+**How far it gets today** is recorded, run by run, in `live/PROGRESS.md`: a
+table of the milestones with the run, game tick and video each was reached in,
+the current blocker with its evidence, and what the next session should do.
+In short: the default command plays the early game for real (first plates,
+M2, on 2026-12-12); it does not reach a rocket launch yet.
 
 ### Other commands
 
