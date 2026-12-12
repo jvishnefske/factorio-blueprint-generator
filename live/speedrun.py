@@ -5,6 +5,10 @@
     # with a progress log and a run report in the run directory.
     python live/speedrun.py
 
+    # The run is recorded (on by default, --no-video to turn off) to
+    # ~/Videos/factorio-speedrun/<run-id>/: run.mp4, run.srt, timelapse.mp4
+    # and a copy of report.json (live/video.py).
+
     # what the compiler would do, without touching a game
     python live/speedrun.py compile --through M10 --out /tmp/rocket.json
     python live/speedrun.py describe --mission /tmp/rocket.json
@@ -290,6 +294,51 @@ def make_craftable(gd, researched=frozenset()):
     return craftable
 
 
+def start_recorder(args, workdir: Path, say):
+    """The run's video recorder, started - or None (``--no-video``, or it failed).
+
+    Recording is on by default and can never stop a run: the capture is a
+    separate process, and whatever goes wrong with it is a line in the log.
+    """
+    if getattr(args, "no_video", False):
+        say("[speedrun] --no-video: this run is not recorded")
+        return None
+    try:
+        from live.video import RunRecorder, video_root
+
+        root = Path(args.video_dir) if getattr(args, "video_dir", None) else video_root()
+        recorder = RunRecorder(workdir / "fb" / "Xvfb_screen0", workdir.name, root=root, log=say)
+        return recorder if recorder.start() else None
+    except Exception as exc:  # no video is better than no run
+        say(f"[speedrun] no video for this run: {exc!r}")
+        return None
+
+
+def recorder_observer(recorder):
+    """Supervisor events -> the status line burned into the video."""
+    if recorder is None:
+        return None
+    reached: list[str] = []
+
+    def observe(event: str, step, result=None) -> None:
+        if event == "milestone":
+            reached.append(step.milestone)
+        label = step.milestone or "-"
+        if reached:
+            label += f" (reached {reached[-1]})"
+        recorder.status(step=step.describe()[:90], milestone=label)
+
+    return observe
+
+
+def milestones_in(report_path: Path) -> int:
+    """How many milestones the written report says the run reached."""
+    try:
+        return len(json.loads(Path(report_path).read_text()).get("milestones_reached") or [])
+    except (OSError, ValueError):
+        return 0
+
+
 def cmd_run(args) -> int:
     """The default command: a supervised run from a fresh map towards a launch."""
     from live.lab import create_save
@@ -332,6 +381,7 @@ def cmd_run(args) -> int:
         map_path.write_text(json.dumps(map_db))
     terrain = SimMap.from_oracle(map_db)
 
+    recorder = start_recorder(args, workdir, say)
     rig = LiveRig(workdir, display=args.display, log=say)
     outcome = None
     plan = {"asked_through": args.through}
@@ -350,6 +400,8 @@ def cmd_run(args) -> int:
             rig.boot(copy)
         else:
             rig.boot(live_save)
+        if recorder is not None:
+            recorder.follow_tick(lambda: rig.suite.tick.read() if rig.suite else None)
 
         if mission_path.exists():
             mission = Mission.load(mission_path)
@@ -397,6 +449,7 @@ def cmd_run(args) -> int:
             craftable=make_craftable(gamedata.load()),
             report_path=report_path,
             extra=extra,
+            observer=recorder_observer(recorder),
             log=say,
         )
         outcome = supervisor.run(resume=True)
@@ -411,6 +464,9 @@ def cmd_run(args) -> int:
             say("[speedrun] pristine: no console commands, vanilla + DLC only")
         except Exception as exc:  # the audit result belongs in the log either way
             say(f"[speedrun] PRISTINE CHECK FAILED: {exc}")
+        if recorder is not None:
+            recorder.stop()
+            recorder.finish(report_path, milestones_in(report_path))
     say(f"[speedrun] report written to {report_path}")
     return 0 if outcome is not None and outcome.launched else 1
 
@@ -442,6 +498,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fresh", action="store_true", help="wipe the workdir first")
     ap.add_argument("--mover", action="store_true", help="use the tick-exact mover for walking")
     ap.add_argument("--research", action="store_true", help="read research from autosaves")
+    ap.add_argument("--no-video", action="store_true", help="do not record the run")
+    ap.add_argument("--video-dir", help="where run videos go (default ~/Videos/factorio-speedrun)")
     args = ap.parse_args(argv)
     return {
         "run": cmd_run,

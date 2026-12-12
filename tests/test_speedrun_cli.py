@@ -99,3 +99,95 @@ def test_craftable_is_decided_from_the_inventory_at_hand():
     assert craftable("iron-gear-wheel", {}) is False  # plates come from a furnace
     assert craftable("iron-plate", {"iron-ore": 5}) is False  # not a hand recipe
     assert craftable("no-such-item", {}) is False
+
+
+# -- the run video is part of the entry point ---------------------------------------
+
+
+def test_video_is_on_by_default_and_no_video_turns_it_off(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(speedrun, "cmd_run", lambda args: seen.setdefault("args", args) and 0)
+    speedrun.main([])
+    assert seen["args"].no_video is False and seen["args"].video_dir is None
+    seen.clear()
+    speedrun.main(["--no-video", "--video-dir", "/tmp/v"])
+    assert seen["args"].no_video is True and seen["args"].video_dir == "/tmp/v"
+
+
+class Args:
+    def __init__(self, **kw):
+        self.no_video = False
+        self.video_dir = None
+        self.__dict__.update(kw)
+
+
+def test_start_recorder_records_into_the_run_id_directory(monkeypatch, tmp_path):
+    from live import video
+
+    started = []
+    monkeypatch.setattr(
+        video.RunRecorder, "start", lambda self: started.append(self) is None or True
+    )
+    said = []
+    rec = speedrun.start_recorder(
+        Args(video_dir=str(tmp_path / "v")), tmp_path / "run-20261212-010203", said.append
+    )
+    assert started == [rec]
+    assert rec.dir == tmp_path / "v" / "run-20261212-010203"
+    assert rec.fb == tmp_path / "run-20261212-010203" / "fb" / "Xvfb_screen0"
+
+
+def test_no_video_and_a_recorder_that_fails_both_leave_the_run_alone(monkeypatch, tmp_path):
+    from live import video
+
+    said = []
+    assert speedrun.start_recorder(Args(no_video=True), tmp_path / "run-x", said.append) is None
+    assert any("--no-video" in line for line in said)
+
+    monkeypatch.setattr(video.RunRecorder, "start", lambda self: False)
+    assert (
+        speedrun.start_recorder(Args(video_dir=str(tmp_path)), tmp_path / "r", said.append) is None
+    )
+
+    def explode(self, *a, **kw):
+        raise RuntimeError("no such directory")
+
+    monkeypatch.setattr(video.RunRecorder, "__init__", explode)
+    assert (
+        speedrun.start_recorder(Args(video_dir=str(tmp_path)), tmp_path / "r", said.append) is None
+    )
+    assert any("no video for this run" in line for line in said)
+
+
+def test_recorder_observer_puts_step_and_milestone_on_the_status_line():
+    class Rec:
+        def __init__(self):
+            self.lines = []
+
+        def status(self, **fields):
+            self.lines.append(fields)
+
+    class Step:
+        def __init__(self, sid, milestone):
+            self.id, self.milestone = sid, milestone
+
+        def describe(self):
+            return f"{self.id} walk(x=1)"
+
+    assert speedrun.recorder_observer(None) is None
+    rec = Rec()
+    observe = speedrun.recorder_observer(rec)
+    observe("step", Step("m1-0001-walk", "M1"))
+    observe("milestone", Step("m1-0024-checkpoint", "M1"))
+    observe("step", Step("m2-0025-walk", "M2"))
+    assert rec.lines[0] == {"step": "m1-0001-walk walk(x=1)", "milestone": "M1"}
+    assert rec.lines[-1] == {"step": "m2-0025-walk walk(x=1)", "milestone": "M2 (reached M1)"}
+
+
+def test_milestones_in_reads_the_written_report(tmp_path):
+    report = tmp_path / "report.json"
+    assert speedrun.milestones_in(report) == 0
+    report.write_text('{"milestones_reached": ["M1", "M2"]}')
+    assert speedrun.milestones_in(report) == 2
+    report.write_text("not json")
+    assert speedrun.milestones_in(report) == 0

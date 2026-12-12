@@ -187,6 +187,7 @@ class Outcome:
     results: dict[str, StepResult] = field(default_factory=dict)
     recoveries: list[Recovery] = field(default_factory=list)
     milestones_reached: list[str] = field(default_factory=list)
+    milestone_ticks: dict[str, int | None] = field(default_factory=dict)
     stopped_at: str | None = None
     stop_reason: str = ""
     started: float = 0.0
@@ -232,6 +233,7 @@ class Outcome:
             "counts": self.counts,
             "milestones_reached": list(self.milestones_reached),
             "furthest_milestone": self.milestones_reached[-1] if self.milestones_reached else None,
+            "milestone_ticks": dict(self.milestone_ticks),
             "stopped_at": self.stopped_at,
             "stop_reason": self.stop_reason,
             "recoveries": [r.as_dict() for r in self.recoveries],
@@ -275,8 +277,13 @@ class Supervisor:
         health_every: int = 40,
         report_path: Path | str | None = None,
         extra=None,
+        observer=None,
         log=print,
     ):
+        # Optional ``observer(event, step, result)`` told about every step
+        # as it starts ("step"), ends ("result") and completes a milestone
+        # ("milestone"). It only watches: whatever it raises is dropped.
+        self.observer = observer
         self.engine = engine
         self.mission = mission
         self.suite = suite
@@ -316,13 +323,23 @@ class Supervisor:
             self.outcome.first_tick = now
         self.outcome.last_tick = now
 
+    def _tell(self, event: str, step: Step, result: StepResult | None = None) -> None:
+        if self.observer is None:
+            return
+        try:
+            self.observer(event, step, result)
+        except Exception as exc:  # an onlooker must never stop the run
+            self.log(f"[supervisor] observer raised {exc!r}")
+
     def _before_step(self, step: Step) -> None:
         self._current = step.id
+        self._tell("step", step)
 
     def _on_step(self, step: Step, result: StepResult) -> None:
         self._current = None
         self.outcome.results[step.id] = result
         self._note_tick()
+        self._tell("result", step, result)
         if result.status == VERIFIED:
             self._milestone_check(step)
             done = self.outcome.verified
@@ -348,7 +365,16 @@ class Supervisor:
         if not self._milestone_done(step.milestone):
             return
         self.outcome.milestones_reached.append(step.milestone)
-        self.log(f"[progress] MILESTONE {step.milestone} REACHED (all its steps verified)")
+        # The game tick the milestone was completed at - known only when this
+        # process saw its last step verify (a resumed journal carries no tick).
+        res = self.outcome.results.get(step.id)
+        if res is not None and res.status == VERIFIED:
+            self.outcome.milestone_ticks[step.milestone] = self.outcome.last_tick
+        self._tell("milestone", step)
+        self.log(
+            f"[progress] MILESTONE {step.milestone} REACHED (all its steps verified), "
+            f"tick {self.outcome.milestone_ticks.get(step.milestone)}"
+        )
 
     def write_report(self) -> None:
         if self.report_path is None:

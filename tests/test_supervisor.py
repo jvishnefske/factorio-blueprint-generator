@@ -518,3 +518,80 @@ def test_the_compiled_first_milestone_runs_supervised_in_the_simulator(tmp_path)
     assert out.complete, out.summary()
     assert out.milestones_reached == ["M1"]
     assert out.recoveries == []
+
+
+# -- onlookers: the video's status line, and the tick a milestone fell at ---------
+
+
+class TickSuite(FakeSuite):
+    """A sensor suite whose tick advances 600 per read (ten game seconds)."""
+
+    class Tick:
+        def __init__(self):
+            self.now = 0
+
+        def read(self):
+            self.now += 600
+            return self.now
+
+    def __init__(self):
+        super().__init__()
+        self.tick = self.Tick()
+
+
+def test_the_observer_sees_every_step_start_result_and_milestone(tmp_path):
+    seen = []
+    world = World({"stone-furnace": 1})
+    steps = [place_step(), checkpoint("m1-0002-checkpoint", "M1")]
+    _, out = supervise(
+        world,
+        steps,
+        tmp_path,
+        observer=lambda event, step, result=None: seen.append((event, step.id)),
+    )
+    assert out.complete
+    assert seen == [
+        ("step", "m1-0001-place"),
+        ("result", "m1-0001-place"),
+        ("step", "m1-0002-checkpoint"),
+        ("result", "m1-0002-checkpoint"),
+        ("milestone", "m1-0002-checkpoint"),
+    ]
+
+
+def test_an_observer_that_raises_never_stops_the_run(tmp_path):
+    logs = []
+
+    def broken(event, step, result=None):
+        raise OSError("the video disk is full")
+
+    world = World({"stone-furnace": 1})
+    mission = m.Mission(name="t", steps=[place_step(), checkpoint("m1-0002-checkpoint", "M1")])
+    engine = Engine(world, journal=tmp_path / "journal.jsonl", log=quiet, sleep=quiet)
+    out = sv.Supervisor(engine, mission, observer=broken, log=logs.append).run()
+    assert out.complete and out.milestones_reached == ["M1"]
+    assert any("observer raised" in line for line in logs)
+
+
+def test_the_report_carries_the_game_tick_of_each_milestone(tmp_path):
+    world = World({"stone-furnace": 2})
+    steps = [
+        place_step(),
+        checkpoint("m1-0002-checkpoint", "M1"),
+        place_step("m2-0003-place", x=8.0, milestone="M2"),
+    ]
+    _, out = supervise(world, steps, tmp_path, suite=TickSuite())
+    report = json.loads((tmp_path / "report.json").read_text())
+    ticks = report["milestone_ticks"]
+    assert list(ticks) == ["M1", "M2"]
+    assert 0 < ticks["M1"] < ticks["M2"] <= out.last_tick
+
+
+def test_a_milestone_adopted_from_the_journal_has_no_tick_to_claim(tmp_path):
+    """Its last step verified in an earlier process: this one never saw the tick."""
+    world = World({"stone-furnace": 1})
+    steps = [place_step(), checkpoint("m1-0002-checkpoint", "M1")]
+    supervise(world, steps, tmp_path, suite=TickSuite())
+    _, again = supervise(world, steps, tmp_path, suite=TickSuite())
+    assert again.milestones_reached == ["M1"]
+    assert again.milestone_ticks == {}

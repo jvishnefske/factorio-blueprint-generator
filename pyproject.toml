@@ -39,10 +39,12 @@ source = [
     "live.sensors",
     "live.supervisor",
     "live.livenav",
+    "live.gui",
+    "live.video",
 ]
 
 [tool.coverage.report]
-fail_under = 92
+fail_under = 93
 show_missing = true
 
 [tool.ruff]

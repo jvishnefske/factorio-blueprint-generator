@@ -1,0 +1,792 @@
+"""Run video: every live run recorded to H.264, without OpenCV and without x11grab.
+
+The nix ffmpeg builds on this host have no x11grab device, so the frames come
+from the file Xvfb backs its screen with (``-fbdir``, an XWD image we mmap):
+a *separate process* copies that image to ffmpeg's stdin a few times a second.
+Nothing here may slow or break the run it records:
+
+- the capture loop is its own process, niced, and never blocks the bot;
+- a frame it has no time for is dropped (ffmpeg stamps frames with the wall
+  clock and fills the gap, so the video stays real-time);
+- every entry point of :class:`RunRecorder` swallows its own failures and
+  logs them - a dead recorder is a line in the run log, not a dead run.
+
+What a run leaves under ``~/Videos/factorio-speedrun/<run-id>/``:
+
+- ``run.mp4``  - real-time capture, H.264/yuv420p, 10 fps, capped near 1 Mbit/s
+  (an hour stays under ~500 MB), with one burned-in status line: run id, game
+  tick, current step, milestone;
+- ``run.srt``  - the same status lines as subtitles (seekable, greppable);
+- ``timelapse.mp4`` - the same frames sped up to about a minute per milestone;
+- ``report.json`` - a copy of the run report.
+
+    python -m live.video capture --fb FB_FILE --out run.mp4 --overlay overlay.txt
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import mmap
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+FFMPEG_FULL = "/nix/store/7mcq0b6nyd2wdbn4w76h0fapy5b6l5fb-ffmpeg-8.1.3-bin/bin/ffmpeg"
+FONT = (
+    "/nix/store/fa2vzgw2pds7gjb9671n9fbphfw65sk3-dejavu-fonts-2.37"
+    "/share/fonts/truetype/DejaVuSansMono.ttf"
+)
+FPS = 10
+MAXRATE_KBPS = 1000  # 1 Mbit/s * 3600 s = 450 MB: an hour stays under ~500 MB
+TIMELAPSE_SECONDS_PER_MILESTONE = 60.0
+TIMELAPSE_FPS = 30
+VIDEO_CAP_BYTES = 15 * 10**9
+MILESTONES = ("M1", "M2", "M3", "M5", "M6", "M7", "M8", "M4", "M9", "M10")
+
+
+def video_root() -> Path:
+    """Where run videos live (``FBOT_VIDEOS`` overrides, for tests and odd hosts)."""
+    return Path(os.environ.get("FBOT_VIDEOS") or Path.home() / "Videos" / "factorio-speedrun")
+
+
+def ffmpeg_path() -> str | None:
+    """The ffmpeg with libx264 and drawtext, or whatever is on PATH, or None."""
+    if Path(FFMPEG_FULL).exists():
+        return FFMPEG_FULL
+    return shutil.which("ffmpeg")
+
+
+def ffprobe_path() -> str | None:
+    ffmpeg = ffmpeg_path()
+    if ffmpeg is None:
+        return None
+    probe = Path(ffmpeg).with_name("ffprobe")
+    return str(probe) if probe.exists() else shutil.which("ffprobe")
+
+
+def clean_env() -> dict[str, str]:
+    """The environment for ffmpeg: without the caller's LD_LIBRARY_PATH.
+
+    Measured on this host: an inherited LD_LIBRARY_PATH (an older alsa-lib)
+    makes the nix ffmpeg die at load with "GLIBC_2.43 not found".
+    """
+    env = dict(os.environ)
+    env.pop("LD_LIBRARY_PATH", None)
+    return env
+
+
+def pixel_format(byte_order: int) -> str:
+    """ffmpeg's name for Xvfb's 32-bit pixels (LSBFirst is B, G, R, pad)."""
+    return "0rgb" if byte_order == 1 else "bgr0"
+
+
+def encoder_cmd(
+    ffmpeg: str,
+    size: tuple[int, int],
+    pix_fmt: str,
+    out: Path | str,
+    fps: int = FPS,
+    overlay: Path | str | None = None,
+    font: str | None = FONT,
+    maxrate_kbps: int = MAXRATE_KBPS,
+) -> list[str]:
+    """The ffmpeg command that turns raw frames on stdin into the run video.
+
+    Frames are stamped with the wall clock as they arrive and the output is
+    forced to a constant `fps`, so a dropped or late frame becomes a repeated
+    one and a minute of video is a minute of the run.
+    """
+    filters = []
+    if overlay is not None and font and Path(font).exists():
+        filters.append(
+            f"drawtext=fontfile={font}:textfile={overlay}:reload=1:expansion=none:"
+            "fontsize=15:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4:x=8:y=7"
+        )
+    cmd = [
+        ffmpeg,
+        "-loglevel",
+        "error",
+        "-y",
+        "-use_wallclock_as_timestamps",
+        "1",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        pix_fmt,
+        "-s",
+        f"{size[0]}x{size[1]}",
+        "-i",
+        "-",
+    ]
+    if filters:
+        cmd += ["-vf", ",".join(filters)]
+    cmd += [
+        "-fps_mode",
+        "cfr",
+        "-r",
+        str(fps),
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "27",
+        "-maxrate",
+        f"{maxrate_kbps}k",
+        "-bufsize",
+        f"{4 * maxrate_kbps}k",
+        "-g",
+        str(fps * 5),
+        "-pix_fmt",
+        "yuv420p",
+        # Fragmented: the file plays up to the last fragment even if the
+        # recorder is killed, which is exactly when a video matters most.
+        "-movflags",
+        "+frag_keyframe+empty_moov+default_base_moof",
+        str(out),
+    ]
+    return cmd
+
+
+def timelapse_speedup(duration_s: float, milestones: int) -> float:
+    """How much faster the time-lapse plays: about a minute per milestone."""
+    target = TIMELAPSE_SECONDS_PER_MILESTONE * max(1, milestones)
+    return max(1.0, duration_s / target)
+
+
+def timelapse_cmd(ffmpeg: str, sources: list[Path], out: Path | str, speedup: float) -> list[str]:
+    """ffmpeg command for the time-lapse of one or more recorded parts."""
+    cmd = [ffmpeg, "-loglevel", "error", "-y"]
+    for src in sources:
+        cmd += ["-i", str(src)]
+    if len(sources) > 1:
+        chain = "".join(f"[{i}:v]" for i in range(len(sources)))
+        graph = f"{chain}concat=n={len(sources)}:v=1:a=0,setpts=PTS/{speedup:.4f}[v]"
+    else:
+        graph = f"[0:v]setpts=PTS/{speedup:.4f}[v]"
+    cmd += [
+        "-filter_complex",
+        graph,
+        "-map",
+        "[v]",
+        "-r",
+        str(TIMELAPSE_FPS),
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "26",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+        str(out),
+    ]
+    return cmd
+
+
+def remux_cmd(ffmpeg: str, src: Path | str, out: Path | str) -> list[str]:
+    """Stream-copy a fragmented capture into a plain MP4 with the index first."""
+    return [
+        ffmpeg,
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        str(src),
+        "-c",
+        "copy",
+        "-movflags",
+        "+faststart",
+        str(out),
+    ]
+
+
+def srt_time(seconds: float) -> str:
+    ms = max(0, int(round(seconds * 1000)))
+    h, rest = divmod(ms, 3_600_000)
+    m, rest = divmod(rest, 60_000)
+    s, ms = divmod(rest, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def srt_text(events: list[tuple[float, str]], end: float) -> str:
+    """Subtitles from (seconds since the recording began, text) status changes."""
+    out = []
+    for i, (start, text) in enumerate(events):
+        stop = events[i + 1][0] if i + 1 < len(events) else max(end, start + 1.0)
+        if stop <= start:
+            stop = start + 0.001
+        out.append(f"{i + 1}\n{srt_time(start)} --> {srt_time(stop)}\n{text}\n")
+    return "\n".join(out)
+
+
+def probe(path: Path | str) -> dict:
+    """Duration, codec, size and frame count of a video, from ffprobe.
+
+    Returns ``{"ok": False, "error": ...}`` rather than raising: this is used
+    to *report* on a recording, and the report must get written either way.
+    """
+    ffprobe = ffprobe_path()
+    if ffprobe is None:
+        return {"ok": False, "error": "no ffprobe"}
+    try:
+        res = subprocess.run(
+            [
+                ffprobe,
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-count_packets",
+                "-show_entries",
+                "stream=codec_name,pix_fmt,width,height,nb_read_packets,avg_frame_rate:"
+                "format=duration,size",
+                "-of",
+                "json",
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=600,
+            env=clean_env(),
+        )
+        data = json.loads(res.stdout or "{}")
+        stream = (data.get("streams") or [{}])[0]
+        fmt = data.get("format") or {}
+        frames = int(stream.get("nb_read_packets") or 0)
+        return {
+            "ok": res.returncode == 0 and frames > 0,
+            "path": str(path),
+            "codec": stream.get("codec_name"),
+            "pix_fmt": stream.get("pix_fmt"),
+            "width": stream.get("width"),
+            "height": stream.get("height"),
+            "frames": frames,
+            "duration_s": round(float(fmt.get("duration") or 0.0), 2),
+            "bytes": int(fmt.get("size") or 0),
+            "error": res.stderr.strip()[-300:] or None,
+        }
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "path": str(path), "error": repr(exc)}
+
+
+# -- retention -----------------------------------------------------------------
+
+
+def _dir_bytes(path: Path) -> int:
+    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+
+
+def _run_facts(run_dir: Path) -> tuple[list[str], int]:
+    """(milestones reached, steps verified) from a run's copied report."""
+    try:
+        report = json.loads((run_dir / "report.json").read_text())
+    except (OSError, ValueError):
+        return [], 0
+    return list(report.get("milestones_reached") or []), int(report.get("verified_steps") or 0)
+
+
+def prune_plan(runs: list[dict], cap_bytes: int, keep: set[str] = frozenset()) -> list[str]:
+    """Which run directories to delete so the total fits under `cap_bytes`.
+
+    `runs` are dicts with ``name``, ``bytes``, ``mtime``, ``milestones`` (the
+    list a run reached) and ``verified``. The best run for each milestone
+    anybody reached (most steps verified, newest on a tie) is never deleted,
+    nor is anything in `keep`. Among the rest, the runs that got least far go
+    first, oldest first.
+    """
+    protected = set(keep)
+    reached = {ms for run in runs for ms in run["milestones"]}
+    for ms in reached:
+        best = max(
+            (r for r in runs if ms in r["milestones"]), key=lambda r: (r["verified"], r["mtime"])
+        )
+        protected.add(best["name"])
+    total = sum(r["bytes"] for r in runs)
+    doomed = []
+    order = sorted(
+        (r for r in runs if r["name"] not in protected),
+        key=lambda r: (len(r["milestones"]), r["verified"], r["mtime"]),
+    )
+    for run in order:
+        if total <= cap_bytes:
+            break
+        doomed.append(run["name"])
+        total -= run["bytes"]
+    return doomed
+
+
+def prune(
+    root: Path, cap_bytes: int = VIDEO_CAP_BYTES, keep: set[str] = frozenset(), log=print
+) -> list[str]:
+    """Keep the video directory under its cap; returns the run ids deleted."""
+    try:
+        runs = []
+        for run_dir in sorted(p for p in root.iterdir() if p.is_dir()):
+            milestones, verified = _run_facts(run_dir)
+            runs.append(
+                {
+                    "name": run_dir.name,
+                    "bytes": _dir_bytes(run_dir),
+                    "mtime": run_dir.stat().st_mtime,
+                    "milestones": milestones,
+                    "verified": verified,
+                }
+            )
+        doomed = prune_plan(runs, cap_bytes, keep)
+        for name in doomed:
+            shutil.rmtree(root / name)
+            log(f"[video] over the {cap_bytes / 1e9:.0f} GB cap: deleted the recording of {name}")
+        return doomed
+    except OSError as exc:
+        log(f"[video] could not prune {root}: {exc!r}")
+        return []
+
+
+# -- the capture process ---------------------------------------------------------
+
+
+class Pacer:
+    """Frame times for a fixed rate that *skip* what was missed.
+
+    `wait()` returns how many frame slots went by unserved since the last
+    call (0 when the loop keeps up). The loop never tries to catch up: a
+    recorder that is behind drops frames, it does not queue them.
+    """
+
+    def __init__(self, fps: float, clock=time.monotonic, sleep=time.sleep):
+        self.period = 1.0 / fps
+        self.clock = clock
+        self.sleep = sleep
+        self.due = clock()
+
+    def wait(self) -> int:
+        now = self.clock()
+        dropped = 0
+        if now > self.due + self.period:
+            dropped = int((now - self.due) / self.period)
+            self.due += dropped * self.period
+        if now < self.due:
+            self.sleep(self.due - now)
+        self.due += self.period
+        return dropped
+
+
+class FrameSource:
+    """Xvfb's ``-fbdir`` screen file, re-opened when the server is restarted."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self._file = None
+        self._mm = None
+        self._ino = None
+        self.size: tuple[int, int] | None = None
+        self.pix_fmt: str | None = None
+        self._offset = 0
+        self._stride = 0
+
+    def _stat_ino(self) -> int | None:
+        try:
+            return self.path.stat().st_ino
+        except OSError:
+            return None
+
+    def stale(self) -> bool:
+        """True when the file on disk is not the one mapped (a new X server)."""
+        return self._mm is None or self._stat_ino() != self._ino
+
+    def open(self) -> bool:
+        from live.fastinput import parse_xwd_header
+
+        self.close()
+        try:
+            self._file = self.path.open("rb")
+            self._mm = mmap.mmap(self._file.fileno(), 0, prot=mmap.PROT_READ)
+            fmt = parse_xwd_header(self._mm[:100])
+        except (OSError, ValueError):
+            self.close()
+            return False
+        if fmt.bits_per_pixel != 32:
+            self.close()
+            return False
+        self._ino = os.fstat(self._file.fileno()).st_ino
+        self.size = (fmt.width, fmt.height)
+        self.pix_fmt = pixel_format(fmt.byte_order)
+        self._offset = fmt.data_offset
+        self._stride = fmt.bytes_per_line
+        return True
+
+    def frame(self) -> bytes:
+        """The current screen as tightly packed 32-bit pixels."""
+        width, height = self.size
+        if self._stride == width * 4:
+            return self._mm[self._offset : self._offset + self._stride * height]
+        rows = (
+            self._mm[self._offset + y * self._stride : self._offset + y * self._stride + width * 4]
+            for y in range(height)
+        )
+        return b"".join(rows)
+
+    def close(self) -> None:
+        for res in (self._mm, self._file):
+            if res is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    res.close()
+        self._mm = self._file = self._ino = None
+
+
+def capture(
+    fb: Path,
+    out: Path,
+    overlay: Path | None,
+    fps: int = FPS,
+    stats: Path | None = None,
+    stop: threading.Event | None = None,
+) -> int:
+    """The capture loop: screen file -> ffmpeg, until `stop` is set.
+
+    As a process (``python -m live.video capture``) it stops on SIGTERM or
+    SIGINT. Returns 0 with a finalised video; the frame and drop counts go
+    to `stats`.
+    """
+    if stop is None:
+        stop = threading.Event()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, lambda *_: stop.set())
+        with contextlib.suppress(OSError):
+            os.nice(10)
+    ffmpeg = ffmpeg_path()
+    if ffmpeg is None:
+        print("[video] no ffmpeg on this host", file=sys.stderr, flush=True)
+        return 2
+    parent = os.getppid()
+    source = FrameSource(fb)
+    while not stop.is_set() and not source.open():
+        if os.getppid() != parent:
+            return 3  # the run died before its display came up
+        time.sleep(0.5)
+    if stop.is_set():
+        return 0
+    size, pix_fmt = source.size, source.pix_fmt
+    proc = subprocess.Popen(
+        encoder_cmd(ffmpeg, size, pix_fmt, out, fps=fps, overlay=overlay),
+        stdin=subprocess.PIPE,
+        stderr=out.with_suffix(".ffmpeg.log").open("wb"),
+        env=clean_env(),
+    )
+    frames = dropped = 0
+    pacer = Pacer(fps)
+    last_check = time.monotonic()
+    code = 0
+    try:
+        while not stop.is_set():
+            dropped += pacer.wait()
+            now = time.monotonic()
+            if now - last_check > 1.0:
+                last_check = now
+                if os.getppid() != parent:
+                    break  # orphaned: finalise what we have
+                # The X server was restarted (a game restart from an
+                # autosave): follow the new screen once it exists.
+                if source.stale() and not (
+                    source.open() and (source.size, source.pix_fmt) == (size, pix_fmt)
+                ):
+                    continue
+            if source.stale():
+                continue
+            try:
+                proc.stdin.write(source.frame())
+            except (BrokenPipeError, ValueError, OSError):
+                code = 1
+                break
+            frames += 1
+    finally:
+        with contextlib.suppress(OSError):
+            proc.stdin.close()
+        try:
+            proc.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            code = code or 1
+        source.close()
+        if stats is not None:
+            stats.write_text(json.dumps({"frames": frames, "dropped": dropped, "exit": code}))
+    return code
+
+
+# -- the run's side --------------------------------------------------------------
+
+
+class RunRecorder:
+    """Records one run. Every method is safe to call whatever state it is in."""
+
+    def __init__(
+        self,
+        fb: Path,
+        run_id: str,
+        root: Path | None = None,
+        fps: int = FPS,
+        log=print,
+        clock=time.time,
+        popen=subprocess.Popen,
+    ):
+        self.fb = Path(fb)
+        self.run_id = run_id
+        self.dir = (root or video_root()) / run_id
+        self.fps = fps
+        self.log = log
+        self.clock = clock
+        self._popen = popen
+        self.proc = None
+        self.failed: str | None = None
+        self.started = 0.0
+        self.stopped = 0.0
+        self.video: Path | None = None
+        self.events: list[tuple[float, str]] = []
+        self._fields: dict[str, object] = {"tick": None, "step": "booting", "milestone": "-"}
+        self._lock = threading.Lock()
+        self._ticker: threading.Thread | None = None
+        self._ticker_stop = threading.Event()
+
+    # each part of a resumed run gets its own file; the time-lapse joins them
+    def _next_part(self) -> Path:
+        first = self.dir / "run.mp4"
+        if not first.exists():
+            return first
+        n = 2
+        while (self.dir / f"run-part{n}.mp4").exists():
+            n += 1
+        return self.dir / f"run-part{n}.mp4"
+
+    def parts(self) -> list[Path]:
+        extra = sorted(
+            self.dir.glob("run-part*.mp4"), key=lambda p: int(p.stem.removeprefix("run-part"))
+        )
+        first = self.dir / "run.mp4"
+        return ([first] if first.exists() else []) + extra
+
+    @property
+    def overlay(self) -> Path:
+        return self.dir / "overlay.txt"
+
+    def start(self) -> bool:
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            self.video = self._next_part()
+            self._write_overlay()
+            self.proc = self._popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "live.video",
+                    "capture",
+                    "--fb",
+                    str(self.fb),
+                    "--out",
+                    str(self.video),
+                    "--overlay",
+                    str(self.overlay),
+                    "--fps",
+                    str(self.fps),
+                    "--stats",
+                    str(self.video.with_suffix(".stats.json")),
+                ],
+                cwd=str(ROOT),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=(self.video.with_suffix(".capture.log")).open("wb"),
+            )
+            self.started = self.clock()
+            self.events.append((0.0, self._line()))
+            self.log(f"[video] recording to {self.video} ({self.fps} fps)")
+            return True
+        except Exception as exc:  # a recorder must never stop the run
+            self.failed = f"could not start: {exc!r}"
+            self.log(f"[video] {self.failed}; the run goes on without a video")
+            return False
+
+    def _line(self) -> str:
+        f = self._fields
+        tick = "-" if f["tick"] is None else f["tick"]
+        return f"{self.run_id}  tick {tick}  {f['milestone']}  {f['step']}"
+
+    def _write_overlay(self) -> None:
+        tmp = self.overlay.with_suffix(".tmp")
+        tmp.write_text(self._line() + "\n")
+        os.replace(tmp, self.overlay)  # atomic: ffmpeg re-reads this every frame
+
+    def status(self, **fields) -> None:
+        """Update the status line (tick=, step=, milestone=); never raises."""
+        try:
+            with self._lock:
+                before = self._line()
+                step_before = (self._fields["step"], self._fields["milestone"])
+                self._fields.update({k: v for k, v in fields.items() if k in self._fields})
+                line = self._line()
+                if line == before or self.proc is None:
+                    return
+                self._write_overlay()
+                # Subtitles change with the step, not with every tick.
+                if (self._fields["step"], self._fields["milestone"]) != step_before:
+                    self.events.append((self.clock() - self.started, line))
+        except Exception as exc:
+            if self.failed is None:
+                self.failed = f"status update failed: {exc!r}"
+                self.log(f"[video] {self.failed}")
+
+    def follow_tick(self, read_tick, every: float = 1.0) -> None:
+        """Keep the tick in the status line fresh from `read_tick()` (a thread)."""
+
+        def loop():
+            while not self._ticker_stop.wait(every):
+                try:
+                    tick = read_tick()
+                except Exception:  # a sensor mid-restart: keep the last tick shown
+                    continue
+                if tick is not None:
+                    self.status(tick=int(tick))
+
+        if self._ticker is None and self.proc is not None:
+            self._ticker = threading.Thread(target=loop, daemon=True, name="video-tick")
+            self._ticker.start()
+
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def stop(self) -> None:
+        """Finalise the video and write the subtitles; never raises."""
+        try:
+            self._ticker_stop.set()
+            if self.proc is None:
+                return
+            if self.proc.poll() is None:
+                self.proc.send_signal(signal.SIGTERM)
+                try:
+                    self.proc.wait(timeout=90)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.failed = self.failed or "the capture process had to be killed"
+            elif self.proc.returncode not in (0, None):
+                self.failed = self.failed or f"the capture process died ({self.proc.returncode})"
+            self.stopped = self.clock()
+            self._remux()
+            srt = self.video.with_suffix(".srt")
+            srt.write_text(srt_text(self.events, self.stopped - self.started))
+            self.overlay.unlink(missing_ok=True)
+            if self.failed:
+                self.log(f"[video] recorder problem: {self.failed}")
+        except Exception as exc:
+            self.failed = self.failed or f"stop failed: {exc!r}"
+            self.log(f"[video] {self.failed}")
+
+    def _remux(self) -> None:
+        """Rewrite the fragmented capture as a plain faststart MP4 (stream copy).
+
+        The capture is fragmented so that a killed recorder still leaves a
+        playable file; a plain MP4 with its index up front is what browsers
+        and Telegram seek in. If this fails the fragmented file stays.
+        """
+        ffmpeg = ffmpeg_path()
+        if ffmpeg is None or self.video is None or not self.video.exists():
+            return
+        tmp = self.video.with_suffix(".remux.mp4")
+        res = subprocess.run(
+            remux_cmd(ffmpeg, self.video, tmp),
+            capture_output=True,
+            text=True,
+            timeout=1800,
+            env=clean_env(),
+        )
+        if res.returncode == 0 and tmp.exists() and tmp.stat().st_size > 0:
+            os.replace(tmp, self.video)
+        else:
+            tmp.unlink(missing_ok=True)
+            self.log(f"[video] remux failed, keeping the fragmented file: {res.stderr[-200:]}")
+
+    def finish(self, report_path: Path | None, milestones: int, cap_bytes=VIDEO_CAP_BYTES) -> dict:
+        """After the run: time-lapse, report copy, verification, retention.
+
+        Returns what was produced (also merged into the copied report under
+        ``"video"``). Never raises.
+        """
+        info: dict = {"dir": str(self.dir), "error": self.failed}
+        try:
+            parts = [p for p in self.parts() if p.stat().st_size > 0]
+            info["parts"] = [probe(p) for p in parts]
+            good = [Path(p["path"]) for p in info["parts"] if p.get("ok")]
+            stats = self.video.with_suffix(".stats.json") if self.video else None
+            if stats is not None and stats.exists():
+                info["capture"] = json.loads(stats.read_text())
+            ffmpeg = ffmpeg_path()
+            if good and ffmpeg:
+                total = sum(p["duration_s"] for p in info["parts"] if p.get("ok"))
+                speedup = timelapse_speedup(total, milestones)
+                lapse = self.dir / "timelapse.mp4"
+                res = subprocess.run(
+                    timelapse_cmd(ffmpeg, good, lapse, speedup),
+                    capture_output=True,
+                    text=True,
+                    timeout=3600,
+                    env=clean_env(),
+                )
+                if res.returncode != 0:
+                    info["timelapse_error"] = res.stderr.strip()[-300:]
+                info["timelapse"] = probe(lapse)
+                info["timelapse"]["speedup"] = round(speedup, 2)
+            if report_path is not None and Path(report_path).exists():
+                report = json.loads(Path(report_path).read_text())
+                report["video"] = info
+                Path(report_path).write_text(json.dumps(report, indent=1))
+                shutil.copyfile(report_path, self.dir / "report.json")
+            prune(self.dir.parent, cap_bytes, keep={self.run_id}, log=self.log)
+            for part in info.get("parts", []):
+                self.log(
+                    f"[video] {part.get('path')}: {part.get('codec')} "
+                    f"{part.get('width')}x{part.get('height')}, {part.get('frames')} frames, "
+                    f"{part.get('duration_s')} s, {part.get('bytes', 0) / 1e6:.1f} MB"
+                )
+            if "timelapse" in info:
+                lapse_info = info["timelapse"]
+                self.log(
+                    f"[video] {lapse_info.get('path')}: {lapse_info.get('duration_s')} s "
+                    f"at {lapse_info.get('speedup')}x"
+                )
+        except Exception as exc:
+            info["error"] = info.get("error") or f"finish failed: {exc!r}"
+            self.log(f"[video] {info['error']}")
+        return info
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("command", choices=("capture",))
+    ap.add_argument("--fb", required=True, help="Xvfb's -fbdir screen file (Xvfb_screen0)")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--overlay", help="text file burned into the picture, re-read every frame")
+    ap.add_argument("--fps", type=int, default=FPS)
+    ap.add_argument("--stats", help="write frame/drop counts here on exit")
+    args = ap.parse_args(argv)
+    return capture(
+        Path(args.fb),
+        Path(args.out),
+        Path(args.overlay) if args.overlay else None,
+        fps=args.fps,
+        stats=Path(args.stats) if args.stats else None,
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())
