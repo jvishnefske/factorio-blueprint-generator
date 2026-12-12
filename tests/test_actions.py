@@ -1259,3 +1259,105 @@ def test_a_walk_that_fails_does_not_end_the_recovery():
         live.recover(step("take", x=5.0, y=5.0, item="x", count=1), 3) == "world view, empty hand"
     )
     assert any("could not re-approach" in line for line in logs)
+
+
+# -- the optional vision cross-check only watches --------------------------------
+
+
+class FakeVision:
+    """Records what the backend asks the OpenCV checker to compare."""
+
+    def __init__(self, broken=False):
+        self.calls: list[tuple] = []
+        self.broken = broken
+        self.frames = 0
+
+    def frame(self):
+        if self.broken:
+            raise RuntimeError("no screen")
+        self.frames += 1
+        return f"frame-{self.frames}"
+
+    def _note(self, *call):
+        if self.broken:
+            raise RuntimeError("cv2 fell over")
+        self.calls.append(call)
+
+    def check_gui(self, believed, frame=None):
+        self._note("gui", believed)
+
+    def check_inventory_slots(self, occupied, slots=80, frame=None):
+        self._note("inventory", sorted(occupied))
+
+    def check_entity(self, before, after, xy, size, present, name="", action="place"):
+        self._note("entity", before, after, xy, tuple(size), present, name)
+
+    def check_pose(self, before, after, moved):
+        self._note("pose", before, after, tuple(round(v, 2) for v in moved))
+
+
+def test_without_a_checker_no_frame_is_grabbed_and_nothing_extra_is_pressed():
+    state = FakeState(inventory={"stone-furnace": 1}, pose=(10.0, 10.0))
+    live, session, _ = backend(state=state)
+    assert live.vision is None and live._frame() is None
+    live.do_place(step("place", entity="stone-furnace", x=12.0, y=10.0))
+    assert ("move", *actions.POINTER_PARK) not in session.calls  # the fast path is untouched
+
+
+def test_hold_has_the_window_the_slots_and_the_world_view_cross_checked():
+    vision = FakeVision()
+    state = FakeState(inventory={"coal": 5, "stone-furnace": 2})
+    live, _, _ = backend(state=state, vision=vision)
+    live.hold("stone-furnace")
+    assert vision.calls == [("gui", "window"), ("inventory", [0, 1]), ("gui", "world")]
+
+
+def test_a_placement_is_compared_before_and_after_with_what_memory_says():
+    vision = FakeVision()
+    state = FakeState(inventory={"stone-furnace": 1}, pose=(10.0, 10.0))
+    live, session, _ = backend(state=state, vision=vision)
+    furnace = EntityView(ptr=1, cls="Furnace", name="stone-furnace", x=12.0, y=10.0)
+    click = session.click
+
+    def placing_click(x, y, button=1, dwell=0.0):
+        click(x, y, button, dwell)
+        if not session.open and state.cursor is None and furnace not in state.entities:
+            state.entities.append(furnace)  # the last furnace left the hand: it is built
+
+    session.click = placing_click
+    live.do_place(step("place", entity="stone-furnace", x=12.0, y=10.0))
+    entity = [c for c in vision.calls if c[0] == "entity"]
+    want = live.screen((12.0, 10.0))
+    assert entity == [("entity", "frame-1", "frame-2", want, (2, 2), True, "stone-furnace")]
+    # both pictures are taken with the pointer (and the building preview) off the site
+    parks = [i for i, c in enumerate(session.calls) if c == ("move", *actions.POINTER_PARK)]
+    assert len(parks) == 2 and parks[0] < session.calls.index(("click", want[0], want[1], 1))
+
+
+def test_a_placement_that_memory_does_not_see_is_reported_as_absent_to_the_checker():
+    vision = FakeVision()
+    state = FakeState(inventory={"stone-furnace": 1}, pose=(10.0, 10.0))
+    live, _, _ = backend(state=state, vision=vision)
+    live.do_place(step("place", entity="stone-furnace", x=12.0, y=10.0))
+    assert [c[5] for c in vision.calls if c[0] == "entity"] == [False]
+
+
+def test_a_walk_is_compared_with_the_scroll_of_the_screen():
+    vision = FakeVision()
+    state = FakeState(pose=(10.0, 10.0))
+    live, _, _ = backend(state=state, mover=TeleportMover(state), vision=vision)
+    live.do_walk(step("walk", x=13.0, y=9.0))
+    assert vision.calls == [("pose", "frame-1", "frame-2", (3.0, -1.0))]
+
+
+def test_a_checker_that_raises_never_breaks_the_action():
+    logs = []
+    state = FakeState(inventory={"stone-furnace": 2}, pose=(10.0, 10.0))
+    live, _, _ = backend(state=state, mover=TeleportMover(state), vision=FakeVision(broken=True))
+    live.log = logs.append
+    live.hold("stone-furnace")
+    assert state.cursor == ("stone-furnace", 2)
+    live.clear_hand()
+    live.do_walk(step("walk", x=11.0, y=10.0))
+    assert any("vision check check_gui raised" in line for line in logs)
+    assert any("vision frame grab raised" in line for line in logs)

@@ -41,10 +41,21 @@ def newest_autosave(game_workdir: Path) -> Path | None:
 class LiveRig:
     """Owns the game process and everything attached to it."""
 
-    def __init__(self, workdir: Path, display: str | None = None, research: bool = True, log=print):
+    def __init__(
+        self,
+        workdir: Path,
+        display: str | None = None,
+        research: bool = True,
+        vision=None,
+        log=print,
+    ):
         self.workdir = Path(workdir)
         self.display = display or free_display()
         self.want_research = research
+        # Optional OpenCV cross-checker (live/visioncheck.py); it reads the
+        # screen through `grab()`, which follows the X server across restarts.
+        self.vision = vision
+        self.frames = None
         self.log = log
         self.session = None
         self.xi = None
@@ -123,6 +134,7 @@ class LiveRig:
             log=self.log,
             health=self.suite.ensure,
             gui=self.gui,
+            vision=self.vision,
         )
 
     def _gui_sensor(self):
@@ -141,6 +153,18 @@ class LiveRig:
         self.log("[rig] GUI state falls back to the pixel classifier for this session")
         self.session.close_guis()
         return PixelGui(self.session)
+
+    def grab(self):
+        """The current screen as a BGRX array, from Xvfb's screen file."""
+        from live.fastinput import FrameBuffer
+
+        path = self.workdir / "fb" / "Xvfb_screen0"
+        ino = path.stat().st_ino
+        if self.frames is None or self.frames[0] != ino:
+            if self.frames is not None:
+                self.frames[1].close()
+            self.frames = (ino, FrameBuffer(path))
+        return self.frames[1].frame_bgrx()
 
     def alive(self) -> bool:
         game = getattr(self.session, "game", None)

@@ -207,6 +207,7 @@ class LiveBackend:
         px_per_tile: float = PX_PER_TILE,
         health=None,
         gui=None,
+        vision=None,
         log=print,
         sleep=time.sleep,
         clock=time.monotonic,
@@ -215,6 +216,10 @@ class LiveBackend:
         # Which GUI is up: live/gui.MemoryGui in a real run (the rig builds
         # it once the sensors are locked), the pixel classifier otherwise.
         self.gui = gui or PixelGui(session)
+        # Optional ground truth (live/visioncheck.py, needs OpenCV): after an
+        # action, what memory says is compared with what the screen shows.
+        # It only watches and counts; nothing here decides anything from it.
+        self.vision = vision
         self.sleep = sleep  # injectable so the unit tests do not really wait
         self.clock = clock
         self.wall = wall  # wall-clock time, comparable with a save file's mtime
@@ -343,6 +348,25 @@ class LiveBackend:
 
     # -- housekeeping ------------------------------------------------------
 
+    def _see(self, check: str, *args, **kw) -> None:
+        """Run one vision cross-check, if the mode is on; never raises."""
+        if self.vision is None:
+            return
+        try:
+            getattr(self.vision, check)(*args, **kw)
+        except Exception as exc:  # a watcher must never break what it watches
+            self.log(f"[actions] vision check {check} raised {exc!r}")
+
+    def _frame(self):
+        """The screen right now, for a later before/after comparison (or None)."""
+        if self.vision is None:
+            return None
+        try:
+            return self.vision.frame()
+        except Exception as exc:
+            self.log(f"[actions] vision frame grab raised {exc!r}")
+            return None
+
     def held(self) -> tuple[str, int] | None:
         """The stack on the cursor as (item, count), from memory; None = empty."""
         return self.state.cursor_stack()
@@ -395,9 +419,14 @@ class LiveBackend:
             self.session.key("e")
             try:
                 self.gui.wait(WINDOW)
-                return
             except GuiTimeout as exc:
                 self.log(f"[actions] the character screen did not open (try {attempt}): {exc}")
+                continue
+            if self.vision is not None:
+                self.sleep(0.3)  # let the frame with the open screen reach the display
+                self._see("check_gui", WINDOW)
+                self._see("check_inventory_slots", set(self.state.read_slots()))
+            return
         self.gui.close_all()
         raise GuiTimeout("the character screen never opened")
 
@@ -409,9 +438,12 @@ class LiveBackend:
             self.session.key("e")  # E keeps the stack; Escape would cancel it
             try:
                 self.gui.wait(WORLD, timeout=2.0)
-                return
             except GuiTimeout:
                 continue
+            if self.vision is not None:
+                self.sleep(0.3)
+                self._see("check_gui", WORLD)
+            return
         raise BackendError("could not close the inventory while holding a stack")
 
     def recover(self, step: Step, attempt: int) -> str:
@@ -505,8 +537,15 @@ class LiveBackend:
         x, y = float(step.params["x"]), float(step.params["y"])
         if self.mover is None:
             raise BackendError("no mover attached")
+        start, before = self.pose(), self._frame()
         self.mover.goto(x, y, tol=float(step.params.get("tol", 1.0)))
         here = self.pose()
+        if before is not None:
+            # The camera follows the character: the terrain must have
+            # scrolled by exactly the distance memory says we walked.
+            self.settle_pose()
+            here = self.pose()
+            self._see("check_pose", before, self._frame(), (here[0] - start[0], here[1] - start[1]))
         return f"at ({here[0]:.2f}, {here[1]:.2f})"
 
     def do_craft(self, step: Step) -> str:
@@ -568,6 +607,13 @@ class LiveBackend:
             self.sleep(0.2)
         size = _entity_size(entity)
         sx, sy = self.aim(cursor_point(center, size), clearance=max(size) / 2)
+        before = None
+        if self.vision is not None:
+            # The building's preview follows the pointer; keep it off the
+            # site for the "before" picture.
+            self.session.mouse_move(*POINTER_PARK)
+            self.sleep(DWELL)
+            before = self._frame()
         # Park the cursor on the target and let the game sample it there for
         # several frames before pressing. Closing the inventory leaves the
         # pointer on a slot, and at llvmpipe frame times a click too soon
@@ -579,6 +625,13 @@ class LiveBackend:
         self.session.click(sx, sy, 1, dwell=DWELL)
         self.sleep(0.4)
         self.clear_hand()
+        if before is not None:
+            self.session.mouse_move(*POINTER_PARK)
+            self.sleep(DWELL)
+            there = any(
+                e.name == entity for e in self.state.entities_near(center[0], center[1], 0.6)
+            )
+            self._see("check_entity", before, self._frame(), (sx, sy), size, there, name=entity)
         return f"clicked ({sx}, {sy}) for {entity} at {center}"
 
     def do_rotate(self, step: Step) -> str:

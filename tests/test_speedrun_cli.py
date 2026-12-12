@@ -191,3 +191,50 @@ def test_milestones_in_reads_the_written_report(tmp_path):
     assert speedrun.milestones_in(report) == 2
     report.write_text("not json")
     assert speedrun.milestones_in(report) == 0
+
+
+# -- the optional OpenCV cross-check ------------------------------------------------
+
+
+def test_vision_check_is_off_by_default_and_on_by_flag_or_environment(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(speedrun, "cmd_run", lambda args: seen.setdefault("args", args) and 0)
+    monkeypatch.delenv("FBOT_VISION_CHECK", raising=False)
+    speedrun.main([])
+    assert seen["args"].vision_check is False and not speedrun.vision_wanted(seen["args"])
+    monkeypatch.setenv("FBOT_VISION_CHECK", "1")
+    assert speedrun.vision_wanted(seen["args"])
+    monkeypatch.setenv("FBOT_VISION_CHECK", "0")
+    assert not speedrun.vision_wanted(seen["args"])
+    seen.clear()
+    speedrun.main(["--vision-check"])
+    assert speedrun.vision_wanted(seen["args"])
+
+
+def test_the_default_run_gets_a_checker_that_does_nothing(monkeypatch, tmp_path):
+    monkeypatch.delenv("FBOT_VISION_CHECK", raising=False)
+    said = []
+    checker = speedrun.vision_checker(Args(vision_check=False), lambda: None, tmp_path, said.append)
+    assert checker.summary() == {"enabled": False, "reason": "vision check is off"}
+    assert said == [] and not (tmp_path / "vision").exists()
+
+
+def test_asking_for_vision_without_opencv_says_so_and_the_run_goes_on(monkeypatch, tmp_path):
+    from live import visioncheck
+
+    monkeypatch.setattr(visioncheck, "_cv2_error", lambda: "No module named 'cv2'")
+    said = []
+    checker = speedrun.vision_checker(Args(vision_check=True), lambda: None, tmp_path, said.append)
+    summary = checker.summary()
+    assert summary["enabled"] is False and "cv2" in summary["reason"]
+    assert any("asked for but not running" in line for line in said)
+
+
+def test_asking_for_vision_with_opencv_turns_the_checker_on(monkeypatch, tmp_path):
+    pytest.importorskip("cv2")
+    said = []
+    checker = speedrun.vision_checker(Args(vision_check=True), lambda: None, tmp_path, said.append)
+    summary = checker.summary()
+    assert summary["enabled"] is True
+    assert summary["agreements"] == summary["disagreements"] == 0
+    assert any("vision check on" in line for line in said)

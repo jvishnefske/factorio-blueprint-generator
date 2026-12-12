@@ -314,6 +314,31 @@ def start_recorder(args, workdir: Path, say):
         return None
 
 
+def vision_wanted(args) -> bool:
+    """`--vision-check`, or ``FBOT_VISION_CHECK=1`` in the environment."""
+    return bool(getattr(args, "vision_check", False)) or os.environ.get("FBOT_VISION_CHECK") == "1"
+
+
+def vision_checker(args, grab, out_dir: Path, say):
+    """The OpenCV ground-truth checker, or its do-nothing stand-in.
+
+    Off by default: the run decides and verifies from memory. When asked for
+    it cross-checks memory against the screen and counts what it finds in
+    the run report; when asked for *and OpenCV is not importable* it says so
+    and the run goes on without it - vision is a witness, not a sensor.
+    """
+    from live.visioncheck import make_checker
+
+    wanted = vision_wanted(args)
+    checker = make_checker(wanted, grab, out_dir, log=say)
+    summary = checker.summary()
+    if wanted and not summary.get("enabled"):
+        say(f"[speedrun] vision check asked for but not running: {summary.get('reason')}")
+    elif wanted:
+        say(f"[speedrun] vision check on: disagreements are saved under {out_dir}")
+    return checker
+
+
 def recorder_observer(recorder):
     """Supervisor events -> the status line burned into the video."""
     if recorder is None:
@@ -383,6 +408,8 @@ def cmd_run(args) -> int:
 
     recorder = start_recorder(args, workdir, say)
     rig = LiveRig(workdir, display=args.display, log=say)
+    checker = vision_checker(args, rig.grab, workdir / "vision", say)
+    rig.vision = checker if checker.summary().get("enabled") else None
     outcome = None
     plan = {"asked_through": args.through}
     try:
@@ -439,6 +466,8 @@ def cmd_run(args) -> int:
                     "finished": progress.get("finished"),
                 },
                 "game_boots": rig.boots,
+                "gui_state_source": getattr(rig.gui, "source", None),
+                "vision_check": checker.summary(),
             }
 
         supervisor = Supervisor(
@@ -499,6 +528,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--mover", action="store_true", help="use the tick-exact mover for walking")
     ap.add_argument("--research", action="store_true", help="read research from autosaves")
     ap.add_argument("--no-video", action="store_true", help="do not record the run")
+    ap.add_argument(
+        "--vision-check",
+        action="store_true",
+        help="cross-check memory against the screen with OpenCV (also FBOT_VISION_CHECK=1)",
+    )
     ap.add_argument("--video-dir", help="where run videos go (default ~/Videos/factorio-speedrun)")
     args = ap.parse_args(argv)
     return {
