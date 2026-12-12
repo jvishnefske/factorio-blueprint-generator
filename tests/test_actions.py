@@ -949,6 +949,23 @@ def test_research_tries_the_next_search_result_when_the_first_was_another_tech()
     assert ("click", *second, 1) in session.calls
 
 
+def test_a_tech_queued_behind_the_running_one_counts_as_started():
+    """Clicking a tech while another is researched queues it: the save shows
+    the labs on the first, and the second in the research queue."""
+    research = FakeResearch([((), "automation")])
+    research.progress = {"queue": ["electric-mining-drill"]}
+    live, _, _ = backend(research=research)
+    detail = live.do_research(step("research", tech="electric-mining-drill"))
+    assert "result 1 for 'electric mining drill': confirmed (queued behind 'automation')" in detail
+
+
+def test_a_tech_that_is_neither_running_nor_queued_is_still_a_miss():
+    research = FakeResearch([((), "automation-2")] * 4)
+    research.progress = {"queue": ["steam-power"]}
+    live, _, _ = backend(research=research)
+    assert "other:" in live.do_research(step("research", tech="automation"))
+
+
 def test_research_accepts_a_technology_that_already_finished():
     live, _, _ = backend(research=FakeResearch([(("automation",), None)]))
     assert "confirmed (researched)" in live.do_research(step("research", tech="automation"))

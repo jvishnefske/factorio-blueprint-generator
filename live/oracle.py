@@ -370,11 +370,18 @@ pcall(function()
   local stats = f.get_item_production_statistics("nauvis")
   for name, count in pairs(stats.input_counts) do production[name] = count end
 end)
+local queue = {}
+pcall(function()
+  for _, t in pairs(f.research_queue) do
+    table.insert(queue, type(t) == "string" and t or t.name)
+  end
+end)
 local finished = false
 pcall(function() finished = game.finished or game.finished_but_continuing end)
 local data = {
   researched = researched,
   current = cur and cur.name or nil,
+  queue = queue,
   progress = f.research_progress,
   production = production,
   rockets_launched = f.rockets_launched,
@@ -395,6 +402,7 @@ def normalize_progress(raw: dict) -> dict:
     return {
         "researched": sorted(str(t) for t in _as_list(raw.get("researched"))),
         "current": raw.get("current") or None,
+        "queue": [str(t) for t in _as_list(raw.get("queue"))],
         "progress": float(raw.get("progress") or 0.0),
         "production": (
             {str(k): float(v) for k, v in production.items()}

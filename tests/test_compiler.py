@@ -549,6 +549,28 @@ def test_harvest_shares_the_order_across_the_pairs_instead_of_filling_one():
     assert wanted == [100, 100, 100, 100]
 
 
+def test_m3_queues_both_researches_before_waiting_for_either():
+    """A tech clicked while another runs joins the game's research queue, so
+    the second one does not wait for an autosave to confirm the first."""
+    mission = co.compile_mission(terrain=SimMap.nauvis_like(), gd=GD, through="M3")
+    kinds = [
+        (
+            s.kind,
+            s.params.get("tech")
+            or next((c.args["tech"] for c in s.expect if c.kind == "researched"), None),
+        )
+        for s in mission.steps
+        if s.kind in ("research", "wait") and s.milestone == "M3"
+    ]
+    kinds = [k for k in kinds if k[1] in ("automation", "electric-mining-drill")]
+    assert kinds == [
+        ("research", "automation"),
+        ("research", "electric-mining-drill"),
+        ("wait", "automation"),
+        ("wait", "electric-mining-drill"),
+    ]
+
+
 def test_trigger_techs_are_waited_for_not_queued():
     mission = co.compile_mission(terrain=SimMap.nauvis_like(), gd=GD, through="M3")
     queued = {s.params["tech"] for s in mission.steps if s.kind == "research"}

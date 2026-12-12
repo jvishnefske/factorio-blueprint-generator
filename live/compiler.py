@@ -692,8 +692,14 @@ class Compiler:
         speed = self.gd.labs["lab"]["speed"] * max(1, self.cfg.labs)
         return max(900.0, 3.0 * spec.unit_count * spec.unit_time / speed)
 
-    def research(self, tech: str, timeout: float | None = None) -> None:
-        """Queue a technology and wait for it to finish.
+    def research(self, tech: str, timeout: float | None = None, wait: bool = True) -> None:
+        """Queue a technology and (unless `wait` is off) wait for it to finish.
+
+        With `wait` off the caller queues several technologies and then waits
+        for each with :meth:`await_researched`: a tech clicked while another
+        is running goes to the back of the game's research queue, so the labs
+        never idle for the up to two minutes an autosave takes to confirm the
+        first one. Trigger techs cannot be queued and always wait.
 
         A 2.0 trigger tech cannot be queued at all - the run has to do the
         thing (produce 50 plates, craft a lab, put a pumpjack on crude) - so
@@ -710,16 +716,24 @@ class Compiler:
                 f"{what} x{spec.trigger.get('count', 1)}"
             )
             self.wait_for([m.researched(tech)], timeout=min(timeout, 900.0), poll=15.0)
-        else:
-            self.emit("research", {"tech": tech}, [m.researching(tech)], tag="research")
-            self.emit(
-                "wait",
-                {"poll": 20.0},
-                [m.researched(tech)],
-                tag=f"wait-{tech}",
-                timeout=timeout,
-                retries=0,
-            )
+            self.researched.add(tech)
+            return
+        self.emit("research", {"tech": tech}, [m.researching(tech)], tag="research")
+        if wait:
+            self.await_researched(tech, timeout)
+
+    def await_researched(self, tech: str, timeout: float | None = None) -> None:
+        """Wait for a technology that has been queued to finish."""
+        if timeout is None:
+            timeout = self.research_timeout(tech)
+        self.emit(
+            "wait",
+            {"poll": 20.0},
+            [m.researched(tech)],
+            tag=f"wait-{tech}",
+            timeout=timeout,
+            retries=0,
+        )
         self.researched.add(tech)
 
     def rate_check(self, item: str, rate: float, window: float = 600.0, slack: float = 0.85):
@@ -1294,8 +1308,10 @@ class Compiler:
         packs = self.cfg.red_packs
         self.supply({"automation-science-pack": packs})
         self.insert(lab, "automation-science-pack", packs)
-        self.research("automation")
-        self.research("electric-mining-drill")
+        self.research("automation", wait=False)
+        self.research("electric-mining-drill", wait=False)
+        self.await_researched("automation")
+        self.await_researched("electric-mining-drill")
         self.checkpoint(
             "m3-first-research",
             [m.researched("automation"), m.researched("electric-mining-drill")],

@@ -915,6 +915,7 @@ class SimWorld:
             entities=entities,
             researched=frozenset(self.researched),
             researching=self.research_queue[0] if self.research_queue else None,
+            research_queue=tuple(self.research_queue),
             rockets_launched=self.rockets_launched,
             production=dict(self.production),
         )

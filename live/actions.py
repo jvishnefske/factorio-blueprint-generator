@@ -263,6 +263,7 @@ class LiveBackend:
     def observe(self) -> WorldView:
         snap = self.state.snapshot(radius=self.radius, contents=True)
         researched = current = rockets = production = None
+        queue: list[str] = []
         if self.research is not None:
             got = self.research()
             if got is not None:
@@ -275,6 +276,7 @@ class LiveBackend:
             if progress is not None:
                 rockets = progress.get("rockets_launched")
                 production = progress.get("production")
+                queue = list(progress.get("queue") or [])
         return WorldView(
             x=snap.x,
             y=snap.y,
@@ -294,6 +296,7 @@ class LiveBackend:
             ],
             researched=researched,
             researching=current,
+            research_queue=tuple(queue),
             rockets_launched=rockets,
             production=production,
         )
@@ -1043,6 +1046,12 @@ class LiveBackend:
                 done, current = got
                 if current == tech or tech in done:
                     return f"confirmed ({'researching' if current == tech else 'researched'})"
+                # A tech clicked while another is running goes to the end of
+                # the research queue, so "the labs are on something else" is
+                # only a miss when this one is not queued behind it either.
+                queue = (getattr(self.research, "progress", None) or {}).get("queue") or []
+                if tech in queue:
+                    return f"confirmed (queued behind {current!r})"
                 return f"other: the labs are on {current!r}"
             self.sleep(10.0)
         return f"queued, but no autosave confirmed it within {timeout:.0f}s"

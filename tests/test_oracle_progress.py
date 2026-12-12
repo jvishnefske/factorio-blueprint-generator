@@ -13,7 +13,13 @@ def test_progress_command_is_one_console_line_without_comments():
     assert cmd.startswith("/c ") and cmd.endswith("\n")
     assert cmd.count("\n") == 1
     assert "--" not in cmd  # a Lua comment would swallow the rest of the line
-    for needed in ("rockets_launched", "current_research", "input_counts", "progress.json"):
+    for needed in (
+        "rockets_launched",
+        "current_research",
+        "research_queue",
+        "input_counts",
+        "progress.json",
+    ):
         assert needed in cmd
 
 
@@ -23,6 +29,7 @@ def test_normalize_progress_regularizes_empty_lua_tables():
     assert out == {
         "researched": [],
         "current": None,
+        "queue": [],
         "progress": 0.0,
         "production": {},
         "rockets_launched": 0,
@@ -36,6 +43,7 @@ def test_normalize_progress_keeps_what_the_game_reported():
         {
             "researched": ["steam-power", "automation"],
             "current": "logistics",
+            "queue": ["stone-wall", "military"],
             "progress": 0.25,
             "production": {"iron-plate": 100, "copper-plate": 12},
             "rockets_launched": 1,
@@ -45,6 +53,7 @@ def test_normalize_progress_keeps_what_the_game_reported():
     )
     assert out["researched"] == ["automation", "steam-power"]
     assert out["current"] == "logistics"
+    assert out["queue"] == ["stone-wall", "military"]
     assert out["production"] == {"iron-plate": 100.0, "copper-plate": 12.0}
     assert out["rockets_launched"] == 1
     assert out["finished"] is True

@@ -105,6 +105,8 @@ class WorldView:
     entities: list[EntitySpec] = field(default_factory=list)
     researched: frozenset[str] | None = None
     researching: str | None = None
+    #: Technologies waiting behind the one being researched, in order.
+    research_queue: tuple[str, ...] = ()
     rockets_launched: int | None = None
     production: dict[str, float] | None = None  # cumulative items produced
 
@@ -137,6 +139,7 @@ class WorldView:
             "entities": [e.as_dict() for e in self.entities],
             "researched": sorted(self.researched) if self.researched is not None else None,
             "researching": self.researching,
+            "research_queue": list(self.research_queue),
             "rockets_launched": self.rockets_launched,
             "production": self.production,
         }
@@ -334,6 +337,8 @@ def _check_researching(cond: Condition, after: WorldView, _before) -> Check:
         return _ok(f"researching {tech}")
     if after.researched is not None and tech in after.researched:
         return _ok(f"{tech} already researched")
+    if tech in after.research_queue:
+        return _ok(f"{tech} queued behind {after.researching!r}")
     return _no(f"current research is {after.researching!r}, not {tech!r}")
 
 
