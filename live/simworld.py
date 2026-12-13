@@ -957,7 +957,17 @@ class SimWorld:
     def _run_drill(self, ent: SimEntity, dt: float) -> None:
         drill = self.gd.drills[ent.name]
         tiles = self._mining_area(ent)
-        resource = next((self.map.resource_at(t) for t in tiles if self.map.resource_at(t)), None)
+        # The ore under the drill's body decides what it mines; the rest of
+        # its reach only counts when the body's own tiles are spent (a drill
+        # on iron whose reach touches stone must not start mining stone).
+        resource = next(
+            (
+                self.map.resource_at(t)
+                for t in (*self._footprint(ent), *tiles)
+                if self.map.resource_at(t) and t in tiles
+            ),
+            None,
+        )
         if resource is None:
             ent.status = NO_RESOURCE
             return
@@ -1475,7 +1485,9 @@ class SimWorld:
         if name in self.gd.drills and self.gd.drills[name]["resource_categories"]:
             cats = self.gd.drills[name]["resource_categories"]
             found = None
-            for tile in tiles:
+            # What the drill can reach decides, as in the game: a pumpjack
+            # needs the well under its centre, not just under its body.
+            for tile in mining_area(name, x, y, self.gd):
                 res = self.map.resource_at(tile)
                 if res and self.gd.minables[res].category in cats:
                     found = res

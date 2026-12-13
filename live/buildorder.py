@@ -147,6 +147,7 @@ class Catalogue:
         self.scratch = co.Compiler(terrain=compiler.terrain, gd=compiler.gd, config=compiler.cfg)
         self.scratch.researched = set(self.base_techs)
         self.goal_tech = techstate.TechState(gd=self.gd, researched=frozenset(goal))
+        self.charged: set[str] = set()  # intermediates whose bus buffer is costed
 
     def at_techs(self, techs) -> None:
         """Set the scratch compiler to the tech state a module is built at:
@@ -222,17 +223,20 @@ class Catalogue:
         and cable machines fill those first: thousands of plates, once.
         """
         cost: dict[str, float] = {}
-        seen: set[str] = set()
         for ent in mod.entities:
             if not ent.recipe:
                 continue
             for res in self.gd.recipes[ent.recipe].results:
                 item = res.name
-                if item in finals or item in seen or self.gd.is_fluid(item):
+                if item in finals or item in self.charged or self.gd.is_fluid(item):
                     continue
                 if item in co.PLATES or item in UNTRACKED:
                     continue
-                seen.add(item)
+                # The bus is one pool: an intermediate's buffer fills once,
+                # for the first action that makes it (actions are catalogued
+                # red, green, blue, then the blocks - the order the tech tree
+                # builds them in).
+                self.charged.add(item)
                 stack = int(self.gd.items.get(item, {}).get("stack_size", 50))
                 cap = stack * BUS_CAP_STACKS
                 cap = min(cap, mod.output_limits.get(item, cap))

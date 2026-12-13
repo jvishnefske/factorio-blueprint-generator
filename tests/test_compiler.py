@@ -97,7 +97,9 @@ def test_drill_sites_on_a_fluid_patch_need_only_the_one_tile():
     with pytest.raises(co.CompileError):
         book.drill_sites(GD, "crude-oil", "pumpjack", 1, near=(0, 0))
     sites = book.drill_sites(GD, "crude-oil", "pumpjack", 2, near=(0, 0), full_coverage=False)
-    assert sorted(sites) == [(0, 0), (6, 0)]
+    # A pumpjack reaches only the well under its centre: the well is the
+    # middle tile of its 3x3 body (top-left one tile up and left of it).
+    assert sorted(sites) == [(-1, -1), (5, -1)]
 
 
 def test_drill_sites_can_report_a_shortfall_instead_of_failing():
@@ -105,7 +107,7 @@ def test_drill_sites_can_report_a_shortfall_instead_of_failing():
     sites = book.drill_sites(
         GD, "coal", "burner-mining-drill", 4, near=(0, 0), full_coverage=False, allow_short=True
     )
-    assert sites == [(0, 0)]
+    assert sites == [(-1, -1)]  # the one tile is in the middle of its reach
 
 
 # -- hand crafting ------------------------------------------------------------

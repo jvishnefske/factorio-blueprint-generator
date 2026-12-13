@@ -48,6 +48,7 @@ from live.simworld import (
     FACING,
     FACING_NAME,
     SimMap,
+    mining_area,
     offshore_pump_directions,
     rotate_offset,
     walled_in,
@@ -162,9 +163,15 @@ class SiteBook:
         patch_set = set(patch)
         candidates = sorted(patch, key=lambda t: (t[0] - near[0]) ** 2 + (t[1] - near[1]) ** 2)
         out: list[tuple[int, int]] = []
-        for x0, y0 in candidates:
+        for cx0, cy0 in candidates:
+            if full_coverage:
+                x0, y0 = cx0, cy0
+            else:
+                # A pumpjack reaches only the well under its centre (resource
+                # searching radius 0.49), so the well is its middle tile.
+                x0, y0 = cx0 - w // 2, cy0 - h // 2
             tiles = [(x0 + i, y0 + j) for i in range(w) for j in range(h)]
-            covered = all(t in patch_set for t in tiles) if full_coverage else (x0, y0) in patch_set
+            covered = all(t in patch_set for t in tiles) if full_coverage else True
             if not covered:
                 continue
             if any(t in self.reserved for t in tiles):
@@ -432,6 +439,9 @@ class Compiler:
         # own, so later milestones only have to fuel them and take the output.
         self.pairs: list[tuple[tuple[float, float], tuple[float, float], str]] = []
         self.furnace_pool: dict[str, list[tuple[float, float]]] = {}
+        # Ore each bootstrap drill has been asked for (harvest), against what
+        # the map says lies under it.
+        self.pair_mined: dict[tuple[float, float], float] = {}
         self.rocket_modules: list[Module] = []
         self.has_roboport = False
         # Mining capacity already installed, per resource, so a later
@@ -1118,7 +1128,8 @@ class Compiler:
             self.ensure_fuel(sum(n for _, n in fuel))
             for pos, amount in fuel:
                 self.insert(pos, FUEL, amount)
-            for _drill, furnace, take in loads:
+            for drill, furnace, take in loads:
+                self.pair_mined[drill] = self.pair_mined.get(drill, 0.0) + take
                 self.wait_for(
                     [m.entity_contains(furnace[0], furnace[1], plate, take)],
                     timeout=max(300.0, take * 10.0),
@@ -1126,6 +1137,17 @@ class Compiler:
                 )
                 self.take(furnace, plate, take)
             left -= round_total
+
+    def pair_ore(self, drill: tuple[float, float]) -> float:
+        """Ore left under a bootstrap drill, by the map's amounts (inf: unbounded)."""
+        area = mining_area("burner-mining-drill", drill[0], drill[1])
+        left = sum(self.terrain.amount(t) for t in area if self.terrain.resources.get(t))
+        return left - self.pair_mined.get(drill, 0.0)
+
+    def pairs_have_ore(self, plate: str, count: int) -> bool:
+        """Can the pairs smelting `plate` still mine `count` more ore between them?"""
+        pairs = [p for p in self.pairs if p[2] == plate]
+        return bool(pairs) and sum(max(0.0, self.pair_ore(p[0])) for p in pairs) >= count
 
     def fuel_for(self, seconds: float, watts: float, spare: int = 2) -> int:
         """Coal items to keep a `watts` burner running for `seconds`."""
@@ -1275,14 +1297,25 @@ class Compiler:
                 if not count:
                     continue
                 want = int(math.ceil(count * (1 + self.MARGIN))) + 2
-                if self._bus_chest is not None and self.smelter_built.get(plate):
-                    # The bus makes this plate: each craft below takes its own
-                    # off the monitor chest (ensure_item). Harvesting the
-                    # bootstrap pair instead walks to a drill whose few hundred
-                    # ore may be long gone (m5-0381 live; offline with finite
-                    # ore, m6-3313 waited on an exhausted pair beside a full bus).
+                pairs = any(p[2] == plate for p in self.pairs)
+                if (
+                    pairs
+                    and self._bus_chest is not None
+                    and self.smelter_built.get(plate)
+                    and not self.pairs_have_ore(plate, want)
+                ):
+                    # The bootstrap pairs' ore is spent (the map says how much
+                    # was under them) and the bus makes this plate: each craft
+                    # below takes its own off the monitor chest (ensure_item).
+                    # Harvesting would wait at a drill with nothing to mine
+                    # (m5-0381 live; offline with finite ore, m6-3313 waited
+                    # at an exhausted pair beside 1000 plates on the bus).
+                    # While the pairs still have ore they are used: they are a
+                    # supply of their own, and taking the hands' plates off the
+                    # bus instead starves the science cells (measured: M8 then
+                    # timed out on processing-unit research).
                     continue
-                if any(p[2] == plate for p in self.pairs):
+                if pairs:
                     self.harvest(plate, want)
                 else:
                     for raw, amount in sorted(smelting_ore(self.gd, {plate: want}).items()):
@@ -2756,7 +2789,27 @@ class Compiler:
         self.place("roboport", tile, connected=True, tag="roboport")
         self.has_roboport = True
         self.layout_gaps.append("roboport-coverage")
+        self.mall = mall
         return mall
+
+    def retire_one_off(self, item: str) -> None:
+        """Stop the mall making `item` again once the run has taken the one it needs.
+
+        The mall restocks to its limits as items are taken, which is right for
+        hardware used up along the way but not for the silo or the launch
+        cargo: a second silo is 200 processing units the rocket is waiting
+        for. Live, that is emptying the item's limited output chest slot.
+        """
+        mall = getattr(self, "mall", None)
+        if mall is None or item not in mall.output_limits:
+            return
+        dx, dy = mall.origin
+        for ent in mall.entities:
+            if ent.recipe and item in {r.name for r in self.gd.recipes[ent.recipe].results}:
+                pos = (ent.x + dx, ent.y + dy)
+                self.walk_to(*pos, reach=8.0, tol=2.0, stand_off=2.5)
+                self.set_recipe(pos, ent.recipe, {item: 0})
+        mall.output_limits[item] = 0
 
     def plan_rocket_modules(self) -> list[Module]:
         """Plan (do not build) a module per solid rocket-part ingredient."""
@@ -2831,6 +2884,7 @@ class Compiler:
         self._milestone = "M10"
         chest = self.bus_chest()
         self.obtain("rocket-silo", 1, timeout=14400.0)
+        self.retire_one_off("rocket-silo")
         w, h = self.gd.entity_size("rocket-silo")
         tile = self.sites.reserve(w, h, near=(chest[0] + 20, chest[1] + 20))
         self.clear_block(tile[0], tile[1], w, h)
@@ -2838,6 +2892,7 @@ class Compiler:
         self.set_recipe(silo, "rocket-part")
         parts = self.gd.silos["rocket-silo"]["rocket_parts_required"]
         self.obtain(LAUNCH_CARGO, 1, timeout=14400.0)
+        self.retire_one_off(LAUNCH_CARGO)
         self.wait_for(
             [m.entity_contains(silo[0], silo[1], "rocket-part", parts, tol=4.5)],
             timeout=14400.0,

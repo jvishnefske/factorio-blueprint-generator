@@ -97,8 +97,22 @@ def test_the_mall_makes_one_set_of_hardware_and_restocks_it(m10):
     c, mission = m10
     mall = next(mod for mod in c.modules if mod.name == "mall")
     limits = mall.output_limits
-    assert limits["rocket-silo"] == 1
-    assert limits["space-platform-starter-pack"] == 1
+    # M10 retires the one-offs once it has taken them (a second silo would eat
+    # the rocket's processing units); they started at one each.
+    assert limits["rocket-silo"] == 0
+    assert limits["space-platform-starter-pack"] == 0
+    first = {}
+    for st in mission.steps:
+        if st.kind == "set_recipe" and st.params.get("limit"):
+            for item, n in st.params["limit"].items():
+                first.setdefault(item, n)
+    assert first["rocket-silo"] == 1 and first["space-platform-starter-pack"] == 1
+    retired = [
+        st.params["limit"]
+        for st in mission.steps
+        if st.milestone == "M10" and st.kind == "set_recipe" and st.params.get("limit")
+    ]
+    assert {"rocket-silo": 0} in retired and {"space-platform-starter-pack": 0} in retired
     assert limits["roboport"] == 2
     # One starter pack's worth of foundations, not ten stacks of them.
     assert limits["space-platform-foundation"] == 60
@@ -171,17 +185,33 @@ def test_a_stamped_limited_module_gets_its_limits_by_hand():
     assert (limited[0].params["x"], limited[0].params["y"]) == (41.5, 41.5)
 
 
-def test_once_a_plate_is_on_the_bus_no_bootstrap_pair_is_harvested_for_it():
-    """With finite ore the M2 pairs run dry (m5-0381 live; m6-3313 offline,
-    waiting at an exhausted pair beside 1000 plates on the bus)."""
-    c = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD)
-    mission = c.compile(through="M8")
+def pair_takes(c, mission, milestones):
     furnaces = {pair[1]: pair[2] for pair in c.pairs}
-    late = [
-        s
+    return sum(
+        s.params["count"]
         for s in mission.steps
         if s.kind == "take"
-        and s.milestone in ("M6", "M7", "M8")
+        and s.milestone in milestones
         and furnaces.get((s.params["x"], s.params["y"])) == s.params["item"]
-    ]
-    assert late == []
+    )
+
+
+def test_an_exhausted_bootstrap_pair_is_not_harvested_once_the_bus_has_its_plate():
+    """With finite ore the M2 pairs run dry (m5-0381 live; m6-3313 offline,
+    waiting at an exhausted pair beside 1000 plates on the bus)."""
+    terrain = SimMap.nauvis_like(ore={"iron-ore": 40})
+    c = co.Compiler(terrain=terrain, gd=GD)
+    mission = c.compile(through="M8")
+    # Before the bus exists (M2-M5) the pairs are the only iron there is, and
+    # they are still over-asked: that is the live m5-0381 blocker, not fixed
+    # here. Once the bus makes iron, an exhausted pair is never visited again.
+    assert pair_takes(c, mission, ("M6", "M7", "M8")) == 0
+    assert not c.pairs_have_ore("iron-plate", 1)
+    assert not c.pairs_have_ore("copper-plate", 1)  # no copper pair at all
+
+
+def test_unbounded_pairs_are_still_harvested_as_before():
+    c = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD)
+    mission = c.compile(through="M6")
+    assert pair_takes(c, mission, ("M6",)) > 0
+    assert c.pairs_have_ore("iron-plate", 10**9)
