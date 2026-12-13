@@ -557,6 +557,15 @@ def _extract(raw):
         }
     out["techs"] = techs
 
+    # ---- shortcuts ----
+    # Some GUI paths are gated by a technology the recipe graph does not show:
+    # every blueprint shortcut, "Import string" included, needs
+    # construction-robotics. Keep the gate so it is data, not a note.
+    out["shortcuts"] = {
+        name: {"action": proto.get("action"), "technology": proto.get("technology_to_unlock")}
+        for name, proto in raw.get("shortcut", {}).items()
+    }
+
     return out
 
 

@@ -208,6 +208,8 @@ class GameData:
         self.fuels: dict[str, dict] = raw.get("fuels", {})
         self.fluid_props: dict[str, dict] = raw.get("fluid_props", {})
         self.planets: dict[str, dict] = raw.get("planets", {})
+        #: shortcut name -> {"action", "technology"} (the tech that unlocks it, or None)
+        self.shortcuts: dict[str, dict] = raw.get("shortcuts", {})
 
         char = raw.get("character", {})
         self.character = Character(
