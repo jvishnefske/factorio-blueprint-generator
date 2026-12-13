@@ -47,6 +47,7 @@ source = [
     "live.xdisplay",
     "live.gameclock",
     "live.fastmode",
+    "live.runstats",
 ]
 
 [tool.coverage.report]
