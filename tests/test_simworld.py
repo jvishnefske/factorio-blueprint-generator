@@ -719,6 +719,9 @@ def test_silo_builds_fifty_parts_then_launches():
     world.advance(300)
     assert silo.rocket_parts == 50
     assert silo.status == sw.OUTPUT_FULL  # a full rocket stops building parts
+    # M10 waits on the parts as the silo's contents (it timed out beside a
+    # finished rocket while the model kept them out of the view).
+    assert m.evaluate(m.entity_contains(4.5, 4.5, "rocket-part", 50, tol=4.5), world.observe())
     detail = act(world, "launch", x=4.5, y=4.5, cargo="space-platform-starter-pack")
     assert "rocket launched" in detail
     assert world.rockets_launched == 1
@@ -1014,3 +1017,224 @@ def test_hand_crafting_time_is_counted():
     world = sw.SimWorld(inventory={"iron-plate": 20})
     act(world, "craft", item="iron-gear-wheel", count=10)
     assert world.hand_craft_seconds == pytest.approx(10 * GD.recipes["iron-gear-wheel"].energy)
+
+
+# -- the M9 strand (offline, model map): mall limits, the chest window, bots ---
+
+
+def mall_world(recipe="iron-gear-wheel", limit=None):
+    """A powered, wired assembler on `recipe`, configured the way a mission does."""
+    world = sw.SimWorld(researched={"automation"}, inventory={"assembling-machine-1": 1})
+    world.entities.append(sw.SimEntity(name="solar-panel", x=40.5, y=40.5))
+    clear(world, -6, -6, 6, 6)
+    world.x, world.y = 2.5, 2.5
+    act(world, "place", entity="assembling-machine-1", x=0.5, y=0.5, connected=True)
+    params = {"x": 0.5, "y": 0.5, "recipe": recipe}
+    if limit is not None:
+        params["limit"] = limit
+    act(world, "set_recipe", **params)
+    return world, world.entity_at(0.5, 0.5)
+
+
+def test_a_limited_machine_stops_at_its_limit_and_restocks_after_a_take():
+    world, machine = mall_world(limit={"iron-gear-wheel": 5})
+    world.bus["iron-plate"] = 500
+    world.advance(120)
+    # Unlimited, it would make gears until the bus held ten stacks.
+    assert world.bus["iron-gear-wheel"] == 5
+    assert machine.status == sw.OUTPUT_FULL
+    # ...and it does not park more than one craft's ingredients while it waits.
+    assert machine.inputs.get("iron-plate", 0.0) <= 2.0
+    world.bus["iron-gear-wheel"] -= 3
+    world.advance(60)
+    assert world.bus["iron-gear-wheel"] == 5
+
+
+def test_an_unlimited_wired_machine_still_fills_the_bus():
+    world, machine = mall_world()
+    world.bus["iron-plate"] = 500
+    world.advance(120)
+    assert world.bus["iron-gear-wheel"] > 5
+    assert machine.limits == {}
+
+
+def test_a_limit_on_something_the_recipe_does_not_make_is_refused():
+    with pytest.raises(BackendError, match="not made by"):
+        mall_world(limit={"copper-cable": 5})
+
+
+def window_world(filters=None):
+    world = sw.SimWorld(inventory={"wooden-chest": 1})
+    clear(world, -6, -6, 6, 6)
+    world.x, world.y = 2.5, 2.5
+    params = {"entity": "wooden-chest", "x": 2.5, "y": 2.5, "connected": True}
+    if filters is not None:
+        params["filters"] = filters
+    detail = act(world, "place", **params)
+    # Seventeen kinds on the bus, steel-plate last in name order: the bus the
+    # model map's M9 had (18 kinds, steel 17th).
+    kinds = sorted(i for i, v in GD.items.items() if v.get("stack_size", 0) >= 50)
+    for item in [k for k in kinds if k < "steel-plate"][:16]:
+        world.bus[item] = 10
+    world.bus["steel-plate"] = 40
+    return world, detail
+
+
+def test_an_unfiltered_chest_cannot_show_more_kinds_than_it_has_slots():
+    world, _ = window_world()
+    view = world.observe()
+    assert not m.evaluate(m.entity_contains(2.5, 2.5, "steel-plate", 16), view)
+
+
+def test_a_filtered_chest_shows_its_items_however_many_kinds_the_bus_carries():
+    world, _ = window_world(filters=["iron-plate", "steel-plate"])
+    world.bus["iron-plate"] = 7
+    view = world.observe()
+    assert m.evaluate(m.entity_contains(2.5, 2.5, "steel-plate", 16), view)
+    assert view.entity_at(2.5, 2.5).contents == {"iron-plate": 7, "steel-plate": 40}
+    assert "took 16x steel-plate" in act(world, "take", x=2.5, y=2.5, item="steel-plate", count=16)
+    assert "is filtered to" in act(world, "take", x=2.5, y=2.5, item="coal", count=1)
+
+
+def test_a_chest_refuses_more_filters_than_slots():
+    world = sw.SimWorld(inventory={"wooden-chest": 1})
+    clear(world, -6, -6, 6, 6)
+    world.x, world.y = 2.5, 2.5
+    filters = [f"item-{i}" for i in range(17)]
+    detail = act(
+        world, "place", entity="wooden-chest", x=2.5, y=2.5, connected=True, filters=filters
+    )
+    assert "16 slots" in detail and world.entities == []
+
+
+def test_bots_skip_a_ghost_they_have_nothing_for_and_build_the_rest():
+    furnaces = encode(
+        assemble(
+            [
+                Entity(name="steel-furnace", x=0, y=0),
+                Entity(name="stone-furnace", x=2, y=0),
+                Entity(name="stone-furnace", x=4, y=0),
+            ],
+            label="t",
+            icons=["stone-furnace"],
+        )
+    )
+    world = sw.SimWorld(
+        researched={"construction-robotics"},
+        inventory={"roboport": 1, "stone-furnace": 2},
+    )
+    clear(world, -10, 40, 20, 60)
+    center = GD.entity_center("roboport", 0, 42)
+    world.x, world.y = center
+    act(world, "place", entity="roboport", x=center[0], y=center[1])
+    act(world, "stamp", blueprint=furnaces, x=1.0, y=50.0)
+    world.advance(30)
+    built = sorted(e.name for e in world.entities if e.name != "roboport" and not e.ghost)
+    ghosts = [e.name for e in world.entities if e.ghost]
+    # The steel furnace is first in the queue and nothing can build it; the
+    # bots still build both stone furnaces (the old model stopped at it).
+    assert built == ["stone-furnace", "stone-furnace"]
+    assert ghosts == ["steel-furnace"]
+    # Idle bots bank no credit while they wait for the missing item.
+    assert world._ghost_credit <= 1.0 + 1e-9
+    world.inventory["steel-furnace"] = 1
+    world.advance(5)
+    assert not any(e.ghost for e in world.entities)
+
+
+# -- finite ore (the m5-0381 stall: a bootstrap drill's tiles ran out) ----------
+
+
+def test_the_oracle_amounts_come_through_and_oil_stays_unbounded():
+    db = {
+        "resources": [
+            {"name": "iron-ore", "x": 12.5, "y": -3.5, "amount": 519},
+            {"name": "crude-oil", "x": 60.5, "y": 60.5, "amount": 523060},
+            {"name": "stone", "x": 1.5, "y": 1.5},
+        ]
+    }
+    world_map = sw.SimMap.from_oracle(db)
+    assert world_map.amount((12, -4)) == 519
+    assert world_map.amount((60, 60)) == float("inf")
+    assert world_map.amount((1, 1)) == float("inf")
+    assert world_map.amount((99, 99)) == 0
+    assert world_map.patch_amount("iron-ore") == 519
+
+
+def test_the_model_map_is_unbounded_unless_asked_and_richer_in_the_middle():
+    assert sw.SimMap.nauvis_like().amounts == {}
+    finite = sw.SimMap.nauvis_like(ore={"iron-ore": 600})
+    centre, rim = finite.amount((28, -4)), finite.amount((28 + 15, -4))
+    assert centre == 900 and rim == 300
+    assert finite.amount(finite.nearest("coal", 0, 0)) == float("inf")  # not asked for
+    assert 0 < finite.patch_amount("iron-ore") < float("inf")
+
+
+def test_take_spends_a_tile_and_an_exhausted_tile_is_no_longer_ore():
+    world_map = sw.SimMap(resources={(0, 0): "iron-ore", (1, 0): "iron-ore"}, amounts={(0, 0): 5})
+    assert world_map.take((0, 0), 3) == 3 and world_map.amount((0, 0)) == 2
+    assert world_map.take((0, 0), 10) == 2
+    assert world_map.resource_at((0, 0)) is None and world_map.patch("iron-ore") == [(1, 0)]
+    assert world_map.take((0, 0), 1) == 0
+    assert world_map.take((1, 0), 1000) == 1000  # no amount: unbounded
+
+
+def test_mining_area_is_the_drills_reach_not_its_body():
+    assert len(sw.mining_area("electric-mining-drill", 0.5, 0.5)) == 25
+    assert sorted(sw.mining_area("burner-mining-drill", 1.0, 1.0)) == [
+        (0, 0),
+        (0, 1),
+        (1, 0),
+        (1, 1),
+    ]
+    assert len(sw.mining_area("pumpjack", 0.5, 0.5)) == 1
+    # An unknown drill falls back to its own footprint.
+    assert len(sw.mining_area("big-mining-drill", 0.5, 0.5, GD)) == 169
+
+
+def test_a_drill_stops_when_the_ore_under_it_runs_out():
+    tiles = {(x, y): "iron-ore" for x in range(-4, 6) for y in range(-4, 6)}
+    world = sw.SimWorld(
+        sim_map=sw.SimMap(resources=tiles, amounts={t: 2 for t in tiles}),
+        inventory={"burner-mining-drill": 1, "coal": 20},
+    )
+    world.x, world.y = 3.0, 3.0
+    act(world, "place", entity="burner-mining-drill", x=1.0, y=1.0)
+    act(world, "insert", x=1.0, y=1.0, item="coal", count=20)
+    drill = world.entity_at(1.0, 1.0)
+    world.advance(60)  # 0.25 ore/s would be 15 ore; its four tiles hold 8
+    assert drill.outputs["iron-ore"] == 8
+    assert drill.status == sw.NO_RESOURCE
+    assert all(world.map.resource_at(t) is None for t in sw.mining_area(drill.name, 1.0, 1.0))
+    assert world.map.resource_at((4, 4)) == "iron-ore"  # untouched beyond its area
+
+
+def test_hand_mining_spends_tiles_in_reach_then_reports_exhaustion():
+    tiles = {(0, 0): "stone", (1, 0): "stone", (30, 0): "stone"}
+    world = sw.SimWorld(
+        sim_map=sw.SimMap(resources=tiles, amounts={(0, 0): 3, (1, 0): 4, (30, 0): 50})
+    )
+    world.x, world.y = 0.5, 1.5
+    assert "mined 5x stone" in act(world, "mine_resource", resource="stone", count=5)
+    assert world.map.resource_at((0, 0)) is None and world.map.amount((1, 0)) == 2
+    assert "mined 2x stone" in act(world, "mine_resource", resource="stone", count=10)
+    assert world.inventory["stone"] == 7
+    assert "out of reach" in act(world, "mine_resource", resource="stone", count=1)
+
+
+def test_queuing_research_keeps_the_running_ones_progress_and_takes_queued_prerequisites():
+    world = sw.SimWorld(researched={"automation-science-pack", "electronics", "automation"})
+    world.entities.append(sw.SimEntity(name="lab", x=0.5, y=0.5, connected=True))
+    world.entities.append(sw.SimEntity(name="solar-panel", x=10.5, y=10.5))
+    world.bus["automation-science-pack"] = 500
+    assert "missing prerequisites" in act(world, "research", tech="automation-2")
+    assert "queued" in act(world, "research", tech="steel-processing")
+    world.advance(30)
+    progress = world.research_units
+    assert progress > 0
+    # Queuing behind it leaves its progress alone (the old model reset it).
+    assert "queued" in act(world, "research", tech="logistic-science-pack")
+    assert world.research_units >= progress
+    # automation-2's prerequisites are queued ahead now: the game's queue takes it.
+    assert "queued" in act(world, "research", tech="automation-2")
+    assert world.research_queue == ["steel-processing", "logistic-science-pack", "automation-2"]
