@@ -158,3 +158,41 @@ def test_the_cli_selects_the_planner(monkeypatch, tmp_path):
     assert speedrun.main(["compile", "--planner", "lp", "--out", str(out)]) == 0
     assert seen["cls"] == "PlannedCompiler"
     assert json.loads(out.read_text())["steps"]
+
+
+@pytest.fixture(scope="module")
+def m10():
+    return planned("M10")
+
+
+def test_the_whole_run_compiles_with_every_checkpoint_in_the_default_order(m10):
+    c, mission = m10
+    names = [s.params["name"] for s in mission.steps if s.kind == "checkpoint"]
+    assert names[4:] == [
+        "m5-red-automated",
+        "m6-green-automated",
+        "m7-oil",
+        "m8-blue-automated",
+        "m4-blueprint-pipeline",
+        "m9-rocket-silo-researched",
+        "m10-rocket-launched",
+    ]
+    assert c.reached == bo.MILESTONES
+    assert any(s.kind == "launch" for s in mission.steps)
+    # The plan's blocks all ran, the silo last.
+    blocks = [o.name for o in c.build_plan.orders if o.name.startswith("block:")]
+    assert blocks[-1] == "block:silo" and len(set(blocks)) == 5
+    # Research is queued, not waited out one by one: between queuing a tech
+    # and waiting for it the run keeps building (the default compiler waits
+    # for each tech the moment it queues it).
+    pos = {}
+    for n, step in enumerate(mission.steps):
+        if step.kind == "research":
+            pos.setdefault(step.params["tech"], n)
+    gaps = []
+    for n, step in enumerate(mission.steps):
+        if step.kind == "wait" and len(step.expect) == 1 and step.expect[0].kind == "researched":
+            tech = step.expect[0].args["tech"]
+            if tech in pos and step.milestone not in ("M1", "M2", "M3"):
+                gaps.append(n - pos[tech])
+    assert gaps and sum(g > 10 for g in gaps) > len(gaps) / 2, gaps
