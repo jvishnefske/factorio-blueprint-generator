@@ -88,6 +88,9 @@ CONTAINER_STACKS_DEFAULT = 16
 # a run reached blue science with 24 000 spare circuits and one iron plate.
 INSERTER_ITEMS_PER_SEC = 2.3
 INPUT_BUFFER_RECIPES = 4
+# A machine making one-off hardware to a limit (a mall) holds one craft's
+# ingredients: four crafts of rocket silo is 4000 steel parked in one machine.
+LIMITED_BUFFER_RECIPES = 1
 # Belts and chests are finite, so a product nobody consumes backs its machine
 # up and stops it. Without that, an oversized module makes items forever and
 # drains the shared plates the rest of the factory needs - measured: 13 000
@@ -119,6 +122,13 @@ class SimEntity:
     cargo: str | None = None
     status: str = IDLE
     ghost: bool = False
+    # Product -> how many may stand in stock before this machine stops: a
+    # mall's limited output chest. Unset, a wired machine only stops when
+    # the bus itself is full (BUS_CAP_STACKS).
+    limits: dict[str, float] = field(default_factory=dict)
+    # A connected chest fed by filtered inserters shows only these items
+    # (None: a little of everything, first come first served).
+    filters: tuple[str, ...] | None = None
 
     @property
     def pos(self) -> tuple[float, float]:
@@ -133,9 +143,44 @@ class SimMap:
     water: set[tuple[int, int]] = field(default_factory=set)
     trees: dict[tuple[int, int], str] = field(default_factory=dict)
     rocks: dict[tuple[int, int], str] = field(default_factory=dict)
+    # Ore left per resource tile. A tile with no entry never runs out (the
+    # model map's default, and every fluid). With amounts, mining spends them
+    # and an exhausted tile stops being a resource - which is what stalled a
+    # live run at m5-0381: the bootstrap drill's four tiles held 519 ore.
+    amounts: dict[tuple[int, int], int] = field(default_factory=dict)
 
     def resource_at(self, tile: tuple[int, int]) -> str | None:
         return self.resources.get(tile)
+
+    def amount(self, tile: tuple[int, int]) -> float:
+        """Ore left on a tile: 0 off the patch, infinite without an amount."""
+        if tile not in self.resources:
+            return 0.0
+        return float(self.amounts.get(tile, math.inf))
+
+    def take(self, tile: tuple[int, int], count: int) -> int:
+        """Spend up to `count` ore from a tile; returns how much there was."""
+        if tile not in self.resources:
+            return 0
+        if tile not in self.amounts:
+            return count
+        got = min(count, self.amounts[tile])
+        left = self.amounts[tile] - got
+        if left <= 0:
+            del self.amounts[tile]
+            del self.resources[tile]
+        else:
+            self.amounts[tile] = left
+        return got
+
+    def patch_amount(self, name: str, tiles=None) -> float:
+        """Total ore of `name` on `tiles` (default: the whole map); inf if unbounded."""
+        pool = (
+            self.patch(name)
+            if tiles is None
+            else [t for t in tiles if self.resources.get(t) == name]
+        )
+        return sum(self.amount(t) for t in pool)
 
     def patch(self, name: str) -> list[tuple[int, int]]:
         return sorted(t for t, res in self.resources.items() if res == name)
@@ -171,7 +216,7 @@ class SimMap:
         return best, best_count
 
     @classmethod
-    def nauvis_like(cls, seed: int = 424242) -> SimMap:
+    def nauvis_like(cls, seed: int = 424242, ore: dict[str, int] | None = None) -> SimMap:
         """A deterministic synthetic start area: five patches, water, trees, rocks.
 
         Patch sizes are generous (a speedrun's drills sit on them for hours);
@@ -181,12 +226,19 @@ class SimMap:
         """
         rng = random.Random(seed)
         resources: dict[tuple[int, int], str] = {}
+        amounts: dict[tuple[int, int], int] = {}
 
         def blob(name: str, cx: int, cy: int, radius: int) -> None:
+            base = (ore or {}).get(name)
             for dx in range(-radius, radius + 1):
                 for dy in range(-radius, radius + 1):
                     if dx * dx + dy * dy <= radius * radius:
                         resources[(cx + dx, cy + dy)] = name
+                        if base:
+                            # Richer in the middle, as a real patch is: 1.5x
+                            # the base at the centre down to 0.5x at the rim.
+                            edge = math.sqrt(dx * dx + dy * dy) / max(1, radius)
+                            amounts[(cx + dx, cy + dy)] = max(1, int(base * (1.5 - edge)))
 
         # Generous patches on purpose: a real Nauvis start has several of each
         # within a few hundred tiles, and mining *outposts* (belts or rail from
@@ -206,7 +258,7 @@ class SimMap:
         for tile in list(rocks):
             if tile in resources or tile in water or tile in trees:
                 del rocks[tile]
-        return cls(resources=resources, water=water, trees=trees, rocks=rocks)
+        return cls(resources=resources, water=water, trees=trees, rocks=rocks, amounts=amounts)
 
     @classmethod
     def from_oracle(cls, db: dict) -> SimMap:
@@ -214,6 +266,12 @@ class SimMap:
         resources = {
             (int(math.floor(r["x"])), int(math.floor(r["y"]))): r["name"]
             for r in db.get("resources", [])
+        }
+        # Solid ore runs out; an oil well's "amount" is its yield, not a stock.
+        amounts = {
+            (int(math.floor(r["x"])), int(math.floor(r["y"]))): int(r["amount"])
+            for r in db.get("resources", [])
+            if r.get("amount") is not None and r["name"] != "crude-oil"
         }
         water = {(int(math.floor(t["x"])), int(math.floor(t["y"]))) for t in db.get("water", [])}
         trees = {
@@ -231,7 +289,29 @@ class SimMap:
                 (int(math.floor(wreck["x"])), int(math.floor(wreck["y"]))),
                 wreck.get("name", "crash-site-spaceship-wreck"),
             )
-        return cls(resources=resources, water=water, trees=trees, rocks=rocks)
+        return cls(resources=resources, water=water, trees=trees, rocks=rocks, amounts=amounts)
+
+
+#: Half-width of each drill's mining area, in tiles (prototype
+#: ``resource_searching_radius``; not in the data extract). An electric drill
+#: mines a 5x5 square around its 3x3 body, a burner drill its own 2x2.
+MINING_RADIUS = {
+    "burner-mining-drill": 0.99,
+    "electric-mining-drill": 2.49,
+    "big-mining-drill": 6.49,
+    "pumpjack": 0.49,
+}
+
+
+def mining_area(name: str, x: float, y: float, gd=None) -> list[tuple[int, int]]:
+    """Tiles a drill centred at (x, y) mines, in the order it spends them."""
+    radius = MINING_RADIUS.get(name)
+    if radius is None:
+        w = (gd.drills[name]["width"] if gd is not None else 3) / 2 - 0.01
+        radius = w
+    x0, x1 = int(math.floor(x - radius)), int(math.floor(x + radius))
+    y0, y1 = int(math.floor(y - radius)), int(math.floor(y + radius))
+    return [(i, j) for j in range(y0, y1 + 1) for i in range(x0, x1 + 1)]
 
 
 #: Unit tile vector an entity faces, per Factorio direction (y grows south).
@@ -463,6 +543,13 @@ class SimWorld:
         hits = [e for e in self.entities if math.hypot(e.x - x, e.y - y) <= tol]
         return min(hits, key=lambda e: math.hypot(e.x - x, e.y - y)) if hits else None
 
+    def _mining_area(self, ent: SimEntity) -> list[tuple[int, int]]:
+        key = ("area", ent.name, ent.x, ent.y)
+        tiles = self._footprint_cache.get(key)
+        if tiles is None:
+            tiles = self._footprint_cache[key] = mining_area(ent.name, ent.x, ent.y, self.gd)
+        return tiles
+
     def _footprint(self, ent: SimEntity) -> list[tuple[int, int]]:
         key = (ent.name, ent.x, ent.y, ent.direction)
         tiles = self._footprint_cache.get(key)
@@ -635,7 +722,7 @@ class SimWorld:
             return False
         return all(
             (self.fluids if self.gd.is_fluid(res.name) else self.bus).get(res.name, 0.0)
-            >= self.bus_cap(res.name)
+            >= min(self.bus_cap(res.name), ent.limits.get(res.name, math.inf))
             for res in results
         )
 
@@ -850,10 +937,17 @@ class SimWorld:
             elif self.inventory.get(item_name, 0) >= 1:
                 self._spend(item_name, 1)
             else:
-                break  # nothing to build it from; the ghost stays a ghost
+                # Nothing to build it from: the ghost stays a ghost, and the
+                # bots go on to the ones they can build, as in the game. A
+                # `break` here let two unbuildable furnaces hold up a whole
+                # stamped rocket module (offline, M9).
+                continue
             ghost.ghost = False
             self._ghost_credit -= 1.0
             built += 1
+        if not ghosts:
+            # Every ghost was tried: idle bots bank no build credit.
+            self._ghost_credit = min(self._ghost_credit, 1.0)
         if built:
             # A built ghost now takes up ground.
             self._occupied_cache = None
@@ -862,7 +956,7 @@ class SimWorld:
 
     def _run_drill(self, ent: SimEntity, dt: float) -> None:
         drill = self.gd.drills[ent.name]
-        tiles = self._footprint(ent)
+        tiles = self._mining_area(ent)
         resource = next((self.map.resource_at(t) for t in tiles if self.map.resource_at(t)), None)
         if resource is None:
             ent.status = NO_RESOURCE
@@ -890,6 +984,19 @@ class SimWorld:
             return
         ent.progress += (drill["mining_speed"] / minable.mining_time) * dt * ratio
         cycles = math.floor(ent.progress)
+        if cycles and not minable.infinite and self.map.amounts:
+            # Each cycle spends one unit of ore from the area, first tile first.
+            spent = 0
+            for tile in tiles:
+                if spent >= cycles:
+                    break
+                if self.map.resource_at(tile) == resource:
+                    spent += self.map.take(tile, cycles - spent)
+            cycles = spent
+            if not cycles:
+                ent.progress = 0.0
+                ent.status = NO_RESOURCE
+                return
         if cycles:
             ent.progress -= cycles
             for res in minable.results:
@@ -953,10 +1060,11 @@ class SimWorld:
         budget = INSERTER_ITEMS_PER_SEC * dt * self.power_ratio
         if budget <= 0:
             return
+        recipes_ahead = LIMITED_BUFFER_RECIPES if ent.limits else INPUT_BUFFER_RECIPES
         for name, per_craft in items:
             if self.gd.is_fluid(name):
                 continue
-            cap = max(1.0, per_craft * INPUT_BUFFER_RECIPES)
+            cap = max(1.0, per_craft * recipes_ahead)
             have = ent.inputs.get(name, 0.0)
             want = min(cap - have, budget)
             if want <= 1e-9:
@@ -983,6 +1091,12 @@ class SimWorld:
             # with no power the inserters do not run either, and the machine
             # would otherwise report an empty input buffer.
             ent.status = NO_POWER
+            return
+        if ent.limits and self._backed_up(ent, recipe.results):
+            # A limited machine whose output stands at its limit stops pulling
+            # ingredients too: its inserters only fill the input for a craft
+            # it can still hand on.
+            ent.status = OUTPUT_FULL
             return
         self._refill(ent, [(ing.name, ing.amount) for ing in recipe.ingredients], dt)
         silo = self.gd.silos.get(ent.name)
@@ -1128,13 +1242,19 @@ class SimWorld:
                 )
                 continue
             if ent.connected and self.is_container(ent.name):
-                contents = self._bus_window(self.container_slots(ent.name))
+                contents = self._bus_window(self.container_slots(ent.name), ent.filters)
             else:
                 contents = {
                     k: int(v)
                     for k, v in {**ent.inputs, **ent.outputs}.items()
                     if not self.gd.is_fluid(k) and int(v) > 0
                 }
+                if ent.rocket_parts:
+                    # A silo keeps its parts in the rocket, not an inventory; the
+                    # game shows them as the silo's progress. M10's wait reads
+                    # them as contents, which the model never reported: the wait
+                    # timed out beside a finished rocket (offline, model map).
+                    contents["rocket-part"] = ent.rocket_parts
             entities.append(
                 EntitySpec(
                     name=ent.name,
@@ -1160,15 +1280,26 @@ class SimWorld:
             production=dict(self.production),
         )
 
-    def _bus_window(self, slots: int) -> dict[str, int]:
+    def _bus_window(self, slots: int, filters: tuple[str, ...] | None = None) -> dict[str, int]:
         """What a connected chest shows of the shared pool.
 
         One slot per item kind, one stack deep, like a chest an inserter keeps
         topped up: a chest next to the bus sees a little of everything rather
         than being filled to the brim by whatever is most plentiful.
+
+        With `filters` the chest holds those items only - one filtered
+        inserter each. Without, it shows the first `slots` kinds in name
+        order, so once the bus carries more kinds than the chest has slots
+        the rest never show (M9 waited forever for steel-plate, the 17th kind
+        on a 16-slot wooden chest).
         """
         out: dict[str, int] = {}
-        for item, amount in sorted(self.bus.items()):
+        pool = (
+            sorted(self.bus.items())
+            if filters is None
+            else [(item, self.bus.get(item, 0.0)) for item in filters]
+        )
+        for item, amount in pool:
             if len(out) >= slots:
                 break
             stack = self.gd.items.get(item, {}).get("stack_size", 50)
@@ -1277,6 +1408,16 @@ class SimWorld:
         minable = self.gd.minables[name]
         per = minable.amount(name) or 1
         cycles = math.ceil(count / per)
+        if not minable.infinite and self.map.amounts:
+            # Hand mining spends the tile too, moving on to the next nearest
+            # one within reach as each runs out.
+            spent = self.map.take(tile, cycles)
+            while spent < cycles:
+                nxt = self.map.nearest(name, self.x, self.y)
+                if nxt is None or math.hypot(nxt[0] + 0.5 - self.x, nxt[1] + 0.5 - self.y) > reach:
+                    break
+                spent += self.map.take(nxt, cycles - spent)
+            cycles = spent  # at least 1: an exhausted tile is no longer on the map
         for res in minable.results:
             got = int(cycles * res.amount)
             self.inventory[res.name] = self.inventory.get(res.name, 0) + got
@@ -1365,6 +1506,12 @@ class SimWorld:
         )
         if step.params.get("recipe"):
             ent.recipe = step.params["recipe"]
+        if step.params.get("filters") is not None:
+            slots = self.container_slots(name)
+            filters = tuple(step.params["filters"])
+            if len(filters) > slots:
+                return f"{name} has {slots} slots, not {len(filters)} filters"
+            ent.filters = filters
         self.entities.append(ent)
         self.built.add(name)
         self.advance(0.2)
@@ -1439,6 +1586,8 @@ class SimWorld:
         if ent is None:
             return f"nothing at ({x}, {y}) to take from"
         if ent.connected and self.is_container(ent.name):
+            if ent.filters is not None and item not in ent.filters:
+                return f"{ent.name} is filtered to {list(ent.filters)}, not {item}"
             pool = self.bus
         else:
             pool = ent.outputs if item in ent.outputs else ent.inputs
@@ -1479,6 +1628,15 @@ class SimWorld:
                 pool.clear()
             ent.progress = 0.0
         ent.recipe = recipe
+        limit = step.params.get("limit")
+        if limit is not None:
+            # Only the recipe's own products can be limited; anything else is
+            # a compiler bug worth failing loudly on.
+            products = {res.name for res in self.gd.recipes[recipe].results}
+            if not set(limit) <= products:
+                extra = sorted(set(limit) - products)
+                raise BackendError(f"limit on {extra}: not made by {recipe}")
+            ent.limits = {k: float(v) for k, v in limit.items()}
         self.advance(0.4)
         return f"{ent.name} set to {recipe}"
 
@@ -1488,12 +1646,22 @@ class SimWorld:
             raise BackendError(f"unknown technology {tech!r}")
         if tech in self.researched:
             return f"{tech} already researched"
-        missing = [p for p in self.gd.techs[tech].prerequisites if p not in self.researched]
+        # The 2.0 research queue takes a technology whose prerequisites are
+        # queued ahead of it; only a prerequisite nobody asked for is missing.
+        missing = [
+            p
+            for p in self.gd.techs[tech].prerequisites
+            if p not in self.researched and p not in self.research_queue
+        ]
         if missing:
             return f"{tech} is missing prerequisites {missing}"
         if tech not in self.research_queue:
+            if not self.research_queue:
+                # Progress belongs to the head of the queue: queuing behind a
+                # running technology must not reset it (it did, which only a
+                # run that never queues two at once could get away with).
+                self.research_units = 0.0
             self.research_queue.append(tech)
-            self.research_units = 0.0
         spec = self.gd.techs[tech]
         if spec.trigger:
             # Trigger techs cannot be queued in a lab at all: the game grants
