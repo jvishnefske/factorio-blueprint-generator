@@ -377,6 +377,29 @@ def run_fields(fast, pristine: bool | None) -> dict:
     return {"fast": None, "pristine": pristine}
 
 
+def audit_verdict(fast, audit_error: str | None) -> tuple[bool, str]:
+    """(pristine, log line) from the log audit and the run's mode.
+
+    The audit greps the game's logs, and a GUI game does not log a console
+    command (seen on run-20261212-202530: 80 commands typed, audit clean). So
+    a fast run is never pristine whatever the audit says; the default run
+    types none (tested) and the audit is the check on everything else.
+    """
+    if fast is not None:
+        seen = (
+            f"the log audit found: {audit_error}"
+            if audit_error
+            else ("the log audit cannot see commands typed into a GUI game")
+        )
+        return False, (
+            f"fast mode: not pristine - {fast.commands} console commands typed "
+            f"(game.speed={fast.speed}); {seen}"
+        )
+    if audit_error:
+        return False, f"PRISTINE CHECK FAILED: {audit_error}"
+    return True, "pristine: no console commands in the logs, vanilla + DLC only"
+
+
 def stamp_report(path: Path, fields: dict, say=log) -> None:
     """Merge `fields` into a report already on disk (the audit runs after it)."""
     path = Path(path)
@@ -531,16 +554,13 @@ def cmd_run(args) -> int:
         return 130
     finally:
         rig.close()
-        pristine = False
+        audit_error = None
         try:
             assert_pristine(workdir / "game")
-            pristine = True
-            say("[speedrun] pristine: no console commands, vanilla + DLC only")
         except Exception as exc:  # the audit result belongs in the log either way
-            if fast is not None:
-                say(f"[speedrun] fast mode: not pristine, as expected ({exc})")
-            else:
-                say(f"[speedrun] PRISTINE CHECK FAILED: {exc}")
+            audit_error = str(exc)
+        pristine, line = audit_verdict(fast, audit_error)
+        say(f"[speedrun] {line}")
         if report_path.exists():
             stamp_report(report_path, run_fields(fast, pristine), say)
         if recorder is not None:

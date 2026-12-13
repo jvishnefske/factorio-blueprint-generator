@@ -331,3 +331,25 @@ def test_stamp_report_logs_instead_of_raising_on_a_missing_or_corrupt_report(tmp
 def test_stamp_report_logs_through_the_module_log_by_default(tmp_path, capsys):
     speedrun.stamp_report(tmp_path / "missing.json", {"pristine": True})
     assert "could not add ['pristine']" in capsys.readouterr().out
+
+
+def test_audit_verdict_default_run_follows_the_log_audit():
+    assert speedrun.audit_verdict(None, None) == (
+        True,
+        "pristine: no console commands in the logs, vanilla + DLC only",
+    )
+    pristine, line = speedrun.audit_verdict(None, "console command detected in game.log:3")
+    assert pristine is False and line.startswith("PRISTINE CHECK FAILED: console command")
+
+
+def test_audit_verdict_a_fast_run_is_never_pristine_even_with_a_clean_audit():
+    from live.fastmode import FastMode
+
+    fast = FastMode(10)
+    fast.commands = 80
+    pristine, line = speedrun.audit_verdict(fast, None)
+    assert pristine is False
+    assert "80 console commands typed (game.speed=10)" in line
+    assert "cannot see commands typed into a GUI game" in line
+    pristine, line = speedrun.audit_verdict(fast, "marker in game.log")
+    assert pristine is False and "the log audit found: marker in game.log" in line
