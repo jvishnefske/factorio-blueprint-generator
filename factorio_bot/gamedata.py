@@ -291,19 +291,28 @@ class GameData:
         rec = self.recipes.get(recipe)
         return rec is not None and rec.category in self.character.crafting_categories
 
-    def entity_size(self, entity: str) -> tuple[int, int]:
-        """Footprint in tiles; (1, 1) for anything not in the entity table."""
-        info = self.entities.get(entity)
-        return (info.width, info.height) if info else (1, 1)
+    def entity_size(self, entity: str, direction: int = 0) -> tuple[int, int]:
+        """Footprint in tiles; (1, 1) for anything not in the entity table.
 
-    def entity_center(self, entity: str, x0: int, y0: int) -> tuple[float, float]:
+        The table holds the size at direction 0 (north). Facing east or west
+        (direction 4 or 12) the game turns the collision box with the entity,
+        so a 3x2 boiler stands 2x3 and a 3x5 steam engine lies 5x3.
+        """
+        info = self.entities.get(entity)
+        w, h = (info.width, info.height) if info else (1, 1)
+        return (h, w) if direction % 8 == 4 else (w, h)
+
+    def entity_center(
+        self, entity: str, x0: int, y0: int, direction: int = 0
+    ) -> tuple[float, float]:
         """Center of an entity whose top-left footprint tile is (x0, y0).
 
         An even footprint centers on a tile corner and an odd one on a tile
         center, per axis, so this is the only safe way to turn "I want it here"
-        into the coordinate the game (and the memory reader) will report.
+        into the coordinate the game (and the memory reader) will report. The
+        footprint is the one the entity has when facing `direction`.
         """
-        w, h = self.entity_size(entity)
+        w, h = self.entity_size(entity, direction)
         return (x0 + w / 2, y0 + h / 2)
 
     def mining_yield(self, entity: str, item: str) -> float:

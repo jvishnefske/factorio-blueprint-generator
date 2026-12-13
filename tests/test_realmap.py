@@ -1,0 +1,227 @@
+"""The compiler against the real seed-424242 map (an oracle dump, slimmed).
+
+The model map in live/simworld.py is tidy: round patches, sparse trees. The
+real one is not, and the first default run could not even compile M2 on it -
+two drills packed side by side left no tile for the first one's furnace. This
+fixture is the oracle's own answer for the map every live run starts on
+(``tests/data/map-424242-r200.json.gz``: resources, water, trees and rocks
+within 200 tiles of spawn), so that class of bug is caught without a game.
+"""
+
+import gzip
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from factorio_bot import gamedata  # noqa: E402
+from live import compiler as co  # noqa: E402
+from live.engine import Engine  # noqa: E402
+from live.simworld import (  # noqa: E402
+    SimMap,
+    SimWorld,
+    footprint,
+    offshore_pump_can_build,
+    offshore_pump_directions,
+)
+
+FIXTURE = ROOT / "tests" / "data" / "map-424242-r200.json.gz"
+GD = gamedata.load()
+#: What the character really holds on a fresh --create map (read from memory).
+START = {"burner-mining-drill": 1, "stone-furnace": 1, "wood": 1}
+
+
+def real_map() -> SimMap:
+    raw = json.loads(gzip.decompress(FIXTURE.read_bytes()))
+    return SimMap(
+        resources={(x, y): name for name, x, y in raw["resources"]},
+        water={(x, y) for x, y in raw["water"]},
+        trees={(x, y): "tree-01" for x, y in raw["trees"]},
+        rocks={(x, y): name for name, x, y in raw["rocks"]},
+    )
+
+
+def compile_real(through: str):
+    config = co.Config(start_inventory=dict(START))
+    return co.Compiler(terrain=real_map(), gd=GD, config=config).compile(through=through)
+
+
+def test_fixture_is_the_map_the_live_runs_use():
+    terrain = real_map()
+    kinds = {name for name in terrain.resources.values()}
+    assert {"iron-ore", "copper-ore", "coal", "stone", "crude-oil"} <= kinds
+    assert len(terrain.trees) > 5000 and len(terrain.water) > 1000
+
+
+@pytest.mark.parametrize("through", ["M2", "M3"])
+def test_the_early_milestones_compile_on_the_real_map(through):
+    mission = compile_real(through)
+    mission.validate()
+    assert mission.milestones()[-1] == through
+
+
+def test_every_bootstrap_drill_has_a_furnace_over_its_output_and_nothing_overlaps():
+    """The M2 pairs: each furnace covers its drill's output tile, and no two
+    buildings share a tile (which is what failed to compile before)."""
+    mission = compile_real("M2")
+    placed = [s for s in mission.steps if s.kind == "place" and s.milestone == "M2"]
+    drills = [s for s in placed if s.params["entity"] == "burner-mining-drill"]
+    furnaces = [s for s in placed if s.params["entity"] == "stone-furnace"]
+    assert len(drills) == 2
+    tiles_of = {
+        s.id: set(footprint(GD, s.params["entity"], s.params["x"], s.params["y"])) for s in placed
+    }
+    seen: set = set()
+    for sid, tiles in tiles_of.items():
+        assert not (tiles & seen), f"{sid} overlaps an earlier building"
+        seen |= tiles
+    ox, oy = GD.drills["burner-mining-drill"]["output_offset"]
+    for drill in drills:
+        out = (int((drill.params["x"] + ox) // 1), int((drill.params["y"] + oy) // 1))
+        assert any(out in tiles_of[f.id] for f in furnaces), f"{drill.id} feeds no furnace"
+
+
+def test_m2_on_the_real_map_executes_in_the_simulator(tmp_path):
+    mission = compile_real("M2")
+    world = SimWorld(gd=GD, sim_map=real_map(), log=lambda *_: None)
+    world.inventory.clear()
+    world.inventory.update(START)
+    engine = Engine(world, log=lambda *_: None, clock=lambda: world.time, sleep=world.advance)
+    report = engine.run(mission)
+    bad = [(r.step_id, r.detail) for r in report.results if r.status != "verified"]
+    assert not bad, bad[:5]
+    assert world.inventory.get("iron-plate", 0) >= 100
+
+
+@pytest.mark.slow
+def test_m5_on_the_real_map_executes_in_the_simulator():
+    """run-20261212-112517 stopped at m5-0361-walk: the target was walled in
+    by four drills the mission had just placed. The simulator now refuses a
+    walk the character cannot finish (it failed this mission at exactly that
+    step before the planner was fixed); the whole of M5 has to run."""
+    mission = compile_real("M5")
+    world = SimWorld(gd=GD, sim_map=real_map(), inventory=dict(START))
+    engine = Engine(world, log=lambda *_: None, clock=lambda: world.time, sleep=world.advance)
+    report = engine.run(mission)
+    bad = [(r.step_id, r.detail) for r in report.results if r.status not in ("verified", "skipped")]
+    assert not bad, bad[:5]
+    # This used to name m5-0361-walk. The hand-craft cell and building the
+    # plant before the electric drills renumber M5 and put those drills
+    # elsewhere, so the four-drill pocket itself is now covered by
+    # tests/test_simworld.py and tests/test_compiler.py; what stays here is
+    # that the whole of M5 runs, well past the 360 steps the live run made.
+    assert sum(1 for s in mission.steps if s.milestone == "M5") > 361
+
+
+# -- the first steam plant, on the real shoreline --------------------------------
+
+
+def m3_plant():
+    mission = compile_real("M3")
+    placed = {}
+    for step in mission.steps:
+        if step.kind == "place" and step.milestone == "M3":
+            placed.setdefault(step.params["entity"], []).append(step)
+    return mission, placed
+
+
+def test_the_site_the_first_live_m3_run_chose_is_one_the_game_refuses():
+    """m3-0090-power: place offshore-pump at (-35.5, -23.5) facing north ->
+    'Cannot build on Sand'. Two water tiles north of the pump was the old
+    rule; the game wants the 3x2 block, and (-35, -25) is sand."""
+    water = real_map().water
+    assert {(-36, -25), (-36, -26)} <= water
+    assert not offshore_pump_can_build(water, (-36, -24), 0)
+    assert offshore_pump_directions(water, (-36, -24)) == []
+    # what the oracle said is buildable right next to it
+    assert offshore_pump_directions(water, (-35, -26)) == [12]
+    assert offshore_pump_directions(water, (-40, -22)) == [0]
+    assert offshore_pump_directions(water, (-39, -33)) == [8, 12]
+
+
+def test_the_pump_stands_where_the_game_lets_it_facing_the_only_way_it_can():
+    terrain = real_map()
+    _mission, placed = m3_plant()
+    pump = placed["offshore-pump"][0].params
+    px, py = int(pump["x"] // 1), int(pump["y"] // 1)
+    assert (pump["x"], pump["y"]) == (px + 0.5, py + 0.5)  # a 1x1 building
+    assert offshore_pump_can_build(terrain.water, (px, py), pump["direction"])
+    # The game turns the pump by itself, so the tile must leave it no choice.
+    assert offshore_pump_directions(terrain.water, (px, py)) == [pump["direction"]]
+    # The lake is west of the base on this map.
+    assert ((px, py), pump["direction"]) == ((-35, -26), 12)
+
+
+def test_the_steam_plant_is_the_layout_turned_to_the_pump_and_stands_on_free_land():
+    """Every M3 building is where steam_plant_layout says, with the centre of
+    its *turned* footprint in the step (test_compiler.py checks, for all four
+    directions, that this layout joins up by the prototypes' fluid ports)."""
+    terrain = real_map()
+    _mission, placed = m3_plant()
+    pump = placed["offshore-pump"][0].params
+    tile = (int(pump["x"] // 1), int(pump["y"] // 1))
+    plant = co.Compiler(terrain=terrain, gd=GD).steam_plant_layout(tile, pump["direction"])
+    want = {
+        "offshore-pump": [(plant["pump"], plant["pump_dir"])],
+        "pipe": [(plant["pipe"], 0)],
+        "boiler": [(plant["boiler"], plant["boiler_dir"])],
+        "steam-engine": [(plant["engine"], plant["engine_dir"])],
+        "lab": [(plant["lab"], 0)],
+        "small-electric-pole": [(t, 0) for t in plant["poles"]],
+    }
+    x0, y0, w, h = plant["bbox"]
+    seen: set = set()
+    for name, pieces in want.items():
+        assert len(placed[name]) == len(pieces)
+        for step, (top_left, facing) in zip(placed[name], pieces, strict=True):
+            params = step.params
+            assert params["direction"] == facing
+            assert (params["x"], params["y"]) == GD.entity_center(name, *top_left, facing)
+            tiles = set(footprint(GD, name, params["x"], params["y"], facing))
+            assert not (tiles & terrain.water), f"{step.id} is in the water"
+            assert not (tiles & set(terrain.resources)), f"{step.id} is on ore"
+            assert not (tiles & seen), f"{step.id} overlaps another building"
+            assert all(x0 <= x < x0 + w and y0 <= y < y0 + h for x, y in tiles)
+            seen |= tiles
+    # west-facing pump: the boiler stands 2x3 and the engine lies 5x3
+    assert placed["boiler"][0].params["direction"] == 4
+    assert placed["steam-engine"][0].params["direction"] == 4
+    assert len({x for x, _y in footprint(GD, "boiler", *xy(placed["boiler"][0]), 4)}) == 2
+    assert (
+        len({x for x, _y in footprint(GD, "steam-engine", *xy(placed["steam-engine"][0]), 4)}) == 5
+    )
+
+
+def test_m3_runs_in_the_simulator_on_the_real_map():
+    """The offline model accepts the plant where it stands (it refuses a pump
+    that does not face 3x2 of water, and turned footprints that overlap)."""
+    mission = compile_real("M3")
+    world = SimWorld(gd=GD, sim_map=real_map(), inventory=dict(START))
+    engine = Engine(world, log=lambda *_: None, clock=lambda: world.time, sleep=world.advance)
+    report = engine.run(mission)
+    bad = [(r.step_id, r.detail) for r in report.results if r.status not in ("verified", "skipped")]
+    assert not bad, bad[:5]
+    assert world.nominal_power() >= 900_000 and "automation" in world.researched
+
+
+def test_one_pole_powers_both_the_engine_and_the_lab():
+    _mission, placed = m3_plant()
+    reach = GD.poles["small-electric-pole"]["supply_area"]
+    engine_step = placed["steam-engine"][0]
+    engine = set(footprint(GD, "steam-engine", *xy(engine_step), engine_step.params["direction"]))
+    lab = set(footprint(GD, "lab", *xy(placed["lab"][0])))
+
+    def covers(pole, tiles):
+        px, py = xy(pole)
+        return any(abs(tx + 0.5 - px) <= reach and abs(ty + 0.5 - py) <= reach for tx, ty in tiles)
+
+    poles = placed["small-electric-pole"]
+    assert any(covers(p, engine) and covers(p, lab) for p in poles)
+
+
+def xy(step):
+    return (step.params["x"], step.params["y"])

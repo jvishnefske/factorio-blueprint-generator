@@ -105,6 +105,8 @@ class WorldView:
     entities: list[EntitySpec] = field(default_factory=list)
     researched: frozenset[str] | None = None
     researching: str | None = None
+    #: Technologies waiting behind the one being researched, in order.
+    research_queue: tuple[str, ...] = ()
     rockets_launched: int | None = None
     production: dict[str, float] | None = None  # cumulative items produced
 
@@ -137,6 +139,7 @@ class WorldView:
             "entities": [e.as_dict() for e in self.entities],
             "researched": sorted(self.researched) if self.researched is not None else None,
             "researching": self.researching,
+            "research_queue": list(self.research_queue),
             "rockets_launched": self.rockets_launched,
             "production": self.production,
         }
@@ -200,14 +203,38 @@ def no_entity_at(x: float, y: float, tol: float = 0.6, name: str | None = None) 
     return Condition("no_entity_at", args)
 
 
-def entity_recipe(x: float, y: float, recipe: str, tol: float = 0.6) -> Condition:
-    return Condition("entity_recipe", {"x": x, "y": y, "recipe": recipe, "tol": tol})
+def entity_recipe(
+    x: float, y: float, recipe: str, tol: float = 0.6, product: str | None = None
+) -> Condition:
+    """The machine at (x, y) runs `recipe`.
+
+    A furnace has no recipe of its own: it adopts one from the ore it is fed
+    and drops it again once the ore is used up. With `product` given, a
+    furnace that reads no recipe but holds that product has adopted the
+    recipe and finished - in fast mode (game.speed = N) 8 ore are smelted
+    before the bot looks (run-20261212-200208, m1-0021).
+    """
+    args = {"x": x, "y": y, "recipe": recipe, "tol": tol}
+    if product is not None:
+        args["product"] = product
+    return Condition("entity_recipe", args)
 
 
-def entity_contains(x: float, y: float, item: str, at_least: int, tol: float = 0.6) -> Condition:
-    return Condition(
-        "entity_contains", {"x": x, "y": y, "item": item, "at_least": at_least, "tol": tol}
-    )
+def entity_contains(
+    x: float, y: float, item: str, at_least: int, tol: float = 0.6, product: str | None = None
+) -> Condition:
+    """The entity at (x, y) holds `at_least` of `item`.
+
+    With `product` given, what the machine has already made of `item` counts
+    too: ore fed to a furnace is smelted while the bot looks - at
+    game.speed=10 four copper ore are plates within two wall seconds
+    (run-20261212-201444, m3-0104) - and a furnace holding plates and no ore
+    was fed all the same.
+    """
+    args = {"x": x, "y": y, "item": item, "at_least": at_least, "tol": tol}
+    if product is not None:
+        args["product"] = product
+    return Condition("entity_contains", args)
 
 
 def researched(tech: str) -> Condition:
@@ -300,6 +327,11 @@ def _check_entity_recipe(cond: Condition, after: WorldView, _before) -> Check:
         return _no(f"no entity within {cond.args.get('tol', 0.6)} of ({x}, {y})")
     if hit.recipe == recipe:
         return _ok(f"{hit.name} recipe={recipe}")
+    product = cond.args.get("product")
+    if product and hit.recipe is None:
+        made = sum((p or {}).get(product, 0) for p in (hit.contents, hit.fuel))
+        if made > 0:
+            return _ok(f"{hit.name} finished {recipe}: holds {product}={made}, recipe cleared")
     return _no(f"{hit.name} recipe {hit.recipe!r} != {recipe!r}")
 
 
@@ -314,6 +346,12 @@ def _check_entity_contains(cond: Condition, after: WorldView, _before) -> Check:
     got = sum(p.get(item, 0) for p in pools)
     if got >= want:
         return _ok(f"{hit.name} holds {item}={got}>={want}")
+    product = cond.args.get("product")
+    if product:
+        made = sum(p.get(product, 0) for p in pools)
+        if got + made >= want:
+            return _ok(f"{hit.name} holds {item}={got} and {product}={made} made of it")
+        return _no(f"{hit.name} holds {item}={got} and {product}={made}, <{want}")
     return _no(f"{hit.name} holds {item}={got}<{want}")
 
 
@@ -334,6 +372,8 @@ def _check_researching(cond: Condition, after: WorldView, _before) -> Check:
         return _ok(f"researching {tech}")
     if after.researched is not None and tech in after.researched:
         return _ok(f"{tech} already researched")
+    if tech in after.research_queue:
+        return _ok(f"{tech} queued behind {after.researching!r}")
     return _no(f"current research is {after.researching!r}, not {tech!r}")
 
 

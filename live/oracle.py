@@ -353,6 +353,79 @@ def dump_map(
     }
 
 
+# Run-progress facts that memory does not give us (live/STATE.md): the force's
+# technology set, what the labs are on, cumulative production, and the launch
+# count. One statement per line, no comments (collapsed to a single /c line).
+# The statistics and "finished" reads are wrapped in pcall so an API change
+# costs those fields, not the whole dump.
+_PROGRESS_LUA = """
+local f = game.forces.player
+local researched = {}
+for name, tech in pairs(f.technologies) do
+  if tech.researched then table.insert(researched, name) end
+end
+local cur = f.current_research
+local production = {}
+pcall(function()
+  local stats = f.get_item_production_statistics("nauvis")
+  for name, count in pairs(stats.input_counts) do production[name] = count end
+end)
+local queue = {}
+pcall(function()
+  for _, t in pairs(f.research_queue) do
+    table.insert(queue, type(t) == "string" and t or t.name)
+  end
+end)
+local finished = false
+pcall(function() finished = game.finished or game.finished_but_continuing end)
+local data = {
+  researched = researched,
+  current = cur and cur.name or nil,
+  queue = queue,
+  progress = f.research_progress,
+  production = production,
+  rockets_launched = f.rockets_launched,
+  finished = finished,
+  ticks = game.tick,
+}
+helpers.write_file("progress.json", helpers.table_to_json(data))
+"""
+
+
+def _progress_command() -> str:
+    return "/c " + " ".join(line.strip() for line in _PROGRESS_LUA.strip().splitlines()) + "\n"
+
+
+def normalize_progress(raw: dict) -> dict:
+    """The progress dump with empty Lua tables and missing fields made regular."""
+    production = raw.get("production")
+    return {
+        "researched": sorted(str(t) for t in _as_list(raw.get("researched"))),
+        "current": raw.get("current") or None,
+        "queue": [str(t) for t in _as_list(raw.get("queue"))],
+        "progress": float(raw.get("progress") or 0.0),
+        "production": (
+            {str(k): float(v) for k, v in production.items()}
+            if isinstance(production, dict)
+            else {}
+        ),
+        "rockets_launched": int(raw.get("rockets_launched") or 0),
+        "finished": bool(raw.get("finished")),
+        "ticks": int(raw.get("ticks") or 0),
+    }
+
+
+def dump_progress(save_path: Path, workdir: Path) -> dict:
+    """Research, production and launch count from a COPY of ``save_path``.
+
+    This is how a run's finish line is *observed*: the launch count comes out
+    of the game's own force statistics in an autosave, never from the bot's
+    belief that it pressed the button. Same save-copy mechanism as
+    :func:`dump_map`, and much lighter (no entity or tile scans).
+    """
+    return normalize_progress(_run_dump(save_path, workdir, _progress_command(), "progress.json"))
+
+
 _TILES_LUA = """
 local s = game.surfaces["nauvis"]
 local x0 = __X0__

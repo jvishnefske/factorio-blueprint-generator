@@ -36,10 +36,18 @@ source = [
     "live.simworld",
     "live.actions",
     "live.bpimport",
+    "live.sensors",
+    "live.supervisor",
+    "live.livenav",
+    "live.gui",
+    "live.video",
+    "live.xdisplay",
+    "live.gameclock",
+    "live.fastmode",
 ]
 
 [tool.coverage.report]
-fail_under = 92
+fail_under = 93
 show_missing = true
 
 [tool.ruff]

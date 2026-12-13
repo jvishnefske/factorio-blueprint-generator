@@ -1,0 +1,9 @@
+{
+  "what": "The game's own placement overlay vs surface.can_place_entity, tile by tile",
+  "how": "Lab game on a save copy (seed 424242, 2.0.77, character at (-26.863, -31.219), 48.13 px/tile). An offshore pump is held in hand; the game paints a green corner bracket on every tile where it can be built (pump-overlay.jpg; the red 3x2 block under the cursor is the water the pump would need in front of it). Bracket pixels (G>150, R<90, B<90) were counted per land tile and compared with the oracle's can_place_entity answer for that tile in any of the four directions (tests/data/offshore-pump-rule-2.0.77.json).",
+  "tiles_fully_in_view_and_clear_of_the_HUD": 143,
+  "oracle_valid_tiles_among_them": {"(-39,-33)": {"directions": [8, 12], "green_px": 282}, "(-35,-29)": {"directions": [12], "green_px": 304}, "(-35,-28)": {"directions": [12], "green_px": 256}},
+  "oracle_invalid_tiles_with_green": "6 of 140, each 9-42 px: the bracket corners of an edge-cropped valid tile next door, not a bracket of their own",
+  "edge_column": "x=-40, y=-38..-35 (cut by the left edge of the view): four brackets; the oracle lists exactly those four tiles (direction 12)",
+  "conclusion": "bracket on a tile <=> the 3x2 block of water in front of the pump is all water and the tile itself is ground, for some facing. Diagonal coasts, corners and open water get none."
+}

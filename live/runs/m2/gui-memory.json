@@ -1,0 +1,74 @@
+{
+ "what": "GUI state and cursor stack read from memory, measured in a live lab session on 2026-12-12 (Factorio 2.0.77, same save)",
+ "method": "differential scan: CharacterController and everything within two pointer hops, 8 snapshots alternating closed/open (16 MB each); then direct reads per GUI kind",
+ "gui_type_cell": "*(CharacterController+0x48) -> u8 (also reachable through +0x50 and +0x70)",
+ "opened_gui_object": "*(*(CharacterController+0x8) [Targeter] + 0x58), null when nothing is open",
+ "readings": [
+  {
+   "gui": "none (world view)",
+   "gui_type": 0,
+   "class": null,
+   "tick_ups": 60.0,
+   "pixels": "world"
+  },
+  {
+   "gui": "character screen (E)",
+   "gui_type": 3,
+   "class": "ControllerGui",
+   "tick_ups": 60.0,
+   "pixels": "window"
+  },
+  {
+   "gui": "technology screen (T)",
+   "gui_type": 0,
+   "class": null,
+   "tick_ups": 0.0,
+   "pixels": "tech"
+  },
+  {
+   "gui": "production statistics (P)",
+   "gui_type": 4,
+   "class": "ProductionGui",
+   "pixels": "world (missed)"
+  },
+  {
+   "gui": "game menu (Escape)",
+   "gui_type": 0,
+   "class": null,
+   "tick_ups": 0.0,
+   "pixels": "menu"
+  },
+  {
+   "gui": "burner mining drill (click)",
+   "gui_type": 1,
+   "class": "MiningDrillGui",
+   "pixels": "window"
+  }
+ ],
+ "cursor_stack": {
+  "where": "Character+0x4D8, one ItemStack (u32 count, u16 item id, u8 quality) - the inventory slot layout; Character+0x3E0 u16 = source slot (0xFFFF none)",
+  "readings": [
+   {
+    "held": null,
+    "bytes_4d8": "00000000 00000000",
+    "slot_3e0": "ffff"
+   },
+   {
+    "held": "stone-furnace x2 from slot 1",
+    "bytes_4d8": "02000000 62000132",
+    "slot_3e0": "0100"
+   },
+   {
+    "held": "coal x20 from slot 3",
+    "bytes_4d8": "14000000 86000132",
+    "slot_3e0": "0300"
+   },
+   {
+    "held": "iron-ore x14 from slot 5",
+    "bytes_4d8": "0e000000 88000132",
+    "slot_3e0": "0500"
+   }
+  ],
+  "note": "a held stack is absent from the main inventory array; Q over the minimap returned it (read back), Q with an empty hand over the minimap changed nothing"
+ }
+}

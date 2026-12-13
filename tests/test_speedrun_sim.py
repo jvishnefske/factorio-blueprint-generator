@@ -65,6 +65,12 @@ def test_m8_reaches_blue_science_at_rate():
     assert "construction-robotics" in world.researched
     # The mall and the first roboport are up, which is what M4 and M9 need.
     assert any(e.name == "roboport" for e in world.entities)
+    # ...and the mall keeps making them. This used to read the bus the moment
+    # the mission ended, which only held because the old plan reached M8's end
+    # late enough for spares to pile up (5 on the bus at t=56656 s). With the
+    # hand-craft cell the run gets there 8083 s sooner and takes the mall's
+    # first roboport as it appears, so give the factory half an hour.
+    world.advance(1800)
     assert world.bus.get("roboport", 0) >= 1
 
 

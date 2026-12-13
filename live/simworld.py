@@ -13,12 +13,18 @@ nothing hardcoded):
 - hand crafting, limited to the character's own crafting categories, with the
   recipe's real ingredients and craft time;
 - hand mining at ``mining_speed / mining_time`` with the real yields;
-- placement: the item must be in the inventory, the footprint must be free and
-  tile-aligned, the player must be in build range, and a mining drill must sit
-  on its resource (a real 2.0 rule that silently ate a placement live);
+- placement: the item must be in the inventory, the footprint (turned with
+  the entity's direction) must be free and tile-aligned, the player must be in
+  build range, a mining drill must sit on its resource (a real 2.0 rule that
+  silently ate a placement live), and an offshore pump must face a 3x2 block
+  of water (the prototype's tile_buildability_rules, checked against the game);
 - burner fuel accounting in joules, per entity, from the item's fuel value;
 - crafting machines and furnaces at ``speed / recipe.energy`` crafts/sec,
   including a furnace adopting a smelting recipe when ore is inserted;
+- a hand-fed assembling machine the way the game treats one: it takes only
+  its recipe's ingredients (none without a recipe), one stack of each by
+  hand, stops when its output slot holds a stack, and hands its contents back
+  when its recipe is changed;
 - the steam chain: offshore pump -> water, boiler burns fuel -> steam,
   steam engine -> watts, with electric machines scaled by supply/demand;
 - labs consuming the real science packs and advancing the real research costs;
@@ -32,8 +38,12 @@ What is deliberately idealised, and why it is still useful:
   "bus") and one pool per fluid. So this checks a plan's *resource and tech
   coherence and its rates*, never its belt layout. Hand-placed entities are
   not connected and must be hand-fed, which is exactly what M2/M3 do.
-- **One electric network.** Pole coverage is ignored; an electric machine runs
-  at ``min(1, capacity/demand)``.
+- **One electric network for the wired factory.** A ``connected`` entity is
+  on the grid wherever it stands; an electric machine runs at
+  ``min(1, capacity/demand)``. A *hand-placed* (unconnected) electric
+  consumer - the M3 lab, an assembler cell - is powered only where the game
+  would power it: inside the supply area of a pole whose wire network
+  reaches a generator (or a connected pole).
 - **Continuous rates.** Machines are integrated over sub-steps rather than
   per-tick, so timings are plan-accurate, not tick-accurate.
 
@@ -47,6 +57,7 @@ from __future__ import annotations
 
 import math
 import random
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from factorio_bot import gamedata
@@ -85,6 +96,9 @@ BUS_CAP_STACKS = 10
 FLUID_CAP = 25_000.0
 # How much steam the boilers keep ahead of the engines' draw.
 STEAM_BUFFER_SECONDS = 5.0
+# What an idle electric machine draws, as a share of its working usage: the
+# game's default drain is 1/30 (assembling-machine-1: 75 kW + 2.5 kW drain).
+IDLE_DRAIN = 1.0 / 30.0
 
 
 @dataclass
@@ -220,14 +234,129 @@ class SimMap:
         return cls(resources=resources, water=water, trees=trees, rocks=rocks)
 
 
-def footprint(gd: GameData, name: str, x: float, y: float) -> list[tuple[int, int]]:
+#: Unit tile vector an entity faces, per Factorio direction (y grows south).
+FACING = {0: (0, -1), 4: (1, 0), 8: (0, 1), 12: (-1, 0)}
+FACING_NAME = {0: "north", 4: "east", 8: "south", 12: "west"}
+
+
+def rotate_offset(dx: int, dy: int, direction: int) -> tuple[int, int]:
+    """Turn a tile offset drawn for direction 0 (north) to face `direction`.
+
+    Clockwise as the game turns an entity, with y growing south: what pointed
+    north (0, -1) points east (1, 0) at direction 4.
+    """
+    for _ in range((direction % 16) // 4):
+        dx, dy = -dy, dx
+    return dx, dy
+
+
+def offshore_pump_water_tiles(tile: tuple[int, int], direction: int) -> list[tuple[int, int]]:
+    """The six tiles that must be water for an offshore pump on `tile`.
+
+    From the 2.0.77 prototype (base/prototypes/entity/entities.lua,
+    ``offshore-pump.tile_buildability_rules``): the area {{-0.4,-0.4},{0.4,0.4}}
+    - the pump's own tile - must be ground and not water, and the area
+    {{-1,-2},{1,-1}} must be water. That second box is written for a pump
+    facing north and turns with the entity, so it is the 3-wide, 2-deep block
+    in front of the pump: with facing vector f and side vector s, the tiles
+    ``tile + k*f + j*s`` for k in (1, 2), j in (-1, 0, 1). Checked against
+    ``surface.can_place_entity`` for every tile and direction of a 27x41
+    window of the seed-424242 lake (tests/data/offshore-pump-rule-2.0.77.json).
+
+    `direction` is therefore the side the water is on; the pump's one fluid
+    output is on the opposite side, ``tile - f``.
+    """
+    x, y = tile
+    return [
+        (x + ox, y + oy)
+        for k in (1, 2)
+        for j in (-1, 0, 1)
+        for ox, oy in [rotate_offset(j, -k, direction)]
+    ]
+
+
+def offshore_pump_can_build(
+    water: set[tuple[int, int]], tile: tuple[int, int], direction: int
+) -> bool:
+    """True when the game lets an offshore pump facing `direction` go on `tile`.
+
+    `water` is the set of water tiles (everything else counts as ground); the
+    rule itself is spelled out in :func:`offshore_pump_water_tiles`.
+    """
+    if direction not in FACING or tile in water:
+        return False
+    return all(t in water for t in offshore_pump_water_tiles(tile, direction))
+
+
+def offshore_pump_directions(water: set[tuple[int, int]], tile: tuple[int, int]) -> list[int]:
+    """The directions (0/4/8/12) an offshore pump on `tile` could face."""
+    return [d for d in FACING if offshore_pump_can_build(water, tile, d)]
+
+
+#: How far (in tiles, Chebyshev) the free ground around a walk target has to
+#: reach before it counts as open country rather than a pocket.
+POCKET_RADIUS = 16
+
+
+def walled_in(
+    blocked: Callable[[tuple[int, int]], bool],
+    point: tuple[float, float],
+    origin: tuple[float, float],
+    radius: int = POCKET_RADIUS,
+) -> bool:
+    """True when the character cannot get from `origin` to `point` on foot.
+
+    The game's answer, measured on run-20261212-112517 (m5-0361-walk): four
+    3x3 drills placed edge to edge left two free tiles between them, and the
+    gaps between their collision boxes (0.3 of a tile) are narrower than the
+    character (0.4), so no character can enter. The walk aimed there ended
+    1.9 tiles short four times. Tile occupancy captures that: the free tiles
+    the character can move through are the ones no building covers, joined
+    edge to edge (two buildings meeting at a corner leave a 0.3 x 0.3 gap,
+    too narrow for a diagonal squeeze too).
+
+    `blocked(tile)` says whether a tile is covered (building, water, rock).
+    The free region around `point` is flooded; it is open when it contains
+    `origin`'s tile or reaches `radius` tiles out (a pocket bigger than that
+    is no pocket a planner makes). A point on a blocked tile is walled in.
+    """
+    start = (math.floor(point[0]), math.floor(point[1]))
+    goal = (math.floor(origin[0]), math.floor(origin[1]))
+    if blocked(start):
+        return True
+    seen = {start}
+    todo = [start]
+    while todo:
+        tile = todo.pop()
+        if tile == goal:
+            return False
+        if max(abs(tile[0] - start[0]), abs(tile[1] - start[1])) >= radius:
+            return False
+        for nxt in (
+            (tile[0] + 1, tile[1]),
+            (tile[0] - 1, tile[1]),
+            (tile[0], tile[1] + 1),
+            (tile[0], tile[1] - 1),
+        ):
+            if nxt not in seen and not blocked(nxt):
+                seen.add(nxt)
+                todo.append(nxt)
+    return True
+
+
+def footprint(
+    gd: GameData, name: str, x: float, y: float, direction: int = 0
+) -> list[tuple[int, int]]:
     """Tiles an entity of this name covers when centered at (x, y).
+
+    A non-square entity facing east or west (direction 4/12) covers its
+    footprint turned a quarter: a boiler is 3x2 at 0/8 and 2x3 at 4/12.
 
     Raises when the center does not land on the entity's own grid (an even
     footprint centers on a tile corner, an odd one on a tile center) — a
     misaligned center is a compiler bug worth failing loudly on.
     """
-    w, h = gd.entity_size(name)
+    w, h = gd.entity_size(name, direction)
     x0, y0 = x - w / 2, y - h / 2
     if abs(x0 - round(x0)) > 1e-6 or abs(y0 - round(y0)) > 1e-6:
         raise ValueError(f"{name} center ({x}, {y}) is off its {w}x{h} grid")
@@ -289,6 +418,12 @@ class SimWorld:
         self.built: set[str] = set()
         self._ghost_credit = 0.0
         self._unlocked_cache: tuple[frozenset[str], set[str]] | None = None
+        # Seconds the character spent hand crafting (the hand-craft policy's
+        # yardstick; live/compiler.Config.hand_craft_limit).
+        self.hand_craft_seconds = 0.0
+        # ids of hand-placed electric consumers a live pole network covers,
+        # recomputed when an advance starts (entities only change in actions).
+        self._grid: set[int] = set()
 
     # -- helpers ----------------------------------------------------------
 
@@ -318,9 +453,93 @@ class SimWorld:
         for ent in self.entities:
             if ent.ghost:
                 continue
-            for tile in footprint(self.gd, ent.name, ent.x, ent.y):
+            for tile in footprint(self.gd, ent.name, ent.x, ent.y, ent.direction):
                 taken[tile] = ent
         return taken
+
+    def electric_consumer(self, ent: SimEntity) -> bool:
+        """Does this entity run on electricity (and so need the grid)?"""
+        spec = self._machine(ent.name)
+        if spec is not None:
+            return spec[2] == "electric"
+        if ent.name in self.gd.labs:
+            return True
+        drill = self.gd.drills.get(ent.name)
+        return drill is not None and drill["energy"] == "electric"
+
+    def powered(self, ent: SimEntity) -> bool:
+        """Is this electric consumer on a live network?
+
+        Wired (connected) entities are on the idealised grid. A hand-placed
+        one needs a pole: placing an assembler where no pole reaches is
+        allowed by the game, it just never runs.
+        """
+        return ent.connected or id(ent) in self._grid
+
+    def pole_covered(self) -> set[int]:
+        """ids of hand-placed electric consumers inside a live pole's supply area.
+
+        Poles join when they are within both their wire reaches; a network is
+        live when one of its poles covers a generator (or solar panel) or is
+        itself part of the wired factory. An entity is covered when one of its
+        tiles has its centre within the pole's supply distance (the 5x5 square
+        of a small pole), which is the rule tests/test_realmap.py checks the
+        first steam plant against.
+        """
+        poles = [e for e in self.entities if not e.ghost and e.name in self.gd.poles]
+        consumers = [
+            e
+            for e in self.entities
+            if not e.ghost and not e.connected and self.electric_consumer(e)
+        ]
+        if not poles or not consumers:
+            return set()
+        parent = list(range(len(poles)))
+
+        def find(i: int) -> int:
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        for i, a in enumerate(poles):
+            reach_a = self.gd.poles[a.name]["wire_reach"]
+            for j in range(i + 1, len(poles)):
+                b = poles[j]
+                reach = min(reach_a, self.gd.poles[b.name]["wire_reach"])
+                if math.hypot(a.x - b.x, a.y - b.y) <= reach + 1e-9:
+                    parent[find(i)] = find(j)
+
+        def covers(pole: SimEntity, ent: SimEntity) -> bool:
+            area = self.gd.poles[pole.name]["supply_area"]
+            return any(
+                abs(tx + 0.5 - pole.x) <= area and abs(ty + 0.5 - pole.y) <= area
+                for tx, ty in footprint(self.gd, ent.name, ent.x, ent.y, ent.direction)
+            )
+
+        sources = [
+            e
+            for e in self.entities
+            if not e.ghost and (e.name in self.gd.generators or e.name in self.gd.solar_panels)
+        ]
+        live = {
+            find(i)
+            for i, pole in enumerate(poles)
+            if pole.connected or any(covers(pole, src) for src in sources)
+        }
+        return {
+            id(ent)
+            for ent in consumers
+            if any(find(i) in live and covers(pole, ent) for i, pole in enumerate(poles))
+        }
+
+    def hand_fed_assembler(self, ent: SimEntity) -> bool:
+        """A hand-placed assembling machine (not a furnace, not wired)."""
+        machine = self.gd.machines.get(ent.name)
+        return not ent.connected and machine is not None and machine.kind == "assembling-machine"
+
+    def stack_size(self, item: str) -> int:
+        return int(self.gd.items.get(item, {}).get("stack_size", 50))
 
     def container_slots(self, name: str) -> int:
         info = self.gd.entities.get(name)
@@ -425,6 +644,7 @@ class SimWorld:
             return
         steps = max(1, min(self.max_substeps, int(math.ceil(seconds / self.min_dt))))
         dt = seconds / steps
+        self._grid = self.pole_covered()
         for _ in range(steps):
             self._step(dt)
         self.time += seconds
@@ -489,12 +709,22 @@ class SimWorld:
             if ent.ghost:
                 continue
             spec = self._machine(ent.name)
+            if self.electric_consumer(ent) and not self.powered(ent):
+                continue  # off the grid: draws nothing (and runs at nothing)
+            # A hand-placed machine that is working (or would be, but for
+            # power) draws its full usage; an idle one only the drain.
+            # Charging idle machines in full ran the first hand-fuelled boiler
+            # dry under four empty assemblers (offline, the hand-craft cell's
+            # first version). Wired machines keep drawing in full: their
+            # inserters are what the model folds into them, and those run.
+            idle = not ent.connected and ent.status not in (WORKING, NO_POWER)
+            load = IDLE_DRAIN if idle else 1.0
             if spec is not None and spec[2] == "electric" and ent.recipe:
-                demand += spec[3]
+                demand += spec[3] * load
             elif ent.name in self.gd.labs and self.research_queue:
-                demand += self.gd.labs[ent.name]["energy_usage"]
+                demand += self.gd.labs[ent.name]["energy_usage"] * load
             elif ent.name in self.gd.drills and self.gd.drills[ent.name]["energy"] == "electric":
-                demand += self.gd.drills[ent.name]["energy_usage"]
+                demand += self.gd.drills[ent.name]["energy_usage"] * load
 
         free = 0.0  # solar costs nothing to run, so it always runs
         generators = []
@@ -568,7 +798,7 @@ class SimWorld:
 
     def _run_drill(self, ent: SimEntity, dt: float) -> None:
         drill = self.gd.drills[ent.name]
-        tiles = footprint(self.gd, ent.name, ent.x, ent.y)
+        tiles = footprint(self.gd, ent.name, ent.x, ent.y, ent.direction)
         resource = next((self.map.resource_at(t) for t in tiles if self.map.resource_at(t)), None)
         if resource is None:
             ent.status = NO_RESOURCE
@@ -584,7 +814,7 @@ class SimWorld:
                 ent.status = NO_FUEL
                 return
         else:
-            ratio = self.power_ratio
+            ratio = self.power_ratio if self.powered(ent) else 0.0
             if ratio <= 1e-9:
                 ent.status = NO_POWER
                 return
@@ -684,7 +914,7 @@ class SimWorld:
             ent.status = NO_RECIPE
             return
         recipe = self.gd.recipes[ent.recipe]
-        if energy_kind == "electric" and self.power_ratio <= 1e-9:
+        if energy_kind == "electric" and (self.power_ratio <= 1e-9 or not self.powered(ent)):
             # Checked before anything else so the diagnosis is the real cause:
             # with no power the inserters do not run either, and the machine
             # would otherwise report an empty input buffer.
@@ -707,6 +937,15 @@ class SimWorld:
         if self._backed_up(ent, recipe.results):
             ent.status = OUTPUT_FULL
             return
+        if self.hand_fed_assembler(ent) and any(
+            ent.outputs.get(res.name, 0.0) + res.amount > self.stack_size(res.name)
+            for res in recipe.results
+            if not self.gd.is_fluid(res.name)
+        ):
+            # The result slot is one stack: a hand-fed machine nobody empties
+            # stops there.
+            ent.status = OUTPUT_FULL
+            return
         wanted = speed / recipe.energy * dt
         allowed = max(0.0, min(wanted, affordable - ent.progress))
         if allowed <= 1e-12:
@@ -723,7 +962,10 @@ class SimWorld:
                 ent.status = NO_POWER
                 return
         ent.progress += allowed * ratio
-        while ent.progress >= 1.0:
+        # The epsilon matters for a hand-fed machine loaded with an exact
+        # number of crafts: progress summed over sub-steps parks at 1 - 1e-15
+        # on the last one, which then never completes (seen offline).
+        while ent.progress >= 1.0 - 1e-9:
             for ing in recipe.ingredients:
                 if self._available(ent, ing.name) < ing.amount:
                     ent.progress = 0.0
@@ -731,7 +973,7 @@ class SimWorld:
                     return
             for ing in recipe.ingredients:
                 self._consume(ent, ing.name, ing.amount)
-            ent.progress -= 1.0
+            ent.progress = max(0.0, ent.progress - 1.0)
             if silo:
                 ent.rocket_parts = min(silo["rocket_parts_required"], ent.rocket_parts + 1)
                 self.production["rocket-part"] = self.production.get("rocket-part", 0.0) + 1
@@ -751,7 +993,7 @@ class SimWorld:
             return
         lab = self.gd.labs[ent.name]
         self._refill(ent, [(pack, amount) for pack, amount in tech.unit_ingredients], dt)
-        ratio = self.power_ratio
+        ratio = self.power_ratio if self.powered(ent) else 0.0
         if ratio <= 1e-9:
             ent.status = NO_POWER
             return
@@ -849,6 +1091,7 @@ class SimWorld:
             entities=entities,
             researched=frozenset(self.researched),
             researching=self.research_queue[0] if self.research_queue else None,
+            research_queue=tuple(self.research_queue),
             rockets_launched=self.rockets_launched,
             production=dict(self.production),
         )
@@ -878,6 +1121,16 @@ class SimWorld:
 
     def do_walk(self, step: Step) -> str:
         tx, ty = float(step.params["x"]), float(step.params["y"])
+        taken = set(self.occupied())
+
+        def blocked(tile: tuple[int, int]) -> bool:
+            return tile in taken or tile in self.map.water or tile in self.map.rocks
+
+        if walled_in(blocked, (tx, ty), (self.x, self.y)):
+            # The game's walker stops at the edge of what it can reach and the
+            # walk's `near` check fails (m5-0361-walk, run-20261212-112517);
+            # staying put fails it the same way.
+            return f"({tx}, {ty}) cannot be reached on foot from ({self.x:.1f}, {self.y:.1f})"
         dist = math.hypot(tx - self.x, ty - self.y)
         speed = self.gd.character.running_speed * 60  # tiles/sec
         self.advance(dist / speed if speed else 0.0)
@@ -939,7 +1192,9 @@ class SimWorld:
             got = int(res.amount * crafts)
             self.inventory[res.name] = self.inventory.get(res.name, 0) + got
             self.production[res.name] = self.production.get(res.name, 0.0) + got
-        self.advance(crafts * recipe.energy / CHARACTER_CRAFTING_SPEED)
+        seconds = crafts * recipe.energy / CHARACTER_CRAFTING_SPEED
+        self.hand_craft_seconds += seconds
+        self.advance(seconds)
         return None
 
     def do_mine_resource(self, step: Step) -> str:
@@ -1003,7 +1258,7 @@ class SimWorld:
             return f"no {item} in the inventory"
         if math.hypot(x - self.x, y - self.y) > self.gd.character.build_distance + 1.5:
             return f"({x}, {y}) is out of build range from ({self.x:.1f}, {self.y:.1f})"
-        tiles = footprint(self.gd, name, x, y)
+        tiles = footprint(self.gd, name, x, y, direction)
         taken = self.occupied()
         for tile in tiles:
             if tile in taken:
@@ -1024,12 +1279,18 @@ class SimWorld:
                 # The 2.0 rule that ate a placement live: drills refuse to go
                 # down off their resource, consuming nothing.
                 return f"{name} cannot be placed off a {'/'.join(cats)} resource"
-        if name in self.gd.offshore_pumps and not any(
-            (tx + dx, ty + dy) in self.map.water
-            for tx, ty in tiles
-            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (0, 0))
+        if name in self.gd.offshore_pumps and not offshore_pump_can_build(
+            self.map.water, tiles[0], direction
         ):
-            return f"{name} must touch water"
+            # The game's answer live was "Cannot build on Sand": touching
+            # water is not enough, the pump has to face a 3x2 block of it.
+            dry = [
+                t for t in offshore_pump_water_tiles(tiles[0], direction) if t not in self.map.water
+            ]
+            return (
+                f"{name} facing {FACING_NAME.get(direction, direction)} on {tiles[0]} needs "
+                f"the 3x2 tiles in front of it to be water; not water: {dry}"
+            )
         self._spend(item, 1)
         ent = SimEntity(
             name=name,
@@ -1066,6 +1327,19 @@ class SimWorld:
             return f"no {item} in the inventory"
         count = int(step.params.get("count") or have)
         count = min(count, have)
+        if self.hand_fed_assembler(ent):
+            # The game's rules for a hand-fed assembler: nothing goes in
+            # before it has a recipe, only that recipe's ingredients go in,
+            # and each ingredient slot takes one stack.
+            if not ent.recipe:
+                return f"{ent.name} has no recipe; it accepts nothing"
+            ingredients = {i.name for i in self.gd.recipes[ent.recipe].ingredients}
+            if item not in ingredients:
+                return f"{item} is not an ingredient of {ent.recipe}"
+            room = self.stack_size(item) - int(ent.inputs.get(item, 0.0))
+            if room <= 0:
+                return f"{ent.name}'s {item} slot is full"
+            count = min(count, room)
         self._spend(item, count)
         if ent.connected and self.is_container(ent.name):
             self.bus[item] = self.bus.get(item, 0.0) + count
@@ -1130,6 +1404,16 @@ class SimWorld:
             return f"{ent.name} cannot craft {recipe!r}"
         if recipe not in self._unlocked_recipes():
             return f"{recipe!r} is not unlocked yet"
+        if ent.recipe != recipe and not ent.connected:
+            # Changing a machine's recipe hands its ingredients and products
+            # back to the player (this model only consumes ingredients when a
+            # craft completes, so a half-done craft's are still in `inputs`).
+            for pool in (ent.inputs, ent.outputs):
+                for name, amount in pool.items():
+                    if not self.gd.is_fluid(name) and int(amount) > 0:
+                        self.inventory[name] = self.inventory.get(name, 0) + int(amount)
+                pool.clear()
+            ent.progress = 0.0
         ent.recipe = recipe
         self.advance(0.4)
         return f"{ent.name} set to {recipe}"

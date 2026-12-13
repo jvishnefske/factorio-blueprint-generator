@@ -178,6 +178,10 @@ def verified_steps(journal: Path | str) -> set[str]:
     return done
 
 
+#: Longest pause between two looks of a wait step, in seconds.
+WAIT_POLL_MAX = 1.0
+
+
 class Engine:
     """Runs missions against a backend, verifying every step by read-back."""
 
@@ -218,7 +222,13 @@ class Engine:
 
     def _wait_for(self, step: Step, before: WorldView) -> tuple[Verdict, list, WorldView, str]:
         """Poll until the step's expectations pass, or its timeout runs out."""
-        poll = float(step.params.get("poll", 1.0))
+        # A wait ends at the first look that passes, so the look interval is
+        # what the run overshoots by: half of it on average. The compiler's
+        # intervals (5-60 s) were chosen for cost, but a look is a memory read
+        # (a few ms; the research state is cached for two minutes whatever the
+        # interval), so the interval is capped. Measured on run-20261212-010025:
+        # seven waits of 5-15 s intervals, ~30 s of overshoot in M1-M3.
+        poll = min(float(step.params.get("poll", 1.0)), WAIT_POLL_MAX)
         deadline = self.clock() + step.timeout
         after = self.backend.observe()
         verdict, checks = evaluate_all(step.expect, after, before)
@@ -323,6 +333,7 @@ class Engine:
         mission: Mission,
         resume: bool = False,
         on_step=None,
+        before_step=None,
     ) -> RunReport:
         """Execute a whole mission. `resume` skips steps a journal already verified."""
         mission.validate()
@@ -357,6 +368,8 @@ class Engine:
                     continue
 
             self.log(f"[engine] {step.describe()}")
+            if before_step is not None:
+                before_step(step)
             result = self.run_step(step)
             report.results.append(result)
             if on_step is not None:

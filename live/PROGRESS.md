@@ -1,0 +1,553 @@
+# Progress: the live run towards a rocket, one milestone per session
+
+Hand-over file. Each session moves the furthest milestone reached **live** forward by one
+(or removes the blocker in front of it), records the run, and updates this file. A
+milestone counts only when a real run's `report.json` lists it in `milestones_reached`
+and the checks behind it read game state. Companion docs: `live/ROADMAP.md` (what each
+milestone needs), `live/SPEEDRUN.md` (the engine), `live/DESIGN.md` (lessons).
+
+Last updated: 2026-12-12 (session 6 of this file: a flagged fast mode, `--fast N`; M1-M3 at N=10
+in 925-976 s with 0 recoveries. The furthest milestone is unchanged: M5 still stops at
+m5-0381-wait).
+
+## The default command
+
+```sh
+cd ~/src/factorio-bot
+export PATH=/run/current-system/sw/bin:$HOME/.nix-profile/bin:$PATH
+# before: no game of ours may be running, and >10 GB free
+ps -eo pid,etime,comm | grep -E 'factorio|Xvfb'; df -h /home
+FBOT_RUNS=$HOME/.hermes/cache/scratch/fbot/runs \
+  nix-shell -p "python3.withPackages(p:[p.numpy p.scipy p.xlib p.pytest])" \
+  --run 'python live/speedrun.py'
+```
+
+(`./speedrun` at the repo root is the same command with the nix-shell wrapped around it.)
+No arguments: fresh seed-424242 map, private Xvfb, supervised run towards the launch,
+recorded. OpenCV is **not** in that environment on purpose - the default path must not
+need it. Outputs: the run directory `$FBOT_RUNS/run-<stamp>/` (`run.log`, `report.json`,
+`journal.jsonl`, autosaves) and `~/Videos/factorio-speedrun/run-<stamp>/` (`run.mp4`,
+`run.srt`, `report.json`; one video only, and only the newest 5 run directories are kept).
+`--no-video` turns the recording off;
+`--vision-check` (or `FBOT_VISION_CHECK=1`) adds the OpenCV cross-check and needs
+`p.opencv4` in the shell **and** `env -u LD_LIBRARY_PATH` (see "Environment traps").
+
+`--through M3` stops after the third milestone (about 45 min); the default goes on to M10.
+`--fast N` (off by default) runs the game at `game.speed=N` through the console. That disables
+achievements for the run's game, and the report says `fast: N`, `pristine: false`. `--fast 10
+--through M3` takes about 16 min. See `live/FAST.md`, and never use it for a pristine run.
+A run takes hours; start it with `nohup setsid ... &` and poll `run.log`. Run it from a
+copy of the tree (`rsync` to a scratch dir) if you intend to edit the code meanwhile.
+When it ends, confirm nothing of ours is left: `ps -eo pid,etime,comm | grep -E 'factorio|Xvfb'`.
+
+## Milestones
+
+Compiled order is M1, M2, M3, M5, M6, M7, M8, M4, M9, M10 (`live/ROADMAP.md` section 6).
+"Steps" are from the mission compiled against the real seed-424242 map (10051 in all).
+
+| M | requires (exit test) | steps | reached live? | run id | game tick | video |
+|---|---|---|---|---|---|---|
+| M0 | read-only state API (inventory, entities, pose, tick; now also GUI type and cursor stack) | - | yes (sensor, not a mission stage) | - | - | - |
+| M1 | every action primitive verified once: walk, chop, craft, place, insert, take, mine, rotate, smelt 8 plates | 24 | **yes** | run-20261212-010025 | 10449 | `~/Videos/factorio-speedrun/run-20261212-010025/run.mp4` |
+| M2 | first plates unattended: 2 burner drills on iron feeding furnaces, 2x50 plates taken | 39 | **yes** (0 recoveries) | run-20261212-010025 | 50163 | same file as M1 |
+| M3 | steam power, a lab, hand-fed red science, `automation` and `electric-mining-drill` researched | 211 | **yes** (0 recoveries, twice) | run-20261212-102914 (best); run-20261212-081851 (first) | 165931 (first run: 281760) | `~/Videos/factorio-speedrun/run-20261212-102914/run.mp4` |
+| M5 | red science automated at the planned rate | 2118 | no (furthest: step m5-0381, 380 steps verified) | run-20261212-165128 (resumed from run-20261212-112517) | | |
+| M6 | green science, growing mining and smelting | 1035 | no | | | |
+| M7 | oil: crude, refinery, plastic, sulfur | 163 | no | | | |
+| M8 | blue science and the mid-game bus, mall, roboport | 6276 | no | | | |
+| M4 | blueprint pipeline (needs construction robotics, so after M8) | 7 | no | | | |
+| M9 | purple/yellow science, `rocket-silo` researched | 228 | no | | | |
+| M10 | silo built, rocket launched | 14 | no | | | |
+
+M2 was reached twice on 2026-12-12, from two fresh maps: run-20261212-010025 (the default
+command, table above) and run-20261212-011923 (`--through M2 --vision-check`; M1 at tick
+11138, M2 at tick 52060). Earlier M1 runs for comparison: run-20261211-154901 reached M1 at tick 23732 (it spent
+15 s per placement, insert and take on a pointer stall, fixed below).
+
+## Sensing: what comes from memory, and what does not (yet)
+
+Owner's rule: memory first; OpenCV is optional ground truth.
+
+| fact | source today | evidence |
+|---|---|---|
+| tick, pose, inventory (with slots), entities, recipes, entity contents, burner fuel | memory (`live/state.py`, `live/sensors.py`) | `live/STATE.md`, R1/R2 |
+| **which GUI is open** (none / character screen / a machine / production ...) | **memory, new**: `*(CharacterController+0x48)` = the game's `gui_type`; `*(Targeter+0x58)` = the GUI object, whose class names it | `live/runs/m2/gui-memory.json`; self-tested at every boot (`live/gui.selftest`) |
+| **game menu or technology screen up** | memory says "no opened GUI" and the **tick is frozen**; which of the two it is comes from the pixel classifier (`live/driver.classify_gui`, no OpenCV) | same file: both read gui_type 0 at 0.0 UPS |
+| **the stack on the cursor** ("in hand") | **memory, new**: `Character+0x4D8`, one ItemStack | same file, three items |
+| a recipe/technology search shows a result | pixels (`GameSession.slot_filled`, ImageMagick probe; no OpenCV). Not in memory as far as we know; the *outcome* (inventory delta, recipe field) is verified from memory | `live/actions.py` do_craft / do_set_recipe |
+| research state, production statistics, launch count | the oracle on a copy of the newest autosave (about 2 min latency) | `live/actions.AutosaveResearch` |
+| entity status (working / no fuel / ...) | **not available**: computed by the game, not stored (R2) | `live/ROADMAP.md` |
+| blueprint ghosts | **not available** from memory (R4); only the oracle sees them | `live/ROADMAP.md` |
+
+Nothing on the default path imports `cv2`. The pixel sensing that remains is plain
+ImageMagick probes; if one of those facts ever needs real vision, that step - and only
+that step - should require OpenCV and fail with a clear message without it.
+
+## Environment traps (cost time once, written down so they do not again)
+
+- The ambient `LD_LIBRARY_PATH` (an old alsa-lib) breaks the full nix ffmpeg **and**
+  `import cv2` ("GLIBC_2.43 not found"). `live/video.py` strips it for ffmpeg; run anything
+  that needs OpenCV with `env -u LD_LIBRARY_PATH`.
+- `ruff format .` also walks `.claude/worktrees/`; use `ruff format --exclude .claude .`.
+- `ps ... | grep '[X]vfb'` over full command lines matches agent sessions whose prompt
+  contains the word; match on `comm` instead (see the default command).
+- `xdotool mousemove --sync` to the pointer's current position blocks for 15 s.
+
+## Session 1 (2026-12-12)
+
+Starting point: furthest milestone M1; run-20261211-154901 stopped at `m2-0055-smelter`,
+"GUI never reached state 'window' (now 'world')".
+
+1. **Recording** (`live/video.py`, commit `290de5f`): on by default, separate niced
+   capture process reading Xvfb's screen file, H.264 at 10 fps capped near 1 Mbit/s,
+   status line burned in (run id, tick, milestone, step) plus `run.srt`, a time-lapse of
+   about a minute per milestone, `report.json` copied beside them, 15 GB retention that
+   never deletes the best run of a milestone.
+2. **Reproduced** with the default command: run-20261212-003245 died at `m1-0006-insert`
+   with the same error (video: `~/Videos/factorio-speedrun/run-20261212-003245/run.mp4`).
+3. **Cause** (measured, `live/runs/m2/gui-probes-tooltip.json`): `clear_hand()` parked the
+   pointer on the research panel; the panel's tooltip covers (760, 177), one of the two
+   pixels `classify_gui()` read for an open window. The open character screen read as
+   "world", and each retry pressed E again - closing the screen, then reopening it.
+4. **Fix** (commit `c5030a1`): GUI state and the cursor stack now come from memory (table
+   above). `hold()` is proven by the cursor stack, `clear_hand()` presses Q only when
+   something is held and rests the pointer on the minimap, a GUI that does not open is
+   answered by returning to the world view (read back) rather than by another E, and
+   `recover()` ends in a state memory confirms. The pixel classifier (boot only now)
+   takes 2 of 3 title probes. Tests: `tests/test_gui.py`, `tests/test_gui_state.py`
+   (`test_a_tooltip_over_one_probe_does_not_change_the_state` fails on the old
+   classifier), `tests/test_actions.py`, `tests/test_state.py`.
+5. **Second blocker, same failure family**: "no stone-furnace in the inventory" on a game
+   saved with the stack in hand. The cursor stack is not in the inventory array; `hold()`
+   now uses a stack that is already in hand.
+6. **Speed**: `xdotool mousemove --sync` to the spot the pointer is already on waits 15 s.
+   Every placement, insert and take did that. Measured in the lab: placement 19 s -> 4 s,
+   insert 20 s -> 4 s. M1 went from tick 23732 to tick 10449.
+
+7. **Not the same click four times** (commit `14947de`): from the third attempt on,
+   `recover()` refocuses the window and walks to another side of the target before the
+   next try; the supervisor's recoveries use that escalated form and say so in the report.
+8. **Result**: run-20261212-010025 (default command, fresh map, no OpenCV installed)
+   reached **M2 at tick 50163 with 0 recoveries** (M1 at tick 10449): the M2 checkpoint
+   read `iron-plate=107>=100` from memory. Report:
+   `~/.hermes/cache/scratch/fbot/runs/run-20261212-010025/report.json`; video (20 min,
+   83 MB, 0 dropped frames) and 2-minute time-lapse under
+   `~/Videos/factorio-speedrun/run-20261212-010025/`.
+9. **`--vision-check`** (`live/visioncheck.py`, commit `f980a28`): OpenCV as a witness for
+   four facts - GUI open/closed, entity appeared at the placed tile, character moved as
+   far as the screen scrolled, inventory slot occupancy. Tried live on a
+   second full run, run-20261212-011923 (`--through M2 --vision-check`, OpenCV installed):
+   M2 again (63/63 steps, 0 recoveries, tick 52060), and **78 agreements, 0 disagreements,
+   19 unknown** - GUI 46/0/0, inventory slots 21/0/5, placements 8/0/2, pose 3/0/12 (most
+   walks are longer than two overlapping frames, which is "unknown", never a guess).
+   Tests: 776 pass without OpenCV (50 skipped, all `importorskip("cv2")`), 826 with.
+
+## Session 2 (2026-12-12, later the same night): the M3 blockers
+
+Starting point: furthest milestone M2; run-20261212-010025 stopped at `m3-0090-power`,
+the game answering "Cannot build on Sand" to the offshore pump.
+
+1. **The pump site (planner bug).** The game's rule, from the prototype's
+   `tile_buildability_rules` and confirmed through the oracle
+   (`surface.can_place_entity` for every tile and direction of a 27x41 window on a save
+   copy; `tests/data/offshore-pump-rule-2.0.77.json`): the pump stands on a ground tile and
+   **all six tiles of the 3-wide, 2-deep block in front of it are water**. The compiler
+   asked for a 1x2 strip north of the pump; on this map the lake is to the *west* and no
+   such north shore exists near the base. `Compiler._shore_site()` now searches all four
+   directions with the real rule and `steam_plant_layout()` turns one drawing of the plant
+   to face the water (boiler 2x3 and engine 5x3 when turned); `SimWorld` refuses a pump
+   the game would refuse. On the real map the plant is: pump (-34.5, -25.5) facing west,
+   pipe (-33.5, -25.5), boiler (-33.0, -27.5) facing east, engine (-29.5, -27.5) lying
+   east-west.
+2. **How buildings turn (measured in a lab game on a save copy).** R turns the building
+   in hand a quarter turn clockwise and the turn is forgotten the moment the stack leaves
+   the cursor (put back with Q, or used up); nothing carries over between items. The
+   offshore pump cannot be turned at all: it faces the water of the site, and on a corner
+   tile with two legal facings the game chose (west over south at (-39, -33), whatever was
+   pressed) - so the planner only takes tiles with exactly one legal facing. A boiler
+   placed facing east snaps to (integer, half) centres; memory reads directions back as
+   placed (the engine as 0 or 4). `do_place` now counts its turns from a fresh pick-up,
+   never turns a self-orienting building, and **mines back** a building that landed on
+   another tile or facing another way, so the retry starts with the item.
+3. **A walk aimed into a building (planner bug, found in the lab run).** The spot to
+   stand on for fuelling the boiler was "3 tiles from it towards where I come from" - which
+   was inside the steam engine. The compiler now keeps the tiles under what it has placed
+   and picks open ground (`Compiler.standing_spot`).
+4. **Obstacle boxes in the navigator.** Crash-site wrecks were modelled as one tile; a
+   walk slid along `wreck-medium-2` at (-15, -4) for five minutes before it got past. The
+   wrecks now have their real collision boxes (`live/livenav.WRECK_BOXES`), and a turned
+   building blocks its turned footprint.
+5. **The research steps work** (lab on a console-built fixture copy, never a real run):
+   60 packs into a lab, `research automation` confirmed by an autosave in 52 s, both
+   researches waited out, checkpoint passed. Lab contents are readable from memory
+   (`Lab {'automation-science-pack': 56}` and falling), which is a faster "research is
+   running" signal than the autosave if one is ever needed.
+
+## Session 3 (2026-12-12): M3 reached, and where the time goes
+
+Starting point: furthest milestone M2; the offshore pump placement of session 2 was fixed
+and validated offline but never run live.
+
+### The pump rule, confirmed against the game's own overlay
+
+With an offshore pump in hand the game paints a green corner bracket on every tile where it
+can be built (`live/runs/m3/pump-overlay.jpg`). Counted pixel by pixel against the oracle's
+`can_place_entity` answer for every land tile in view (`live/runs/m3/pump-overlay.json`):
+the three oracle-valid tiles fully in view carry a full bracket (256-304 px), the four
+valid tiles cut by the screen edge carry theirs, and none of the other ~140 land tiles has
+one (<= 42 px, the bleed of a neighbour's bracket). So the rule is exactly: **the tile is
+ground and the 3-wide, 2-deep block of tiles in front of it is all water**, for some
+facing. The red 3x2 block under the cursor in that screenshot is the water the pump would
+need. Straight shores qualify; diagonal coasts, corners, open water and inland never do.
+(The owner's "vertical or horizontal edge" is the visible part of this: a staircase coast
+has a dry tile in every 3x2 block.) Tests: `tests/test_compiler.py` (all four facings, a
+corner tile, a diagonal coast with a straight shore 40 tiles further, no shore at all ->
+`CompileError`, not a retry loop), `tests/test_simworld.py` (the whole oracle window).
+
+### Live result
+
+run-20261212-081851 (default command, `--through M3`): **M3 at tick 281760, 206/206
+steps, 0 recoveries**, `researched` = automation, electric-mining-drill (read from the
+autosave). Pump placed first try facing west at (-34.5, -25.5)
+(`~/Videos/factorio-speedrun/run-20261212-081851/`). The same code with the speed fixes
+below, run-20261212-102914: **M3 at tick 165931, 211/211 steps, 0 recoveries**; the pump
+frame is `live/runs/m3/pump-placed.jpg` (video 17:52).
+
+### Speed: what the profile said, and what was done (each its own commit)
+
+`live/runs/m3/` has the numbers. Profile of run-20261212-081851 (279k ticks): waits 47 %,
+hand mining 18 %, walking 12 %, hand crafting 12 %, per-action overhead the rest. Game time
+equals wall time (60 UPS), so these are also seconds/60.
+
+| change (commit) | evidence | before -> after |
+|---|---|---|
+| fixed pauses in craft/place/insert/take/mine: named constants, ~1/3 of before (`2130308`) | lab benchmark, 10 rounds each, every result read back from memory; pointer-dwell test: 0.03 s dwell landed 8/8 | craft 4.6-5.9 -> 2.9-3.1 s, place 3.2 -> 1.9, insert 4.0 -> 2.6, take 1.4 -> 0.9, mine 1.5 -> 1.2 |
+| a wait looks at least once a second (`bca537c`) | seven waits with 5-15 s intervals overshot ~30 s in M1-M3 | not separately measured live |
+| harvest shares an order across both drill pairs (`ff18008`) | planner filled pair 1 with 100 plates before pair 2 got any: four serial ~300 s waits | sim: M3 3744 -> 3009 s; harvest waits 335/287/317/317 -> 151/103/133/132 s |
+| both M3 techs queued, then waited for (`8028c4c`) | second research sat 2m13s in autosave "confirmation", lab idle. Queueing checked live: the save showed `queue: [logistics, stone-wall]` | (in the M3 figure below) |
+| M3 starts the lab on 20 packs and makes the other 20 while it works; 35+5 packs instead of 60 (`a61ff28`) | two techs need 10+25 packs; the lab sat idle through 4 harvest waits and a 300 s hand craft | sim: M3 3009 -> 1999 s |
+
+Live, same seed-424242 map, default command, before -> after (ticks): M1 10998 -> 9474
+(-14 %; earlier runs 10449, 11138), M2 54363 -> 46129 (-15 %; earlier 50163, 52060),
+**M3 281760 -> 165931 (-41 %)**, wall 4691 s -> 2755 s. The first run shared the host with
+my lab benchmarks, which costs it a few percent; the earlier M1/M2 runs bracket that.
+The harvest/pack/queue changes went into the run together, so their live effect is
+the sum, not itemised; the sim (which tracked the live run's wait/mine/walk/craft totals
+within 3-30 %) itemises them.
+
+Checked and *not* worth changing: walking is 1.15-1.4x the straight-line time (the mover
+already takes near-shortest paths); a third drill pair (sim: M3 -140 s but M2 +216 s, and
+with the pack overlap M3 is worse); `observe()` is a 2 ms memory read, not a cost.
+
+### Past M3: the first M5 steps (run-20261212-112517, default command, still playing)
+
+Started from the committed tree (`fff0db8`) with no `--through`: M3 again at tick 165838
+(0 recoveries, third M3 in a row), then M5. At the time of writing it was at
+`m5-0330` of 2118 M5 steps (tick ~287k), 1 recovery, no failure family beyond this one:
+
+- `m5-0233-insert` (100 coal into the bus chest) "failed" twice on `coal delta -50 > -100`:
+  a ctrl+click moves **one stack** and 100 coal is two stacks of 50. The supervisor saw
+  100 coal in the chest and accepted it. `do_insert` now clicks once per stack
+  (`live/actions.py`, tested with a stack-limited fake; **not yet run live**).
+
+It is a long run (M5 alone is ~2100 steps at roughly 5 steps/min in the bootstrap loops).
+Report: `~/.hermes/cache/scratch/fbot/runs/run-20261212-112517/report.json`, video under
+`~/Videos/factorio-speedrun/run-20261212-112517/` when it ends. Check it with
+`grep -E "progress|failed|aborted" $FBOT_RUNS/run-20261212-112517/run.log | tail`.
+
+### Bugs the runs found
+
+- `-m slow` (the sim) caught that the new M3 left M5 without packs for `logistics` (it used
+  to be the surplus of 60); M5 now supplies its own (`fff0db8`). The slow suite is the
+  offline check for any compiler change; run it before a long live run.
+
+- A torn read of game memory (garbage item id right after a lab was placed) raised
+  `OverflowError` and ended run-20261212-095604 at step 142; an unknown id is now an
+  unknown name and `observe()` reads again before failing (`live/state.py`, `live/actions.py`).
+  The shorter post-step settle probably exposed it.
+- `.claude/worktrees/` is untracked and not ours; leave it out of commits.
+
+## Session 4 (2026-12-12): one video format, rolling retention of 5
+
+Owner's request: "save a video by default, only one format encoded at realtime" and "make
+it rolling so only the last 5 videos are retained in a directory". Video was already on by
+default; `run.mp4` (the real-time capture, unchanged) is now the only video.
+
+- **Time-lapse removed** (`live/video.py`): `timelapse_speedup`, `timelapse_cmd`, the second
+  ffmpeg pass in `RunRecorder.finish()` and the `timelapse` key of `report.json`'s `video`
+  entry are gone; `finish(report_path)` no longer takes a milestone count (so
+  `speedrun.milestones_in` went too). A run leaves `run.mp4`, `run.srt`, `report.json`
+  (a resumed run adds `run-part2.mp4` etc.; those are real-time parts, not a second format).
+- **Retention** (`prune_plan`/`prune`, `VIDEO_KEEP_RUNS = 5`): sort the run directories by
+  mtime (name breaks ties; `run-<stamp>` sorts by time), keep the newest 5, delete the rest.
+  No byte cap, no "best run per milestone" exemption (the old tests asserted it only
+  because the old rule was a byte cap). The one exemption is `keep`, the run being written:
+  it stays and holds one of the 5 slots, so the directory still ends at 5 runs.
+  `finish()` calls it after the report copy.
+  **The owner's earlier M2/M3 videos named in the table above will be deleted** when a run
+  on this code finishes (run-20261212-010025, -102914 and -081851 are among the oldest);
+  copy any you want out of `~/Videos/factorio-speedrun/` first.
+- **Tests** (`tests/test_video.py`): six runs -> oldest deleted; mtime/name order, not how
+  far a run got; `keep` outside the newest 5; real directories on disk; an unremovable
+  directory is logged; `finish()` on a real ffmpeg recording leaves exactly one `.mp4`, no
+  `timelapse.mp4`, no `timelapse` in `report.json`; `finish()` prunes but never deletes its
+  own run.
+- **Verified** with the real `RunRecorder` (real capture subprocess, real ffmpeg, a
+  synthetic screen file instead of Xvfb) on a scratch root holding 7 older run directories
+  (`~/.hermes/cache/scratch/video-verify`): three were deleted, five remained, the new run
+  directory held `report.json run.capture.log run.ffmpeg.log run.mp4 run.srt run.stats.json`
+  (one `.mp4`, 120 frames of h264 at 12.0 s), and `report.json`'s `video` keys were
+  `capture, dir, error, parts`.
+- **Not done: a live game run.** run-20261212-112517 (M5) was still playing from a snapshot
+  copy when this was written, and a second game would break the "no game of ours running"
+  rule (the helper CLIs pick the newest Xvfb). The recording path a game uses is the same
+  `RunRecorder`; the next real run on this code is the live confirmation. Check it with
+  `ls ~/Videos/factorio-speedrun/` (at most 5 directories, one `.mp4` each).
+
+## Session 5 (2026-12-12): the walk into a pocket of drills (m5-0361)
+
+Starting point: run-20261212-112517 (default command, fresh map, `fff0db8`) reached M3 again
+(tick 165838) and stopped at `m5-0361-walk` after 360 verified steps:
+`walk did not verify after 4 recoveries: at (39.05, 110.95)`, the target being
+(37.25, 111.6), with `[mover] shortfall 1.93; replanning` over and over.
+
+**Cause (a planner bug, measured in the game).** The four electric drills placed just before
+(m5-0350 (37.5, 109.5), m5-0353 (39.5, 112.5), m5-0356 (34.5, 110.5), m5-0360 (36.5, 113.5))
+stand edge to edge around two free tiles, (36, 111) and (37, 111). The standing spot for
+the next drill was picked there because it is free ground (`can_stand`), but it is a sealed
+pocket: the gaps between the drills' collision boxes (+-1.35 on a 3x3, so 0.3 of a tile)
+are narrower than the character (0.4). Evidence:
+- The oracle on a copy of the run's last autosave (`live/runs/m5/walled-in-probe.py`):
+  `can_place_entity{name="character"}` on a 0.25-tile grid around the spot, plus the drills'
+  bounding boxes. Flooding the points a character fits on from open ground never reaches the
+  1.5 x 0.5 patch around the target (`tests/data/walled-in-m5-0361-2.0.77.json`).
+- The video frame at tick 329189 (`live/runs/m5/m5-0361-walled-in.jpg`): the character
+  pinned between the drills at (37.5, 109.5) and (39.5, 112.5).
+- Not an entity out of place, a water/cliff tile, a misread or a mover bug: the drills are
+  where the mission put them, and the mover did the right thing, which was to stop at the
+  nearest reachable ground.
+
+**Fix** (commit `8075e9e`; frame and probe in `a02c583`): `Compiler.standing_spot` takes
+a spot only if the character can also walk to it from where it is (`Compiler.can_reach`,
+using `live/simworld.walled_in`). That flood-fills the free tiles edge to edge, out to
+`POCKET_RADIUS` = 16 tiles. Buildings meeting at a corner leave a 0.3 x 0.3 gap, so a
+diagonal squeeze is ruled out too. When nothing in reach is reachable, the old fallback
+stands and a note says so (none on the real map). On the real seed-424242 map the old
+compiler emitted **33** walled-in walks in M5 alone (m5-0435 and m5-0993... would have
+been the next stops); the new one has **0 through M10**. `SimWorld.do_walk` now refuses a
+walled-in target as the game does. The old mission fails in the simulator at exactly
+`m5-0361-walk`; the new one runs all of M5 (2528 steps). Tile occupancy counts belts as
+blocking, which is stricter than the game (belts can be walked over). That only costs a
+detour.
+
+Tests: `tests/test_simworld.py` (the four drills, a closed room vs the radius, **the tile model
+agrees with the game's own grid on every point a character fits on**, the sim refusing the
+walk), `tests/test_compiler.py` (the live scenario: the old code returns (37.25, 111.6) and
+fails; the no-reachable-ground fallback), `tests/test_realmap.py::test_m5_on_the_real_map_executes_in_the_simulator`
+(`-m slow`, ~100 s; failed at m5-0361-walk on the old compiler).
+
+**Live: run-20261212-165128**, the newest autosave of run-20261212-112517 resumed with the
+default command (`speedrun.py run --workdir <copy of the run directory>`). The mission was
+recompiled on the fixed code from the same map and starting inventory, and it is
+**identical for all 360 steps before m5-0361** (checked step by step). So the resume is
+the same game, continuing with the fixed plan. `m5-0361-walk` went to (34.3, 112.5) and
+verified in 5 s, the drill at (39.5, 115.5) went down, and 20 more steps verified with
+0 recoveries, through `m5-0380`.
+Report (`~/.hermes/cache/scratch/fbot/runs/run-20261212-165128/report.json`):
+`furthest_milestone` M3, `stopped_at` m5-0381-wait, `stop_reason` "wait did not verify
+after 4 recoveries: timed out after 960.0s". It verified 380 steps: 360 earlier, 20 in
+this run. Last tick 729962, 5257 s of wall time, one boot, `pristine` passed.
+`milestone_ticks` is empty because a resumed run doesn't carry the ticks of milestones
+reached before it (they are in run-20261212-112517's report: M1 10017, M2 46834,
+M3 165838). Video: `~/Videos/factorio-speedrun/run-20261212-165128/run.mp4`
+(88 min, m5-0361 passes about a minute in). The rolling retention deleted the
+recordings of run-20261212-003245, -010025 (the M1/M2 video in the table) and -011923
+when this run finished.
+
+**The next blocker: `m5-0381-wait`**, "stone-furnace holds iron-plate=89<96" after 960 s, the
+same on every recovery. Cause, read from a copy of the newest autosave (tick 561647): the
+burner drill at (66, 17) that feeds the furnace at (65, 15) has **no mining target left**.
+Its four tiles held 75 + 88 + 177 + 179 = 519 iron ore on the fresh map (`map.json` has
+per-tile `amount`), and the M2 bootstrap pair has been taken for more than that over M2-M5.
+The other bootstrap drills are close behind: (65, 19) has 97 ore left under its target,
+(68, 18) has 48. `SimMap.from_oracle` drops the amounts, so neither the compiler nor the
+simulator knows a patch can run out. Fix for the next session: carry `amount` into
+`SimMap`, have the simulator deplete it (so the slow suite catches this), and have the
+compiler either place the bootstrap pairs on rich tiles or move or replace them once their
+ore is spent. Don't raise the wait's timeout.
+
+Also seen, not blocking: one "research read failed: factorio exited early (code 1)" per run
+(the progress oracle on an autosave copy; the next read worked). It shows up in both
+runs, probably an autosave read while it was still being written.
+
+## Hand-craft policy (branch `handcraft-policy`, 2026-12-12): long hand crafts go to an assembler cell
+
+Offline work only; no live game was run (another run had the host). Compiler, simulator and
+CLI; no belts or routing.
+
+**The rule** (`Config.hand_craft_limit`, default **25 s**, `cell_machines` default **8**;
+CLI `--hand-craft-limit S`, `--no-hand-craft-limit`; the mission's `meta.hand_craft` and
+the run report's `plan.hand_craft_limit_s` record it). Until `automation` is researched
+nothing changes: M1-M3 compile step-for-step identically with the policy on or off. After
+it, `supply()` measures each shopping item's hand-craft time (its whole recipe tree, for the
+count asked, net of stock). Above the limit, an item the assembling machine can make goes to
+the **assembler cell**:
+- assembling-machine-1s, four to a 7x6 block around one small pole whose supply area
+  touches all four, next to the M3 lab, wired to the steam plant's poles (`link_pole` adds
+  hops of <= 7.5 tiles when needed). AM2 is not used (it costs steel and automation-2);
+- per order: as many machines as bring the machine time down to about the limit; recipe
+  via `set_recipe` (machines already on that recipe are preferred); ingredients inserted by
+  hand, at most one stack per slot and one output stack per load (bigger orders run in
+  rounds); `wait` for the product in the machine, then `take`;
+- orders are loaded first and emptied after the rest of the shopping list is hand-crafted,
+  so machines and hands overlap. Intermediates go through the same rule (an inserter order
+  makes its circuits in the cell if those are over the limit too). The cell's own machines
+  and poles are always hand-crafted;
+- power: until `power_module()` puts wired boilers on the bus, the cell runs off the
+  hand-fuelled M3 boiler, topped up from a coal ledger (to 30 coal projected, so an
+  overestimate never overfills the 50-coal slot). **M5 now extends the steam plant before
+  the wired electric drills go down**: on the model's ideal grid those drills drained the
+  first boiler, which stalled the cell (and, before the policy, that power was gone anyway).
+
+**Simulator** (`live/simworld.py`): a hand-placed electric machine (lab, assembler) is
+powered only inside a pole's supply area on a wire network that reaches a generator; a
+hand-fed assembler takes nothing without a recipe, only its recipe's ingredients, one stack
+per slot, stops at a full output stack, returns its contents when its recipe changes, and
+draws only its 1/30 drain when idle. Fixed on the way: a machine loaded with an exact number
+of crafts parked at progress 1 - 1e-15 and never finished the last one.
+
+**Numbers** (real seed-424242 map fixture, `tests/data/map-424242-r200.json.gz`, the
+compiled mission executed in the simulator; every step verified in every row). "Hand-craft"
+is the simulator's time spent hand crafting. "+ GUI estimate" adds what the extra steps
+would cost live beyond the simulator's 0.3-0.6 s per action, from the session-3 lab
+measurements: insert +2.1 s, take +0.4 s, set_recipe +2.4 s (assumed, not measured),
+and -2.8 s per craft step saved.
+
+| plan | M3 s | M3 hand-craft s | M5 s | M5 hand-craft s | M5 steps | M5 + GUI estimate | M1-M5 hand-craft s |
+|---|---|---|---|---|---|---|---|
+| before (`bf027e2`, old compiler) | 1354 | 256 | 11004 | 1455 | 2317 | 11004 | 1722 |
+| policy off (`--no-hand-craft-limit`; includes the power-before-drills reorder) | 1354 | 256 | 10765 | 1388 | 2302 | 10765 | 1655 |
+| limit 15 s, 8 machines | 1354 | 256 | 9812 | 350 | 3282 | 10765 | 617 |
+| limit 20 s, 8 machines | 1354 | 256 | 9731 | 441 | 3076 | 10469 | 708 |
+| **limit 25 s, 8 machines (default)** | 1354 | 256 | **9789** | **518** | 2877 | **10333** | **785** |
+| limit 25 s, 4 machines | 1354 | 256 | 9874 | 491 | 2826 | 10360 | 758 |
+| limit 30 s, 8 machines | 1354 | 256 | 9944 | 555 | 2796 | 10420 | 822 |
+| limit 60 s, 8 machines | 1354 | 256 | 10561 | 878 | 2578 | 10819 | 1145 |
+
+M3 cannot change (the policy starts at `automation`, which is researched at the end of M3).
+Against the same plan with the policy off, the default saves 976 s of M5 in the
+simulator (-9.1 %) and about 430 s with the GUI estimate, and cuts M5 hand crafting by 63 %
+(1388 -> 518 s). Against the old compiler: M5 11004 -> 9789 s. Why 25 s: below 20 s the
+extra set_recipe/insert/take steps cost more live than the crafting they save (15 s is
+break-even on the estimate). Above 30 s the long items stay in the hands, and 60 s
+is worse than off on the estimate. 20 s is best in the pure sim; 25 s is best once the GUI
+cost is counted. 4 vs 8 machines is within noise at 25 s. The cell adds ~390 s of
+walking in M5 (it stands at the steam plant, 40-95 tiles from where M5 works); a cell nearer
+the work, on a pole line, is the obvious next gain.
+Measured with `/tmp`-scratch scripts that wrap `SimWorld.do_craft`/`settle` around
+`tests/test_realmap.compile_real`; the bench is the same as `test_m5_on_the_real_map_*`.
+
+Tests: `tests/test_handcraft_policy.py` (16): no M5 hand-craft step above the limit (old
+compiler: 100 s packs, 90 s cable, 73.5 s belts), long items become cell recipes, policy off
+reproduces the old plan, M1-M3 identical, tree timing, stack caps, a 200-belt order executed
+in a powered cell in the simulator, multi-round orders free every machine, an order waiting
+for machines keeps its ingredients, pole hops, the boiler ledger, no poles -> hands, the CLI
+flags and the recorded setting. `tests/test_simworld.py`: pole coverage, a network without
+a generator, ingredient/slot/output rules, recipe-change refund, idle drain, exact loads.
+`test_m5_on_the_real_map_executes_in_the_simulator` no longer names `m5-0361-walk` (M5 is
+renumbered); the four-drill pocket stays covered by its unit tests.
+
+**Slow suite** (`-m slow`, model map unless noted): real-map M5 passes (all of M5 verified);
+model M5 passes (44 s wall); model M10 is the same expected xfail as on `bf027e2` (M9's stock
+drift, see the xfail reason). Model M8 verifies every step and reaches M8's end at game time
+48573 s against 56656 s on `bf027e2` (M5 ends 10201 vs 11745 s). Its last assertion read a
+spare roboport off the bus the moment the mission ended, which held only because the old plan
+got there late enough for 5 spares to pile up. The new plan takes the mall's first roboport as
+it appears, so the test now runs the factory 1800 s more before reading the bus, and passes (24 min wall).
+
+**Not verified live** (nothing here has touched the game): `set_recipe` on an assembling
+machine through the GUI, hand inserts into and takes from an assembler, the memory reader's
+view of an assembler's input/output contents (the cell's `wait`/`insert` read-backs depend
+on it), a placed small pole auto-wiring to the plant poles, the boiler top-up never
+overfilling, the M5 reorder, and the per-action GUI costs used in the estimate
+(set_recipe's 3 s is a guess). An insert that completes a craft on its own (a one-craft load)
+can consume the ingredient before the read-back; live that would need `product` to count the
+work in progress.
+
+## Session 6 (2026-12-12): fast mode (`--fast N`)
+
+The owner asked for a flagged FAST MODE that runs the live game at high game speed while the
+default stays pristine. Full write-up, benchmark table and run table: `live/FAST.md`.
+
+- **What it is** (`live/fastmode.py`, commit `8e1e851`):
+  - `/c game.speed=N` is typed through XTEST, twice (the first `/c` only asks for confirmation),
+    and verified on the measured tick rate.
+  - The report records `fast`, `pristine: false` and `fast_mode`.
+  - The default run types nothing, and tests assert it. Its report now has `fast: null` and the
+    audit result as `pristine`.
+- **Every wait is on game ticks now, in both modes** (`live/gameclock.py`).
+  - Game seconds for waits, polls and timeouts (the 960 s wait is 960 *game* seconds), and for
+    crafting, mining, research and the launch.
+  - Speed-adjusted seconds for input pauses and GUI settles.
+  - Wall time stands in only when the tick is frozen.
+  - The sensor bands, the tick scan, the mover thresholds and the research rate limit scale
+    with N.
+- **Benchmark** (`live/bench_fast.py`, fresh seed-424242 map, N = 1, 2, 4, 6, 8, 10, recording
+  on and off):
+  - UPS on target up to N=8; 562-594 of 600 at N=10.
+  - Mover holds off by at most 7 ticks; every goto inside 0.5 tiles; 0 navigator misses and
+    0 GUI misses at every N.
+  - Game-time sleeps overshoot by at most 4 ticks. Recording costs nothing measurable.
+- **What only showed live at speed**, each fixed with a regression test:
+  1. The drop key hands over 0 or 2 items per press at N>=4 (input sampled per frame,
+     auto-repeat per tick). Exact-count inserts now run inside a speed-1 window (`8e1e851`).
+  2. A furnace finishes its ore before the read-back. `entity_recipe` and `entity_contains`
+     take `product` (`70b19f2`, `875f954`).
+  3. Under host load a speed restore raised and the step's retry fed the coal twice. The restore
+     is now lenient and the speed check is which side of 1.5x the game is on (`bf027e2`).
+- **The pristine audit is blind to GUI console commands.** `assert_pristine` greps logs, and a
+  GUI game logs no `/c`: run-20261212-202530 typed 80 commands and the audit passed. This was
+  already true, and it limits what "pristine: passed" proves for every run. Fast runs are
+  reported as not pristine regardless (`4897c47`).
+- **Live result** against run-20261212-102914 (speed 1: M3 at tick 165931, wall 2755 s):
+
+  | run | commit | M1 / M2 / M3 tick | wall s | recoveries |
+  |---|---|---|---|---|
+  | run-20261212-202530 | 875f954 | 46016 / 125806 / 462812 | 925.3 | 0 |
+  | run-20261212-205503 | bf027e2 | 33224 / 110576 / 441026 | 975.8 | 0 |
+
+  The default command on the new clocks, run-20261212-204425 (`--through M3`, commit 4897c47),
+  reached M3 at tick 165851 in 2768 s with 0 recoveries and `pristine: true`, the same as the
+  baseline.
+
+  That is 2.8-3.0x less wall time. It takes 2.7-2.8x *more* game ticks, because the bot's
+  per-action overhead is wall time, and at N=10 every second of it is ten seconds of game.
+  Highest N with M1-M3 at 0 recoveries: **10**, the top of the tested range.
+  - Videos: `~/Videos/factorio-speedrun/run-20261212-202530/run.mp4` and
+    `.../run-20261212-205503/run.mp4`. One mp4 each, and the status line burns in wall time,
+    tick, game time and `x10`.
+  - Reports: `$FBOT_RUNS/<run>/report.json`.
+- **Parked, untouched:** belts, routers and layout gaps; the ore-depletion compiler fix
+  (`m5-0381-wait`, below).
+- **Not run at speed:** anything past M3. The M5 furnace seed steps (they pass `product` now, but
+  output inserters can carry the plate away) are the first suspect.
+
+## Next
+
+Session 6 added `--fast N` (see above). It can cut the wall time of M5 iterations by about 3x,
+but it has only been proven through M3, and its runs are never pristine.
+
+The m5-0361 walk blocker is gone (session 5). M5 now stops at `m5-0381-wait`: the iron
+under the first bootstrap drill is used up (see session 5 for the numbers and the
+fix). Do that next: per-tile ore amounts into `SimMap` and the simulator, then the compiler.
+Then resume or restart. A resume needs the mission recompiled into a copy of the run
+directory and checked as identical up to the step it resumes at; `--resume`
+alone replays the old `mission.json`. Expect more new failure families in M5 (electric
+drills, belts and inserters, a bus chest, power for a real factory). Before a long run: no
+game of ours running, `df -h /home` > 10 GB, run from an `rsync` copy of the tree.
+
+Still on the table for speed (sim-measured, not done): the M2 hand-mined 60 coal (120 s)
+and the two 50-plate waits could overlap with hand mining for M3; a second lab would cut
+the 350 s of research by about half; research confirmation still waits for an autosave
+(about two minutes) - the lab's pack count in memory is a faster "research is running"
+signal.

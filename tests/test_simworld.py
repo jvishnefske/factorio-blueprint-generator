@@ -7,6 +7,7 @@ drill, 50 rocket parts per rocket), and against the rules that bit a live run
 construction-robotics).
 """
 
+import json
 import sys
 from pathlib import Path
 
@@ -99,6 +100,95 @@ def test_walk_moves_and_costs_time():
     assert "walked 9.0 tiles" in detail
     # 9 tiles at the character's 9 tiles/sec running speed.
     assert world.time == pytest.approx(1.0, abs=0.01)
+
+
+# -- where the character can walk ------------------------------------------------
+
+#: The four drills of run-20261212-112517 that walled in the target of
+#: m5-0361-walk, (37.25, 111.6); the character got as far as (39.05, 110.95).
+POCKET_DRILLS = [(37.5, 109.5), (34.5, 110.5), (39.5, 112.5), (36.5, 113.5)]
+POCKET_FIXTURE = Path(__file__).parent / "data" / "walled-in-m5-0361-2.0.77.json"
+
+
+def drill_tiles(centres) -> set[tuple[int, int]]:
+    return {t for x, y in centres for t in sw.footprint(GD, "electric-mining-drill", x, y)}
+
+
+def test_four_drills_edge_to_edge_wall_in_the_tiles_between_them():
+    built = drill_tiles(POCKET_DRILLS)
+    assert {(36, 111), (37, 111)}.isdisjoint(built)  # free ground, but a pocket
+
+    def blocked(tile):
+        return tile in built
+
+    assert sw.walled_in(blocked, (37.25, 111.6), (32.61, 109.61))
+    assert sw.walled_in(blocked, (36.5, 111.5), (60.0, 111.5))
+    assert sw.walled_in(blocked, (37.5, 109.5), (32.61, 109.61))  # on a drill
+    assert not sw.walled_in(blocked, (34.3, 112.5), (32.61, 109.61))
+    # Take one drill away and the pocket opens.
+    built = drill_tiles(POCKET_DRILLS[:3])
+    assert not sw.walled_in(blocked, (37.25, 111.6), (32.61, 109.61))
+
+
+def test_a_closed_room_is_a_pocket_and_one_longer_than_the_radius_is_not():
+    def room(half: int) -> set[tuple[int, int]]:
+        sides = {(x, y) for x in range(-half, half + 1) for y in (-1, 1)}
+        return sides | {(-half, 0), (half, 0)}
+
+    small = room(10)
+    assert sw.walled_in(lambda t: t in small, (0.5, 0.5), (100.0, 100.0))
+    assert not sw.walled_in(lambda t: t in small, (0.5, 0.5), (8.5, 0.5))  # same room
+    # The flood stops at POCKET_RADIUS: a closed room that long counts as
+    # open ground (no planner step encloses one that big), which keeps a
+    # query on open ground to a bounded number of tiles.
+    big = room(sw.POCKET_RADIUS + 2)
+    assert not sw.walled_in(lambda t: t in big, (0.5, 0.5), (100.0, 100.0))
+    gap = small - {(10, 0)}
+    assert not sw.walled_in(lambda t: t in gap, (0.5, 0.5), (100.0, 100.0))
+
+
+def test_walled_in_agrees_with_the_game_on_every_point_a_character_fits():
+    """The oracle's own answer around m5-0361-walk (a copy of the run's last
+    autosave): `can_place_entity{name="character"}` on a 0.25-tile grid, and
+    the drills' collision boxes. A point the character fits on is reachable
+    in the game when the fitting points connect it to the open ground; the
+    tile model has to say the same for every one of them."""
+    raw = json.loads(POCKET_FIXTURE.read_text())
+    assert set(POCKET_DRILLS) <= {(x, y) for x, y, _box in raw["drills"]}
+    built = drill_tiles((x, y) for x, y, _box in raw["drills"])
+    rows, x0, y0, d = raw["rows"], raw["x0"], raw["y0"], raw["step"]
+    fits = {(i, j) for j, row in enumerate(rows) for i, c in enumerate(row) if c == "."}
+    outside = (len(rows[0]) - 1, 0)  # the open north-east corner
+    assert outside in fits
+    reached, todo = {outside}, [outside]
+    while todo:
+        i, j = todo.pop()
+        for n in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
+            if n in fits and n not in reached:
+                reached.add(n)
+                todo.append(n)
+    pocket = fits - reached
+    assert (round((37.25 - x0) / d), round((111.5 - y0) / d)) in pocket
+    origin = (x0 + outside[0] * d, y0 + outside[1] * d)
+    disagree = [
+        (x0 + i * d, y0 + j * d)
+        for i, j in fits
+        if sw.walled_in(lambda t: t in built, (x0 + i * d, y0 + j * d), origin)
+        != ((i, j) in pocket)
+    ]
+    assert not disagree, disagree[:10]
+
+
+def test_simworld_refuses_the_walk_the_game_could_not_finish():
+    world = sw.SimWorld(sim_map=sw.SimMap(resources={}, water=set()))
+    for x, y in POCKET_DRILLS:
+        world.entities.append(sw.SimEntity(name="electric-mining-drill", x=x, y=y))
+    world.x, world.y = 32.61, 109.61
+    refused = act(world, "walk", x=37.25, y=111.6)
+    assert "cannot be reached on foot" in refused
+    assert (world.x, world.y) == (32.61, 109.61) and world.time == 0.0
+    assert "walked" in act(world, "walk", x=34.3, y=112.5)
+    assert (world.x, world.y) == (34.3, 112.5)
 
 
 def test_hand_craft_consumes_real_ingredients():
@@ -199,16 +289,132 @@ def test_drill_cannot_be_placed_off_its_resource():
     )
 
 
-def test_offshore_pump_must_touch_water():
-    world = sw.SimWorld(inventory={"offshore-pump": 2})
+def test_offshore_pump_must_face_a_3x2_block_of_water():
+    world = sw.SimWorld(inventory={"offshore-pump": 3})
     clear(world, -6, -6, 6, 6)
-    assert "must touch water" in act(world, "place", entity="offshore-pump", x=2.0, y=2.0)
+    # The pump sits on a 1x1 grid (the prototype's own tile size), so its
+    # center is a tile center.
+    assert GD.entity_size("offshore-pump") == (1, 1)
+    assert "to be water" in act(world, "place", entity="offshore-pump", x=2.5, y=2.5)
+    # The model lake's east shore: land east of x = -55, water rows -10..11.
     shore = max(sorted(world.map.water))
-    center = GD.entity_center("offshore-pump", shore[0] + 1, shore[1])
-    world.x, world.y = center
+    assert shore == (-55, 11)
+    world.x, world.y = shore[0] + 1.5, shore[1] - 0.5
+    # Touching the water is not enough: the lake's last row has land south of
+    # it, so the 3-wide block in front of the pump is not all water...
+    corner = act(world, "place", entity="offshore-pump", x=-53.5, y=11.5, direction=12)
+    assert "facing west" in corner and "(-55, 12)" in corner
+    # ...and one row up the pump has to face the lake, not north along the shore.
+    assert "facing north" in act(world, "place", entity="offshore-pump", x=-53.5, y=10.5)
+    assert world.inventory["offshore-pump"] == 3  # a refused placement costs nothing
     assert "placed offshore-pump" in act(
-        world, "place", entity="offshore-pump", x=center[0], y=center[1]
+        world, "place", entity="offshore-pump", x=-53.5, y=10.5, direction=12
     )
+
+
+def pump_truth():
+    """What the real game answered (tests/data/offshore-pump-rule-2.0.77.json)."""
+    raw = json.loads((ROOT / "tests" / "data" / "offshore-pump-rule-2.0.77.json").read_text())
+    water = {(x, y) for x, y in raw["water"]}
+    return raw, water
+
+
+def test_the_pump_rule_reproduces_the_games_own_answer_on_the_real_lake():
+    """Every tile and direction of the oracle's window, against can_place_entity.
+
+    The window is 27x41 tiles of the seed-424242 lake; the fixture keeps the
+    answers for its interior (a pump on the border looks at tiles the dump
+    did not cover).
+    """
+    raw, water = pump_truth()
+    x0, y0, x1, y1 = raw["interior"]
+    predicted = {
+        (x, y, d)
+        for x in range(x0, x1 + 1)
+        for y in range(y0, y1 + 1)
+        for d in sw.offshore_pump_directions(water, (x, y))
+    }
+    truth = {(x, y, d) for x, y, d in raw["ok"]}
+    assert len(truth) == 22 and {d for _x, _y, d in truth} == {0, 8, 12}
+    assert predicted == truth
+
+
+def test_the_pump_rule_is_the_3x2_block_in_front_turned_with_the_pump():
+    assert sw.offshore_pump_water_tiles((0, 0), 0) == [
+        (-1, -1),
+        (0, -1),
+        (1, -1),
+        (-1, -2),
+        (0, -2),
+        (1, -2),
+    ]
+    for direction, (fx, fy) in sw.FACING.items():
+        tiles = set(sw.offshore_pump_water_tiles((10, 20), direction))
+        sx, sy = -fy, fx  # across the facing
+        assert tiles == {
+            (10 + k * fx + j * sx, 20 + k * fy + j * sy) for k in (1, 2) for j in (-1, 0, 1)
+        }
+        assert sw.offshore_pump_can_build(tiles, (10, 20), direction)
+        assert sw.offshore_pump_directions(tiles, (10, 20)) == [direction]
+        # one dry tile anywhere in the block, or a pump standing in water: no
+        assert not any(sw.offshore_pump_can_build(tiles - {t}, (10, 20), direction) for t in tiles)
+        assert not sw.offshore_pump_can_build(tiles | {(10, 20)}, (10, 20), direction)
+    assert not sw.offshore_pump_can_build({(0, -1)}, (0, 0), 2)  # not a direction
+
+
+def test_simworld_refuses_the_pump_the_game_refused_live():
+    """m3-0090-power of the first M3 run: 'Cannot build on Sand'.
+
+    The old planner put the pump on (-36, -24) facing north because the two
+    tiles north of it are water; the game wants all six, and (-35, -25) is
+    sand. One tile over the same lake takes a pump facing west.
+    """
+    _raw, water = pump_truth()
+    assert {(-36, -25), (-36, -26)} <= water and (-35, -25) not in water
+    world = sw.SimWorld(sim_map=sw.SimMap(water=set(water)), inventory={"offshore-pump": 1})
+    world.x, world.y = -31.0, -24.0
+    refused = act(world, "place", entity="offshore-pump", x=-35.5, y=-23.5, direction=0)
+    assert "facing north" in refused and "(-35, -25)" in refused
+    assert world.inventory["offshore-pump"] == 1 and not world.entities
+    assert "to be water" in act(world, "place", entity="offshore-pump", x=-34.5, y=-25.5)
+    assert "placed offshore-pump" in act(
+        world, "place", entity="offshore-pump", x=-34.5, y=-25.5, direction=12
+    )
+
+
+def test_a_turned_boiler_and_engine_occupy_the_turned_footprint():
+    """What the game does with one R press, measured live: a boiler stands 2
+    wide and 3 tall centred on (integer, half); an engine lies 5 wide, 3 tall."""
+    assert GD.entity_size("boiler", 4) == GD.entity_size("boiler", 12) == (2, 3)
+    assert GD.entity_size("boiler", 8) == GD.entity_size("boiler") == (3, 2)
+    assert GD.entity_size("steam-engine", 4) == (5, 3)
+    assert GD.entity_center("boiler", -33, -33, 4) == (-32.0, -31.5)
+    assert GD.entity_center("steam-engine", -32, -29, 4) == (-29.5, -27.5)
+    boiler = sw.footprint(GD, "boiler", -32.0, -31.5, 4)
+    assert sorted(boiler) == [(x, y) for x in (-33, -32) for y in (-33, -32, -31)]
+    assert sorted(sw.footprint(GD, "boiler", -32.0, -31.5, 12)) == sorted(boiler)
+    engine = sw.footprint(GD, "steam-engine", -29.5, -27.5, 4)
+    assert sorted(engine) == [(x, y) for x in range(-32, -27) for y in range(-29, -26)]
+    assert len(sw.footprint(GD, "lab", 1.5, 1.5, 4)) == 9  # square: nothing to turn
+    with pytest.raises(ValueError, match="off its 3x2 grid"):
+        sw.footprint(GD, "boiler", -32.0, -31.5, 0)
+
+    world = sw.SimWorld(
+        sim_map=sw.SimMap(), inventory={"boiler": 1, "steam-engine": 1, "wooden-chest": 2}
+    )
+    world.x, world.y = 4.0, 4.0
+    assert "placed boiler" in act(world, "place", entity="boiler", x=1.0, y=1.5, direction=4)
+    assert world.occupied().keys() == {(x, y) for x in (0, 1) for y in (0, 1, 2)}
+    # (1, 2) is under the turned boiler; (2, 0) would be under an unturned one.
+    assert "boiler already occupies (1, 2)" in act(
+        world, "place", entity="wooden-chest", x=1.5, y=2.5
+    )
+    assert "placed wooden-chest" in act(world, "place", entity="wooden-chest", x=2.5, y=0.5)
+    assert "placed steam-engine" in act(
+        world, "place", entity="steam-engine", x=5.5, y=2.5, direction=4
+    )
+    engine_tiles = {t for t, e in world.occupied().items() if e.name == "steam-engine"}
+    assert engine_tiles == {(x, y) for x in range(3, 8) for y in (1, 2, 3)}
 
 
 def test_rotate_mine_back_and_inventory_recovery():
@@ -317,14 +523,18 @@ def test_steam_chain_makes_900kw_per_engine():
     world = sw.SimWorld(inventory={"offshore-pump": 1, "boiler": 1, "steam-engine": 1, "coal": 50})
     shore = max(sorted(world.map.water))
     clear(world, shore[0], shore[1] - 4, shore[0] + 20, shore[1] + 4)
-    for name, tile in (
-        ("offshore-pump", (shore[0] + 1, shore[1])),
-        ("boiler", (shore[0] + 4, shore[1])),
-        ("steam-engine", (shore[0] + 8, shore[1])),
+    # The lake is west of this shore, so the pump faces west (12), one row in
+    # from the lake's corner where all three tiles in front of it are water.
+    for name, tile, facing in (
+        ("offshore-pump", (shore[0] + 1, shore[1] - 1), 12),
+        ("boiler", (shore[0] + 4, shore[1]), 0),
+        ("steam-engine", (shore[0] + 8, shore[1]), 0),
     ):
         center = GD.entity_center(name, *tile)
         world.x, world.y = center
-        assert "placed" in act(world, "place", entity=name, x=center[0], y=center[1])
+        assert "placed" in act(
+            world, "place", entity=name, x=center[0], y=center[1], direction=facing
+        )
     boiler = GD.entity_center("boiler", shore[0] + 4, shore[1])
     act(world, "insert", x=boiler[0], y=boiler[1], item="coal", count=50)
     world.advance(10)
@@ -334,9 +544,14 @@ def test_steam_chain_makes_900kw_per_engine():
     assert world.power_demand == 0 and world.entity_at(*boiler).fuel["coal"] == 50
 
     # Put a load on it: the demand is served and the coal burn matches it.
+    # The labs are wired (the idealised grid): hand-placed ones this far from
+    # any pole would draw nothing, which test_a_hand_placed_assembler_* covers.
     for i in range(4):
-        world.entities.append(sw.SimEntity(name="lab", x=200.5 + 4 * i, y=200.5))
-    world.research_queue.append("automation")
+        world.entities.append(sw.SimEntity(name="lab", x=200.5 + 4 * i, y=200.5, connected=True))
+    # A tech long enough to keep four labs busy for the whole minute, with
+    # packs: an idle lab only draws its drain.
+    world.research_queue.append("heavy-armor")
+    world.bus["automation-science-pack"] = 100
     world.advance(60)
     assert world.power_demand == pytest.approx(4 * 60_000)
     assert world.power_ratio == 1.0
@@ -677,3 +892,125 @@ def test_hand_craft_reports_the_base_material_it_lacks():
     detail = act(world, "craft", item="inserter", count=5)
     assert "short of" in detail and "plate" in detail
     assert "inserter" not in world.inventory
+
+
+# -- hand-fed assembling machines (the hand-craft policy's assembler cell) ------
+
+
+def cell_world(pole_at=(3.5, 1.5), panel_at=(5.5, 1.5)):
+    """An assembler at (1.5, 1.5), a small pole, and a solar panel on the pole."""
+    world = sw.SimWorld(
+        inventory={"assembling-machine-1": 1, "iron-plate": 400, "copper-plate": 50},
+        researched={"automation", "electronics"},
+    )
+    clear(world, -10, -10, 30, 30)
+    world.x, world.y = 1.5, 5.5
+    act(world, "place", entity="assembling-machine-1", x=1.5, y=1.5)
+    world.entities.append(sw.SimEntity(name="small-electric-pole", x=pole_at[0], y=pole_at[1]))
+    world.entities.append(sw.SimEntity(name="solar-panel", x=panel_at[0], y=panel_at[1]))
+    return world
+
+
+def test_a_hand_placed_assembler_crafts_at_its_speed_when_a_pole_powers_it():
+    world = cell_world()
+    act(world, "set_recipe", x=1.5, y=1.5, recipe="iron-gear-wheel")
+    assert "inserted 100x iron-plate" in act(
+        world, "insert", x=1.5, y=1.5, item="iron-plate", count=100
+    )
+    world.advance(20)
+    machine = world.entity_at(1.5, 1.5)
+    assert world.powered(machine) and machine.status == sw.WORKING
+    # assembling-machine-1 is crafting speed 0.5: a 0.5 s gear takes 1 s, so
+    # 20 s makes 20 gears from 40 plates (a 60 kW panel against 75 kW: ~80%).
+    assert 14 <= machine.outputs["iron-gear-wheel"] <= 20
+    assert "took" in act(world, "take", x=1.5, y=1.5, item="iron-gear-wheel", count=10)
+
+
+def test_a_hand_placed_assembler_without_a_pole_never_runs():
+    world = cell_world(pole_at=(20.5, 20.5))  # the pole covers neither
+    act(world, "set_recipe", x=1.5, y=1.5, recipe="iron-gear-wheel")
+    act(world, "insert", x=1.5, y=1.5, item="iron-plate", count=100)
+    world.advance(30)
+    machine = world.entity_at(1.5, 1.5)
+    assert machine.status == sw.NO_POWER
+    assert "iron-gear-wheel" not in machine.outputs
+    assert world.power_demand == 0
+
+
+def test_a_pole_network_with_no_generator_on_it_powers_nothing():
+    # The pole covers the machine, but the panel is beyond any pole: no power.
+    world = cell_world(pole_at=(3.5, 1.5), panel_at=(25.5, 25.5))
+    act(world, "set_recipe", x=1.5, y=1.5, recipe="iron-gear-wheel")
+    act(world, "insert", x=1.5, y=1.5, item="iron-plate", count=100)
+    world.advance(10)
+    assert world.entity_at(1.5, 1.5).status == sw.NO_POWER
+    # A second pole within wire reach of the first, on the panel, joins them.
+    world.entities.append(sw.SimEntity(name="small-electric-pole", x=10.5, y=1.5))
+    world.entities.append(sw.SimEntity(name="solar-panel", x=12.5, y=1.5))
+    world.advance(10)
+    assert world.entity_at(1.5, 1.5).status == sw.WORKING
+
+
+def test_a_hand_fed_assembler_takes_only_its_ingredients_one_stack_each():
+    world = cell_world()
+    assert "has no recipe" in act(world, "insert", x=1.5, y=1.5, item="iron-plate", count=10)
+    assert world.inventory["iron-plate"] == 400
+    act(world, "set_recipe", x=1.5, y=1.5, recipe="iron-gear-wheel")
+    assert "not an ingredient" in act(world, "insert", x=1.5, y=1.5, item="copper-plate", count=10)
+    # One stack of iron plates (100) goes in; the rest stays in the hand.
+    assert "inserted 100x" in act(world, "insert", x=1.5, y=1.5, item="iron-plate", count=300)
+    assert world.inventory["iron-plate"] == 300
+    assert "slot is full" in act(world, "insert", x=1.5, y=1.5, item="iron-plate", count=5)
+
+
+def test_a_hand_fed_assembler_stops_when_its_output_slot_holds_a_stack():
+    world = cell_world()
+    world.entities.append(sw.SimEntity(name="solar-panel", x=1.5, y=5.5))
+    world.entities.append(sw.SimEntity(name="solar-panel", x=1.5, y=-2.5))
+    act(world, "set_recipe", x=1.5, y=1.5, recipe="copper-cable")
+    machine = world.entity_at(1.5, 1.5)
+    machine.inputs["copper-plate"] = 150.0  # more than one stack's worth of cable
+    world.advance(400)
+    stack = GD.items["copper-cable"]["stack_size"]
+    assert machine.outputs["copper-cable"] == stack
+    assert machine.status == sw.OUTPUT_FULL
+
+
+def test_changing_a_hand_fed_machines_recipe_hands_its_contents_back():
+    world = cell_world()
+    act(world, "set_recipe", x=1.5, y=1.5, recipe="iron-gear-wheel")
+    act(world, "insert", x=1.5, y=1.5, item="iron-plate", count=100)
+    world.advance(4)
+    machine = world.entity_at(1.5, 1.5)
+    made = int(machine.outputs.get("iron-gear-wheel", 0))
+    left = int(machine.inputs["iron-plate"])
+    act(world, "set_recipe", x=1.5, y=1.5, recipe="copper-cable")
+    assert machine.inputs == {} and machine.outputs == {}
+    assert world.inventory["iron-plate"] == 300 + left
+    assert world.inventory.get("iron-gear-wheel", 0) == made
+
+
+def test_an_exactly_loaded_machine_finishes_its_last_craft():
+    world = cell_world()
+    world.entities.append(sw.SimEntity(name="solar-panel", x=1.5, y=5.5))
+    act(world, "set_recipe", x=1.5, y=1.5, recipe="iron-gear-wheel")
+    act(world, "insert", x=1.5, y=1.5, item="iron-plate", count=6)
+    world.advance(60)
+    machine = world.entity_at(1.5, 1.5)
+    assert machine.outputs["iron-gear-wheel"] == 3 and machine.inputs == {}
+
+
+def test_an_idle_machine_draws_only_its_drain():
+    world = cell_world()
+    act(world, "set_recipe", x=1.5, y=1.5, recipe="iron-gear-wheel")
+    world.advance(5)  # a recipe and nothing to make
+    assert world.power_demand == pytest.approx(75_000 * sw.IDLE_DRAIN)
+    act(world, "insert", x=1.5, y=1.5, item="iron-plate", count=100)
+    world.advance(5)
+    assert world.power_demand == pytest.approx(75_000)
+
+
+def test_hand_crafting_time_is_counted():
+    world = sw.SimWorld(inventory={"iron-plate": 20})
+    act(world, "craft", item="iron-gear-wheel", count=10)
+    assert world.hand_craft_seconds == pytest.approx(10 * GD.recipes["iron-gear-wheel"].energy)

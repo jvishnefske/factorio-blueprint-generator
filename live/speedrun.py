@@ -1,5 +1,19 @@
 """The speedrun driver: compile a mission, run it in the simulator or live.
 
+    # THE RUN: no arguments. Creates a fresh map, boots a real game on a
+    # private display, and plays towards a rocket launch under supervision,
+    # with a progress log and a run report in the run directory.
+    python live/speedrun.py
+
+    # FAST MODE (flagged, off by default): the same run at game.speed = N.
+    # Types one console command, so achievements are disabled for that game
+    # and the report says fast: N, pristine: false (live/fastmode.py).
+    python live/speedrun.py --through M3 --fast 8
+
+    # The run is recorded (on by default, --no-video to turn off) to
+    # ~/Videos/factorio-speedrun/<run-id>/: run.mp4, run.srt
+    # and a copy of report.json (live/video.py); only the newest 5 runs are kept.
+
     # what the compiler would do, without touching a game
     python live/speedrun.py compile --through M10 --out /tmp/rocket.json
     python live/speedrun.py describe --mission /tmp/rocket.json
@@ -21,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
 import time
@@ -34,6 +49,7 @@ from factorio_bot import gamedata  # noqa: E402
 from live import compiler as co  # noqa: E402
 from live.engine import Engine  # noqa: E402
 from live.mission import Mission  # noqa: E402
+from live.perf import provenance  # noqa: E402
 from live.simworld import SimMap, SimWorld  # noqa: E402
 
 
@@ -55,7 +71,7 @@ def build_mission(args) -> Mission:
         mission = Mission.load(args.mission)
         log(f"loaded {mission.name}: {len(mission)} steps")
         return mission
-    config = co.Config(labs=args.labs)
+    config = co.Config(labs=args.labs, hand_craft_limit=args.hand_craft_limit)
     mission = co.Compiler(terrain=load_terrain(args), config=config).compile(through=args.through)
     log(f"compiled {mission.name}: {len(mission)} steps")
     for note in mission.meta["notes"]:
@@ -152,7 +168,7 @@ def cmd_live(args) -> int:
     from live.state import State
     from live.ticksensor import TickSensor
 
-    workdir = Path(args.workdir)
+    workdir = Path(args.workdir or "/tmp/fbot-speedrun")
     if workdir.exists() and args.fresh:
         shutil.rmtree(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
@@ -163,7 +179,10 @@ def cmd_live(args) -> int:
 
     mission = build_mission(args)
     session = GameSession(
-        workdir=workdir / "game", save=live_save, display=args.display, fbdir=workdir / "fb"
+        workdir=workdir / "game",
+        save=live_save,
+        display=args.display or ":95",
+        fbdir=workdir / "fb",
     )
     log("booting the game")
     session.start()
@@ -212,9 +231,362 @@ def cmd_live(args) -> int:
             log(f"PRISTINE CHECK FAILED: {exc}")
 
 
+MILESTONE_ORDER = ("M1", "M2", "M3", "M5", "M6", "M7", "M8", "M4", "M9", "M10")
+
+
+def default_workdir(now: float | None = None) -> Path:
+    """A fresh run directory under the user's cache (never ~/.factorio)."""
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+    base = Path(os.environ.get("FBOT_RUNS") or Path.home() / ".cache" / "factorio-bot" / "runs")
+    return base / f"run-{stamp}"
+
+
+class Tee:
+    """A log function that prints and appends to a file, with a wall-clock stamp."""
+
+    def __init__(self, path: Path, echo=print, clock=time.time):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.echo = echo
+        self.clock = clock
+
+    def __call__(self, msg: str) -> None:
+        line = f"{time.strftime('%H:%M:%S', time.localtime(self.clock()))} {msg}"
+        self.echo(line)
+        with self.path.open("a") as fh:
+            fh.write(line + "\n")
+
+
+def compile_furthest(
+    terrain: SimMap, config: co.Config, through: str, say=log
+) -> tuple[Mission, str, str | None]:
+    """Compile through `through`, or as far as this map lets the compiler go.
+
+    Returns (mission, the milestone it reaches, why it stops short or None).
+    A map the compiler cannot plan all the way to the rocket on is reported,
+    loudly and in the run report - the run then plays what *is* planned
+    instead of refusing to start.
+    """
+    order = list(MILESTONE_ORDER)
+    if through not in order:
+        raise co.CompileError(f"unknown milestone {through!r}; known: {order}")
+    wanted = order[: order.index(through) + 1]
+    shortfall = None
+    while wanted:
+        target = wanted[-1]
+        try:
+            mission = co.Compiler(terrain=terrain, config=config).compile(through=target)
+        except (co.CompileError, KeyError, ValueError, IndexError) as exc:
+            shortfall = shortfall or f"{target}: {type(exc).__name__}: {exc}"
+            say(f"cannot compile through {target} on this map: {type(exc).__name__}: {exc}")
+            wanted.pop()
+            continue
+        return mission, target, shortfall
+    raise co.CompileError(f"nothing compiles on this map ({shortfall})")
+
+
+def make_craftable(gd, researched=frozenset()):
+    """`craftable(item, inventory)`: can the character hand craft it right now?"""
+    from factorio_bot import techstate
+
+    def craftable(item: str, inventory: dict[str, int]) -> bool:
+        tech = techstate.TechState(gd=gd, researched=frozenset(researched))
+        try:
+            boot = co.handcraft(gd, tech, {item: 1}, stock=dict(inventory))
+        except co.CompileError:
+            return False
+        return bool(boot.crafts) and not (boot.smelt or boot.mine or boot.missing)
+
+    return craftable
+
+
+def start_recorder(args, workdir: Path, say):
+    """The run's video recorder, started - or None (``--no-video``, or it failed).
+
+    Recording is on by default and can never stop a run: the capture is a
+    separate process, and whatever goes wrong with it is a line in the log.
+    """
+    if getattr(args, "no_video", False):
+        say("[speedrun] --no-video: this run is not recorded")
+        return None
+    try:
+        from live.video import RunRecorder, video_root
+
+        root = Path(args.video_dir) if getattr(args, "video_dir", None) else video_root()
+        recorder = RunRecorder(workdir / "fb" / "Xvfb_screen0", workdir.name, root=root, log=say)
+        return recorder if recorder.start() else None
+    except Exception as exc:  # no video is better than no run
+        say(f"[speedrun] no video for this run: {exc!r}")
+        return None
+
+
+def vision_wanted(args) -> bool:
+    """`--vision-check`, or ``FBOT_VISION_CHECK=1`` in the environment."""
+    return bool(getattr(args, "vision_check", False)) or os.environ.get("FBOT_VISION_CHECK") == "1"
+
+
+def vision_checker(args, grab, out_dir: Path, say):
+    """The OpenCV ground-truth checker, or its do-nothing stand-in.
+
+    Off by default: the run decides and verifies from memory. When asked for
+    it cross-checks memory against the screen and counts what it finds in
+    the run report; when asked for *and OpenCV is not importable* it says so
+    and the run goes on without it - vision is a witness, not a sensor.
+    """
+    from live.visioncheck import make_checker
+
+    wanted = vision_wanted(args)
+    checker = make_checker(wanted, grab, out_dir, log=say)
+    summary = checker.summary()
+    if wanted and not summary.get("enabled"):
+        say(f"[speedrun] vision check asked for but not running: {summary.get('reason')}")
+    elif wanted:
+        say(f"[speedrun] vision check on: disagreements are saved under {out_dir}")
+    return checker
+
+
+def recorder_observer(recorder):
+    """Supervisor events -> the status line burned into the video."""
+    if recorder is None:
+        return None
+    reached: list[str] = []
+
+    def observe(event: str, step, result=None) -> None:
+        if event == "milestone":
+            reached.append(step.milestone)
+        label = step.milestone or "-"
+        if reached:
+            label += f" (reached {reached[-1]})"
+        recorder.status(step=step.describe()[:90], milestone=label)
+
+    return observe
+
+
+def fast_mode(args):
+    """`--fast N` -> a FastMode record, or None: the default, pristine run."""
+    from live.fastmode import FastMode, validate_speed
+
+    speed = validate_speed(getattr(args, "fast", None))
+    return None if speed is None else FastMode(speed)
+
+
+def run_fields(fast, pristine: bool | None) -> dict:
+    """The report's fast-mode fields: ``fast``, ``pristine`` (and the details)."""
+    if fast is not None:
+        return fast.report()  # pristine is False: a console command was typed
+    return {"fast": None, "pristine": pristine}
+
+
+def audit_verdict(fast, audit_error: str | None) -> tuple[bool, str]:
+    """(pristine, log line) from the log audit and the run's mode.
+
+    The audit greps the game's logs, and a GUI game does not log a console
+    command (seen on run-20261212-202530: 80 commands typed, audit clean). So
+    a fast run is never pristine whatever the audit says; the default run
+    types none (tested) and the audit is the check on everything else.
+    """
+    if fast is not None:
+        seen = (
+            f"the log audit found: {audit_error}"
+            if audit_error
+            else ("the log audit cannot see commands typed into a GUI game")
+        )
+        return False, (
+            f"fast mode: not pristine - {fast.commands} console commands typed "
+            f"(game.speed={fast.speed}); {seen}"
+        )
+    if audit_error:
+        return False, f"PRISTINE CHECK FAILED: {audit_error}"
+    return True, "pristine: no console commands in the logs, vanilla + DLC only"
+
+
+def stamp_report(path: Path, fields: dict, say=log) -> None:
+    """Merge `fields` into a report already on disk (the audit runs after it)."""
+    path = Path(path)
+    try:
+        report = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        say(f"[speedrun] could not add {sorted(fields)} to {path}: {exc}")
+        return
+    report.update(fields)
+    path.write_text(json.dumps(report, indent=1))
+
+
+def cmd_run(args) -> int:
+    """The default command: a supervised run from a fresh map towards a launch."""
+    from live.lab import create_save
+    from live.oracle import assert_pristine, dump_map
+    from live.rig import LiveRig
+    from live.supervisor import Supervisor
+
+    workdir = Path(args.workdir) if args.workdir else default_workdir()
+    if workdir.exists() and args.fresh:
+        shutil.rmtree(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    say = Tee(workdir / "run.log")
+    report_path = Path(args.report) if args.report else workdir / "report.json"
+    say(f"[speedrun] run directory {workdir}")
+    say(f"[speedrun] progress log {workdir / 'run.log'}, report {report_path}")
+    fast = fast_mode(args)
+    if fast is not None:
+        say(
+            f"[speedrun] FAST MODE: game.speed={fast.speed} through the console; achievements "
+            "are disabled for this game and the report will say pristine: false"
+        )
+    free_gb = shutil.disk_usage(workdir).free / 1e9
+    if free_gb < 2.0:
+        say(f"[speedrun] only {free_gb:.1f} GB free under {workdir}; refusing to start")
+        return 2
+
+    save = Path(args.save) if args.save else create_save(workdir)
+    live_save = workdir / "game-save.zip"
+    if not live_save.exists():
+        shutil.copyfile(save, live_save)
+
+    mission_path = workdir / "mission.json"
+    map_path = workdir / "map.json"
+    if map_path.exists():
+        map_db = json.loads(map_path.read_text())
+    else:
+        say("[speedrun] reading the map through the oracle (on a copy of the save)")
+        map_db = dump_map(
+            save,
+            workdir / "oracle",
+            radius=args.radius,
+            trees_cap=20000,
+            rocks_cap=2000,
+            water_cap=20000,
+        )
+        map_path.write_text(json.dumps(map_db))
+    terrain = SimMap.from_oracle(map_db)
+
+    recorder = start_recorder(args, workdir, say)
+    rig = LiveRig(workdir, display=args.display, log=say, fast=fast)
+    checker = vision_checker(args, rig.grab, workdir / "vision", say)
+    rig.vision = checker if checker.summary().get("enabled") else None
+    outcome = None
+    plan = {"asked_through": args.through}
+    try:
+        # A resumed run continues the game it was playing, not the fresh map.
+        from live.rig import newest_autosave
+
+        resume_save = newest_autosave(workdir / "game") if mission_path.exists() else None
+        if resume_save is not None:
+            from live.supervisor import rollback_journal
+
+            copy = workdir / "resume-start.zip"
+            shutil.copyfile(resume_save, copy)
+            rolled = rollback_journal(workdir / "journal.jsonl", resume_save.stat().st_mtime)
+            say(f"[speedrun] resuming from {resume_save.name}; {rolled} steps rolled back")
+            rig.boot(copy)
+        else:
+            rig.boot(live_save)
+        if recorder is not None:
+            recorder.follow_tick(lambda: rig.suite.tick.read() if rig.suite else None)
+            if fast is not None:
+                recorder.status(speed=fast.speed)
+
+        if mission_path.exists():
+            mission = Mission.load(mission_path)
+            say(f"[speedrun] resuming {mission.name}: {len(mission)} steps")
+            plan.update(mission.meta.get("plan", {}))
+        else:
+            inventory = rig.state.read_inventory()
+            say(f"[speedrun] starting inventory, from memory: {inventory}")
+            config = co.Config(
+                labs=args.labs,
+                start_inventory=dict(inventory),
+                hand_craft_limit=args.hand_craft_limit,
+            )
+            say(f"[speedrun] compiling the run through {args.through} (minutes for M10)")
+            mission, reached, shortfall = compile_furthest(terrain, config, args.through, say)
+            plan.update(
+                planned_through=reached,
+                plan_shortfall=shortfall,
+                hand_craft_limit_s=config.hand_craft_limit,
+            )
+            mission.meta["plan"] = dict(plan)
+            mission.save(mission_path)
+            say(f"[speedrun] compiled {mission.name}: {len(mission)} steps through {reached}")
+            if mission.meta.get("layout_gaps"):
+                say(
+                    "[speedrun] layout gaps (logistics not routed, will not flow live): "
+                    + ", ".join(mission.meta["layout_gaps"])
+                )
+
+        # Waits, their polls and their timeouts are game time (live/gameclock.py).
+        engine = Engine(
+            rig.backend,
+            journal=workdir / "journal.jsonl",
+            log=say,
+            clock=rig.clock.game,
+            sleep=rig.clock.sleep_game,
+        )
+
+        def extra() -> dict:
+            progress = getattr(rig.research, "progress", None) or {}
+            return {
+                **provenance(args),
+                "plan": plan,
+                "workdir": str(workdir),
+                "game_state": {
+                    "source": "newest autosave, read through the oracle on a copy",
+                    "ticks": progress.get("ticks"),
+                    "researched": progress.get("researched"),
+                    "researching": progress.get("current"),
+                    "rockets_launched": progress.get("rockets_launched"),
+                    "finished": progress.get("finished"),
+                },
+                "game_boots": rig.boots,
+                "gui_state_source": getattr(rig.gui, "source", None),
+                "vision_check": checker.summary(),
+                "clock": rig.clock.describe(),
+                **run_fields(fast, None),
+            }
+
+        supervisor = Supervisor(
+            engine,
+            mission,
+            suite=rig.suite,
+            rig=rig,
+            craftable=make_craftable(gamedata.load()),
+            report_path=report_path,
+            extra=extra,
+            observer=recorder_observer(recorder),
+            log=say,
+        )
+        outcome = supervisor.run(resume=True)
+        say(f"[speedrun] {outcome.summary()}")
+    except KeyboardInterrupt:
+        say(f"[speedrun] interrupted; the report so far is in {report_path}")
+        return 130
+    finally:
+        rig.close()
+        audit_error = None
+        try:
+            assert_pristine(workdir / "game")
+        except Exception as exc:  # the audit result belongs in the log either way
+            audit_error = str(exc)
+        pristine, line = audit_verdict(fast, audit_error)
+        say(f"[speedrun] {line}")
+        if report_path.exists():
+            stamp_report(report_path, run_fields(fast, pristine), say)
+        if recorder is not None:
+            recorder.stop()
+            recorder.finish(report_path)
+    say(f"[speedrun] report written to {report_path}")
+    return 0 if outcome is not None and outcome.launched else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("command", choices=("compile", "describe", "sim", "live"))
+    ap.add_argument(
+        "command",
+        nargs="?",
+        default="run",
+        choices=("run", "compile", "describe", "sim", "live"),
+        help="default: run (fresh map, real game, supervised, towards a rocket launch)",
+    )
     ap.add_argument("--through", default="M10", help="last milestone to compile (M1..M10)")
     ap.add_argument("--mission", help="run a saved mission json instead of compiling")
     ap.add_argument("--out", help="write the compiled mission here")
@@ -223,17 +595,56 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--oracle", help="oracle dump json to compile against a real map")
     ap.add_argument("--seed", type=int, default=424242, help="model-map seed")
     ap.add_argument("--labs", type=int, default=12, help="lab fleet size to plan for")
+    ap.add_argument(
+        "--hand-craft-limit",
+        type=float,
+        default=co.Config.hand_craft_limit,
+        metavar="S",
+        help="after automation, hand-craft a shopping item only if it takes <= S seconds; "
+        "longer ones are made in an assembler cell (default %(default)s)",
+    )
+    ap.add_argument(
+        "--no-hand-craft-limit",
+        dest="hand_craft_limit",
+        action="store_const",
+        const=None,
+        help="hand-craft everything, as before the policy",
+    )
     ap.add_argument("--resume", action="store_true", help="skip steps a journal already verified")
     ap.add_argument("--verbose", action="store_true")
     # live-only
-    ap.add_argument("--workdir", default="/tmp/fbot-speedrun")
+    ap.add_argument("--workdir", help="run directory (default: a new one under the user cache)")
+    ap.add_argument("--radius", type=int, default=300, help="tiles of map the oracle reads")
     ap.add_argument("--save", help="save file to play (default: a fresh deterministic map)")
-    ap.add_argument("--display", default=":95")
+    ap.add_argument("--display", help="X display for the private Xvfb (default: a free one)")
     ap.add_argument("--fresh", action="store_true", help="wipe the workdir first")
     ap.add_argument("--mover", action="store_true", help="use the tick-exact mover for walking")
     ap.add_argument("--research", action="store_true", help="read research from autosaves")
+    ap.add_argument("--no-video", action="store_true", help="do not record the run")
+    ap.add_argument(
+        "--vision-check",
+        action="store_true",
+        help="cross-check memory against the screen with OpenCV (also FBOT_VISION_CHECK=1)",
+    )
+    ap.add_argument("--video-dir", help="where run videos go (default ~/Videos/factorio-speedrun)")
+    ap.add_argument(
+        "--fast",
+        type=int,
+        default=None,
+        metavar="N",
+        help="FAST MODE (run only): game.speed=N via the console; disables achievements, "
+        "the report says pristine: false. Default: off, no console command",
+    )
     args = ap.parse_args(argv)
+    if args.fast is not None and args.command != "run":
+        ap.error("--fast is only for the run command")
+    if args.fast is not None:
+        try:
+            fast_mode(args)
+        except ValueError as exc:
+            ap.error(str(exc))
     return {
+        "run": cmd_run,
         "compile": cmd_compile,
         "describe": cmd_describe,
         "sim": cmd_sim,
