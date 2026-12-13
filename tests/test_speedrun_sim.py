@@ -94,3 +94,20 @@ def test_m10_launches_a_rocket():
     silo = next(e for e in world.entities if e.name == "rocket-silo")
     assert silo.recipe == "rocket-part"
     assert world.production.get("rocket-part", 0) >= 50
+
+
+@pytest.mark.slow
+def test_the_lp_build_order_launches_a_rocket_sooner_than_the_default():
+    """--planner lp on the model map: every step verified, a rocket launched,
+    and before the default compiler's 61538 s (live/PROGRESS.md, session 7:
+    the LP plan launched at 48544 s on the same map)."""
+    from live.buildorder import PlannedCompiler
+
+    mission = PlannedCompiler(terrain=SimMap.nauvis_like(), gd=GD).compile(through="M10")
+    world = SimWorld(gd=GD, sim_map=SimMap.nauvis_like())
+    engine = Engine(world, log=lambda *_: None, clock=lambda: world.time, sleep=world.advance)
+    report = engine.run(mission)
+    failures = [r.step_id for r in report.results if r.status not in ("verified", "skipped")]
+    assert not failures, failures
+    assert world.rockets_launched >= 1
+    assert world.time < 61538
