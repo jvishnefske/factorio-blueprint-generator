@@ -424,11 +424,26 @@ class SimWorld:
         # ids of hand-placed electric consumers a live pole network covers,
         # recomputed when an advance starts (entities only change in actions).
         self._grid: set[int] = set()
+        # Pure per-name lookups, memoised: the factory loop asks them millions
+        # of times per run (profiled: half the wall time of an M5 run).
+        self._machine_cache: dict[str, tuple | None] = {}
+        self._consumer_cache: dict[str, bool] = {}
+        self._load_cache: dict[str, tuple[str | None, float]] = {}
+        self._footprint_cache: dict[tuple, list[tuple[int, int]]] = {}
+        # Tile -> entity while an advance runs (only ghosts change then).
+        self._occupied_cache: dict[tuple[int, int], SimEntity] | None = None
 
     # -- helpers ----------------------------------------------------------
 
     def _machine(self, name: str):
         """Crafting-machine data for a name, including the silo."""
+        try:
+            return self._machine_cache[name]
+        except KeyError:
+            spec = self._machine_cache[name] = self._machine_spec(name)
+            return spec
+
+    def _machine_spec(self, name: str):
         machine = self.gd.machines.get(name)
         if machine is not None:
             return machine.categories, machine.speed, machine.energy, machine.energy_usage
@@ -448,23 +463,59 @@ class SimWorld:
         hits = [e for e in self.entities if math.hypot(e.x - x, e.y - y) <= tol]
         return min(hits, key=lambda e: math.hypot(e.x - x, e.y - y)) if hits else None
 
+    def _footprint(self, ent: SimEntity) -> list[tuple[int, int]]:
+        key = (ent.name, ent.x, ent.y, ent.direction)
+        tiles = self._footprint_cache.get(key)
+        if tiles is None:
+            tiles = self._footprint_cache[key] = footprint(
+                self.gd, ent.name, ent.x, ent.y, ent.direction
+            )
+        return tiles
+
     def occupied(self) -> dict[tuple[int, int], SimEntity]:
+        if self._occupied_cache is not None:
+            return self._occupied_cache
         taken: dict[tuple[int, int], SimEntity] = {}
         for ent in self.entities:
             if ent.ghost:
                 continue
-            for tile in footprint(self.gd, ent.name, ent.x, ent.y, ent.direction):
+            for tile in self._footprint(ent):
                 taken[tile] = ent
         return taken
 
     def electric_consumer(self, ent: SimEntity) -> bool:
         """Does this entity run on electricity (and so need the grid)?"""
-        spec = self._machine(ent.name)
+        try:
+            return self._consumer_cache[ent.name]
+        except KeyError:
+            out = self._consumer_cache[ent.name] = self._electric_consumer(ent.name)
+            return out
+
+    def _load_spec(self, name: str) -> tuple[str | None, float]:
+        """(kind, watts) of an electric consumer by name; (None, 0) otherwise."""
+        try:
+            return self._load_cache[name]
+        except KeyError:
+            pass
+        spec = self._machine(name)
+        out: tuple[str | None, float] = (None, 0.0)
+        if spec is not None:
+            if spec[2] == "electric":
+                out = ("machine", spec[3])
+        elif name in self.gd.labs:
+            out = ("lab", self.gd.labs[name]["energy_usage"])
+        elif name in self.gd.drills and self.gd.drills[name]["energy"] == "electric":
+            out = ("drill", self.gd.drills[name]["energy_usage"])
+        self._load_cache[name] = out
+        return out
+
+    def _electric_consumer(self, name: str) -> bool:
+        spec = self._machine(name)
         if spec is not None:
             return spec[2] == "electric"
-        if ent.name in self.gd.labs:
+        if name in self.gd.labs:
             return True
-        drill = self.gd.drills.get(ent.name)
+        drill = self.gd.drills.get(name)
         return drill is not None and drill["energy"] == "electric"
 
     def powered(self, ent: SimEntity) -> bool:
@@ -514,7 +565,7 @@ class SimWorld:
             area = self.gd.poles[pole.name]["supply_area"]
             return any(
                 abs(tx + 0.5 - pole.x) <= area and abs(ty + 0.5 - pole.y) <= area
-                for tx, ty in footprint(self.gd, ent.name, ent.x, ent.y, ent.direction)
+                for tx, ty in self._footprint(ent)
             )
 
         sources = [
@@ -645,8 +696,13 @@ class SimWorld:
         steps = max(1, min(self.max_substeps, int(math.ceil(seconds / self.min_dt))))
         dt = seconds / steps
         self._grid = self.pole_covered()
-        for _ in range(steps):
-            self._step(dt)
+        self._occupied_cache = None
+        self._occupied_cache = self.occupied()
+        try:
+            for _ in range(steps):
+                self._step(dt)
+        finally:
+            self._occupied_cache = None
         self.time += seconds
         self.check_triggers()
 
@@ -705,11 +761,14 @@ class SimWorld:
     def _run_power(self, dt: float) -> None:
         """Serve the electric load: solar first, then as much steam as needed."""
         demand = 0.0
+        researching = bool(self.research_queue)
         for ent in self.entities:
             if ent.ghost:
                 continue
-            spec = self._machine(ent.name)
-            if self.electric_consumer(ent) and not self.powered(ent):
+            kind, usage = self._load_spec(ent.name)
+            if kind is None:
+                continue  # draws no electricity at all
+            if not ent.connected and id(ent) not in self._grid:
                 continue  # off the grid: draws nothing (and runs at nothing)
             # A hand-placed machine that is working (or would be, but for
             # power) draws its full usage; an idle one only the drain.
@@ -719,12 +778,14 @@ class SimWorld:
             # inserters are what the model folds into them, and those run.
             idle = not ent.connected and ent.status not in (WORKING, NO_POWER)
             load = IDLE_DRAIN if idle else 1.0
-            if spec is not None and spec[2] == "electric" and ent.recipe:
-                demand += spec[3] * load
-            elif ent.name in self.gd.labs and self.research_queue:
-                demand += self.gd.labs[ent.name]["energy_usage"] * load
-            elif ent.name in self.gd.drills and self.gd.drills[ent.name]["energy"] == "electric":
-                demand += self.gd.drills[ent.name]["energy_usage"] * load
+            if kind == "machine":
+                if ent.recipe:
+                    demand += usage * load
+            elif kind == "lab":
+                if researching:
+                    demand += usage * load
+            else:
+                demand += usage * load
 
         free = 0.0  # solar costs nothing to run, so it always runs
         generators = []
@@ -794,11 +855,14 @@ class SimWorld:
             self._ghost_credit -= 1.0
             built += 1
         if built:
+            # A built ghost now takes up ground.
+            self._occupied_cache = None
+            self._occupied_cache = self.occupied()
             self.log(f"[sim] construction bots built {built} ghosts")
 
     def _run_drill(self, ent: SimEntity, dt: float) -> None:
         drill = self.gd.drills[ent.name]
-        tiles = footprint(self.gd, ent.name, ent.x, ent.y, ent.direction)
+        tiles = self._footprint(ent)
         resource = next((self.map.resource_at(t) for t in tiles if self.map.resource_at(t)), None)
         if resource is None:
             ent.status = NO_RESOURCE
