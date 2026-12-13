@@ -7,6 +7,7 @@ dependencies = []
 
 [project.optional-dependencies]
 lp = ["scipy>=1.11"]
+rx = ["reactivex==4.1.0"]
 
 [project.scripts]
 factorio-bot = "factorio_bot.cli:main"
