@@ -366,7 +366,17 @@ class SpeedConsole:
 
 @pytest.mark.parametrize(
     ("ups", "speed", "want"),
-    [(60, 1, True), (75, 1, True), (0, 1, False), (480, 1, False), (480, 8, True), (60, 8, False)],
+    [
+        (60, 1, True),
+        (75, 1, True),
+        (0, 1, False),
+        (480, 1, False),
+        (480, 8, True),
+        (60, 8, False),
+        (150, 10, True),  # a starved host: the command ran, the game cannot keep up
+        (95, 2, True),
+        (85, 2, False),
+    ],
 )
 def test_at_speed_reads_a_speed_change_either_way(ups, speed, want):
     assert fastmode.at_speed(ups, speed) is want
@@ -474,3 +484,67 @@ def test_a_speed_switch_inside_a_run_settles_briefly_and_lets_the_measurement_ch
     )
     assert slept == [fastmode.CONSOLE_OPEN_S, fastmode.TYPE_SETTLE_S, fastmode.SWITCH_SETTLE_S]
     assert fastmode.SWITCH_SETTLE_S < fastmode.COMMAND_SETTLE_S
+
+
+def test_a_stalled_first_window_is_measured_again_before_the_command_is_resent():
+    console = SpeedConsole(speed=1)
+    readings = iter([30.0, 600.0])  # an autosave stalls the first window
+    ups, sent = fastmode.switch_speed(
+        console, Tick(), 10, measure=lambda tick, s: next(readings), sleep=quiet, log=quiet
+    )
+    assert (ups, sent) == (600.0, 1) and console.typed == ["/c game.speed=10"]
+
+
+def test_a_lenient_switch_that_never_confirms_logs_and_goes_on():
+    console = SpeedConsole(speed=1, ignore=99)
+    logs = []
+    ups, sent = fastmode.switch_speed(
+        console, Tick(), 10, measure=console.measure, sleep=quiet, log=logs.append, strict=False
+    )
+    assert (ups, sent) == (60.0, fastmode.SPEED_TRIES)
+    assert "not confirmed" in logs[-1] and "going on" in logs[-1]
+
+
+def test_slowed_never_raises_after_the_block_has_acted():
+    """Restoring the speed is lenient: a raise there made the engine retry the
+    step and feed the coal twice (run-20261212-204422, m2-0052-insert)."""
+
+    class Starved(SpeedConsole):
+        def type_text(self, text):
+            super().type_text(text)
+            if text.endswith("=10"):
+                self.ignore = 99  # the restore is never seen
+
+    console = Starved(speed=10)
+    seen, ran = [], []
+    with fastmode.slowed(
+        FastMode(10),
+        console,
+        Tick(),
+        lambda speed, ups: seen.append((speed, ups)),
+        log=quiet,
+        measure=console.measure,
+        sleep=quiet,
+    ):
+        ran.append("drop")
+    assert ran == ["drop"]
+    assert seen[0] == (1, 60.0) and seen[-1][0] == 10  # the run goes on at its speed
+
+
+def test_slowed_raises_before_the_block_when_it_cannot_slow_down():
+    console = SpeedConsole(speed=10, ignore=99)
+    ran = []
+    with (
+        pytest.raises(FastModeError),
+        fastmode.slowed(
+            FastMode(10),
+            console,
+            Tick(),
+            lambda *_: None,
+            log=quiet,
+            measure=console.measure,
+            sleep=quiet,
+        ),
+    ):
+        ran.append("drop")
+    assert ran == []

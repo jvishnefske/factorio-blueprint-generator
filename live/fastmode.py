@@ -150,10 +150,16 @@ def set_game_speed(
 
 
 def at_speed(ups: float, speed: int) -> bool:
-    """Is a game measured at `ups` running at `speed` (up or down)?"""
+    """Has a speed change between 1 and `speed` taken effect?
+
+    Inside a run the game is only ever at 1 or at N, so the question is which
+    side of 1.5x it is on - not whether the host lets it reach 60·N. On a
+    host whose other jobs took 14 of 20 cores (run-20261212-204422), speed 10
+    measured 121-162 UPS right after the command had run.
+    """
     if speed <= 1:
         return 0 < ups <= TICKS_PER_SECOND * 1.5
-    return reached(ups, speed)
+    return ups > TICKS_PER_SECOND * 1.5
 
 
 def switch_speed(
@@ -164,20 +170,31 @@ def switch_speed(
     measure=measure_ups,
     sleep=time.sleep,
     log=print,
+    strict: bool = True,
 ) -> tuple[float, int]:
     """Change the speed of a game that already took a ``/c`` (no confirmation).
 
-    Returns (measured UPS, commands sent); :class:`FastModeError` if the
-    game never shows the new speed.
+    After each command the rate is measured, and measured once more over a
+    longer window before the command is sent again (an autosave stalls the
+    game for a moment). Returns (measured UPS, commands sent). When the game
+    never shows the new speed: :class:`FastModeError` if `strict`, else a
+    log line and the last measurement (the command is idempotent and the
+    clocks run on ticks whatever the rate).
     """
     ups = 0.0
     for sent in range(1, tries + 1):
         console_command(session, speed_command(speed), sleep=sleep, settle=SWITCH_SETTLE_S)
-        ups = measure(tick, SWITCH_MEASURE_S)
-        if at_speed(ups, speed):
-            return ups, sent
+        for window in (SWITCH_MEASURE_S, 2 * SWITCH_MEASURE_S):
+            ups = measure(tick, window)
+            if at_speed(ups, speed):
+                return ups, sent
         log(f"[fast] {speed_command(speed)!r} ({sent}): the game runs at {ups:.0f} UPS")
-    raise FastModeError(f"game speed {speed} not reached after {tries} commands ({ups:.0f} UPS)")
+    if strict:
+        raise FastModeError(
+            f"game speed {speed} not reached after {tries} commands ({ups:.0f} UPS)"
+        )
+    log(f"[fast] speed {speed} not confirmed after {tries} commands ({ups:.0f} UPS); going on")
+    return ups, tries
 
 
 @contextmanager
@@ -187,6 +204,11 @@ def slowed(fast: FastMode | None, session, tick, on_speed, log=print, **kw):
     `on_speed(speed, ups)` is told every change, so the clocks, the mover and
     the sensors follow. The default run (`fast` None) sends nothing and the
     block runs as it is.
+
+    Slowing down must be confirmed (it raises before the block has done
+    anything). Speeding up again never raises: the block has already acted -
+    pressed the drop key - and a raise here made the engine retry the step
+    and feed the coal twice (run-20261212-204422, m2-0052).
     """
     if fast is None:
         yield
@@ -198,7 +220,7 @@ def slowed(fast: FastMode | None, session, tick, on_speed, log=print, **kw):
     try:
         yield
     finally:
-        ups, sent = switch_speed(session, tick, fast.speed, log=log, **kw)
+        ups, sent = switch_speed(session, tick, fast.speed, log=log, strict=False, **kw)
         fast.commands += sent
         on_speed(fast.speed, ups)
 
