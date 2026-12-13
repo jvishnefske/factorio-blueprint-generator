@@ -21,6 +21,10 @@ nothing hardcoded):
 - burner fuel accounting in joules, per entity, from the item's fuel value;
 - crafting machines and furnaces at ``speed / recipe.energy`` crafts/sec,
   including a furnace adopting a smelting recipe when ore is inserted;
+- a hand-fed assembling machine the way the game treats one: it takes only
+  its recipe's ingredients (none without a recipe), one stack of each by
+  hand, stops when its output slot holds a stack, and hands its contents back
+  when its recipe is changed;
 - the steam chain: offshore pump -> water, boiler burns fuel -> steam,
   steam engine -> watts, with electric machines scaled by supply/demand;
 - labs consuming the real science packs and advancing the real research costs;
@@ -34,8 +38,12 @@ What is deliberately idealised, and why it is still useful:
   "bus") and one pool per fluid. So this checks a plan's *resource and tech
   coherence and its rates*, never its belt layout. Hand-placed entities are
   not connected and must be hand-fed, which is exactly what M2/M3 do.
-- **One electric network.** Pole coverage is ignored; an electric machine runs
-  at ``min(1, capacity/demand)``.
+- **One electric network for the wired factory.** A ``connected`` entity is
+  on the grid wherever it stands; an electric machine runs at
+  ``min(1, capacity/demand)``. A *hand-placed* (unconnected) electric
+  consumer - the M3 lab, an assembler cell - is powered only where the game
+  would power it: inside the supply area of a pole whose wire network
+  reaches a generator (or a connected pole).
 - **Continuous rates.** Machines are integrated over sub-steps rather than
   per-tick, so timings are plan-accurate, not tick-accurate.
 
@@ -407,6 +415,12 @@ class SimWorld:
         self.built: set[str] = set()
         self._ghost_credit = 0.0
         self._unlocked_cache: tuple[frozenset[str], set[str]] | None = None
+        # Seconds the character spent hand crafting (the hand-craft policy's
+        # yardstick; live/compiler.Config.hand_craft_limit).
+        self.hand_craft_seconds = 0.0
+        # ids of hand-placed electric consumers a live pole network covers,
+        # recomputed when an advance starts (entities only change in actions).
+        self._grid: set[int] = set()
 
     # -- helpers ----------------------------------------------------------
 
@@ -439,6 +453,90 @@ class SimWorld:
             for tile in footprint(self.gd, ent.name, ent.x, ent.y, ent.direction):
                 taken[tile] = ent
         return taken
+
+    def electric_consumer(self, ent: SimEntity) -> bool:
+        """Does this entity run on electricity (and so need the grid)?"""
+        spec = self._machine(ent.name)
+        if spec is not None:
+            return spec[2] == "electric"
+        if ent.name in self.gd.labs:
+            return True
+        drill = self.gd.drills.get(ent.name)
+        return drill is not None and drill["energy"] == "electric"
+
+    def powered(self, ent: SimEntity) -> bool:
+        """Is this electric consumer on a live network?
+
+        Wired (connected) entities are on the idealised grid. A hand-placed
+        one needs a pole: placing an assembler where no pole reaches is
+        allowed by the game, it just never runs.
+        """
+        return ent.connected or id(ent) in self._grid
+
+    def pole_covered(self) -> set[int]:
+        """ids of hand-placed electric consumers inside a live pole's supply area.
+
+        Poles join when they are within both their wire reaches; a network is
+        live when one of its poles covers a generator (or solar panel) or is
+        itself part of the wired factory. An entity is covered when one of its
+        tiles has its centre within the pole's supply distance (the 5x5 square
+        of a small pole), which is the rule tests/test_realmap.py checks the
+        first steam plant against.
+        """
+        poles = [e for e in self.entities if not e.ghost and e.name in self.gd.poles]
+        consumers = [
+            e
+            for e in self.entities
+            if not e.ghost and not e.connected and self.electric_consumer(e)
+        ]
+        if not poles or not consumers:
+            return set()
+        parent = list(range(len(poles)))
+
+        def find(i: int) -> int:
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        for i, a in enumerate(poles):
+            reach_a = self.gd.poles[a.name]["wire_reach"]
+            for j in range(i + 1, len(poles)):
+                b = poles[j]
+                reach = min(reach_a, self.gd.poles[b.name]["wire_reach"])
+                if math.hypot(a.x - b.x, a.y - b.y) <= reach + 1e-9:
+                    parent[find(i)] = find(j)
+
+        def covers(pole: SimEntity, ent: SimEntity) -> bool:
+            area = self.gd.poles[pole.name]["supply_area"]
+            return any(
+                abs(tx + 0.5 - pole.x) <= area and abs(ty + 0.5 - pole.y) <= area
+                for tx, ty in footprint(self.gd, ent.name, ent.x, ent.y, ent.direction)
+            )
+
+        sources = [
+            e
+            for e in self.entities
+            if not e.ghost and (e.name in self.gd.generators or e.name in self.gd.solar_panels)
+        ]
+        live = {
+            find(i)
+            for i, pole in enumerate(poles)
+            if pole.connected or any(covers(pole, src) for src in sources)
+        }
+        return {
+            id(ent)
+            for ent in consumers
+            if any(find(i) in live and covers(pole, ent) for i, pole in enumerate(poles))
+        }
+
+    def hand_fed_assembler(self, ent: SimEntity) -> bool:
+        """A hand-placed assembling machine (not a furnace, not wired)."""
+        machine = self.gd.machines.get(ent.name)
+        return not ent.connected and machine is not None and machine.kind == "assembling-machine"
+
+    def stack_size(self, item: str) -> int:
+        return int(self.gd.items.get(item, {}).get("stack_size", 50))
 
     def container_slots(self, name: str) -> int:
         info = self.gd.entities.get(name)
@@ -543,6 +641,7 @@ class SimWorld:
             return
         steps = max(1, min(self.max_substeps, int(math.ceil(seconds / self.min_dt))))
         dt = seconds / steps
+        self._grid = self.pole_covered()
         for _ in range(steps):
             self._step(dt)
         self.time += seconds
@@ -607,6 +706,8 @@ class SimWorld:
             if ent.ghost:
                 continue
             spec = self._machine(ent.name)
+            if self.electric_consumer(ent) and not self.powered(ent):
+                continue  # off the grid: draws nothing (and runs at nothing)
             if spec is not None and spec[2] == "electric" and ent.recipe:
                 demand += spec[3]
             elif ent.name in self.gd.labs and self.research_queue:
@@ -702,7 +803,7 @@ class SimWorld:
                 ent.status = NO_FUEL
                 return
         else:
-            ratio = self.power_ratio
+            ratio = self.power_ratio if self.powered(ent) else 0.0
             if ratio <= 1e-9:
                 ent.status = NO_POWER
                 return
@@ -802,7 +903,7 @@ class SimWorld:
             ent.status = NO_RECIPE
             return
         recipe = self.gd.recipes[ent.recipe]
-        if energy_kind == "electric" and self.power_ratio <= 1e-9:
+        if energy_kind == "electric" and (self.power_ratio <= 1e-9 or not self.powered(ent)):
             # Checked before anything else so the diagnosis is the real cause:
             # with no power the inserters do not run either, and the machine
             # would otherwise report an empty input buffer.
@@ -823,6 +924,15 @@ class SimWorld:
             ent.status = NO_INGREDIENTS
             return
         if self._backed_up(ent, recipe.results):
+            ent.status = OUTPUT_FULL
+            return
+        if self.hand_fed_assembler(ent) and any(
+            ent.outputs.get(res.name, 0.0) + res.amount > self.stack_size(res.name)
+            for res in recipe.results
+            if not self.gd.is_fluid(res.name)
+        ):
+            # The result slot is one stack: a hand-fed machine nobody empties
+            # stops there.
             ent.status = OUTPUT_FULL
             return
         wanted = speed / recipe.energy * dt
@@ -869,7 +979,7 @@ class SimWorld:
             return
         lab = self.gd.labs[ent.name]
         self._refill(ent, [(pack, amount) for pack, amount in tech.unit_ingredients], dt)
-        ratio = self.power_ratio
+        ratio = self.power_ratio if self.powered(ent) else 0.0
         if ratio <= 1e-9:
             ent.status = NO_POWER
             return
@@ -1068,7 +1178,9 @@ class SimWorld:
             got = int(res.amount * crafts)
             self.inventory[res.name] = self.inventory.get(res.name, 0) + got
             self.production[res.name] = self.production.get(res.name, 0.0) + got
-        self.advance(crafts * recipe.energy / CHARACTER_CRAFTING_SPEED)
+        seconds = crafts * recipe.energy / CHARACTER_CRAFTING_SPEED
+        self.hand_craft_seconds += seconds
+        self.advance(seconds)
         return None
 
     def do_mine_resource(self, step: Step) -> str:
@@ -1201,6 +1313,19 @@ class SimWorld:
             return f"no {item} in the inventory"
         count = int(step.params.get("count") or have)
         count = min(count, have)
+        if self.hand_fed_assembler(ent):
+            # The game's rules for a hand-fed assembler: nothing goes in
+            # before it has a recipe, only that recipe's ingredients go in,
+            # and each ingredient slot takes one stack.
+            if not ent.recipe:
+                return f"{ent.name} has no recipe; it accepts nothing"
+            ingredients = {i.name for i in self.gd.recipes[ent.recipe].ingredients}
+            if item not in ingredients:
+                return f"{item} is not an ingredient of {ent.recipe}"
+            room = self.stack_size(item) - int(ent.inputs.get(item, 0.0))
+            if room <= 0:
+                return f"{ent.name}'s {item} slot is full"
+            count = min(count, room)
         self._spend(item, count)
         if ent.connected and self.is_container(ent.name):
             self.bus[item] = self.bus.get(item, 0.0) + count
@@ -1265,6 +1390,16 @@ class SimWorld:
             return f"{ent.name} cannot craft {recipe!r}"
         if recipe not in self._unlocked_recipes():
             return f"{recipe!r} is not unlocked yet"
+        if ent.recipe != recipe and not ent.connected:
+            # Changing a machine's recipe hands its ingredients and products
+            # back to the player (this model only consumes ingredients when a
+            # craft completes, so a half-done craft's are still in `inputs`).
+            for pool in (ent.inputs, ent.outputs):
+                for name, amount in pool.items():
+                    if not self.gd.is_fluid(name) and int(amount) > 0:
+                        self.inventory[name] = self.inventory.get(name, 0) + int(amount)
+                pool.clear()
+            ent.progress = 0.0
         ent.recipe = recipe
         self.advance(0.4)
         return f"{ent.name} set to {recipe}"

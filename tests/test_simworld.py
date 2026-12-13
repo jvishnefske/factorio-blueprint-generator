@@ -544,8 +544,10 @@ def test_steam_chain_makes_900kw_per_engine():
     assert world.power_demand == 0 and world.entity_at(*boiler).fuel["coal"] == 50
 
     # Put a load on it: the demand is served and the coal burn matches it.
+    # The labs are wired (the idealised grid): hand-placed ones this far from
+    # any pole would draw nothing, which test_a_hand_placed_assembler_* covers.
     for i in range(4):
-        world.entities.append(sw.SimEntity(name="lab", x=200.5 + 4 * i, y=200.5))
+        world.entities.append(sw.SimEntity(name="lab", x=200.5 + 4 * i, y=200.5, connected=True))
     world.research_queue.append("automation")
     world.advance(60)
     assert world.power_demand == pytest.approx(4 * 60_000)
@@ -887,3 +889,105 @@ def test_hand_craft_reports_the_base_material_it_lacks():
     detail = act(world, "craft", item="inserter", count=5)
     assert "short of" in detail and "plate" in detail
     assert "inserter" not in world.inventory
+
+
+# -- hand-fed assembling machines (the hand-craft policy's assembler cell) ------
+
+
+def cell_world(pole_at=(3.5, 1.5), panel_at=(5.5, 1.5)):
+    """An assembler at (1.5, 1.5), a small pole, and a solar panel on the pole."""
+    world = sw.SimWorld(
+        inventory={"assembling-machine-1": 1, "iron-plate": 400, "copper-plate": 50},
+        researched={"automation", "electronics"},
+    )
+    clear(world, -10, -10, 30, 30)
+    world.x, world.y = 1.5, 5.5
+    act(world, "place", entity="assembling-machine-1", x=1.5, y=1.5)
+    world.entities.append(sw.SimEntity(name="small-electric-pole", x=pole_at[0], y=pole_at[1]))
+    world.entities.append(sw.SimEntity(name="solar-panel", x=panel_at[0], y=panel_at[1]))
+    return world
+
+
+def test_a_hand_placed_assembler_crafts_at_its_speed_when_a_pole_powers_it():
+    world = cell_world()
+    act(world, "set_recipe", x=1.5, y=1.5, recipe="iron-gear-wheel")
+    assert "inserted 100x iron-plate" in act(
+        world, "insert", x=1.5, y=1.5, item="iron-plate", count=100
+    )
+    world.advance(20)
+    machine = world.entity_at(1.5, 1.5)
+    assert world.powered(machine) and machine.status == sw.WORKING
+    # assembling-machine-1 is crafting speed 0.5: a 0.5 s gear takes 1 s, so
+    # 20 s makes 20 gears from 40 plates (a 60 kW panel against 75 kW: ~80%).
+    assert 14 <= machine.outputs["iron-gear-wheel"] <= 20
+    assert "took" in act(world, "take", x=1.5, y=1.5, item="iron-gear-wheel", count=10)
+
+
+def test_a_hand_placed_assembler_without_a_pole_never_runs():
+    world = cell_world(pole_at=(20.5, 20.5))  # the pole covers neither
+    act(world, "set_recipe", x=1.5, y=1.5, recipe="iron-gear-wheel")
+    act(world, "insert", x=1.5, y=1.5, item="iron-plate", count=100)
+    world.advance(30)
+    machine = world.entity_at(1.5, 1.5)
+    assert machine.status == sw.NO_POWER
+    assert "iron-gear-wheel" not in machine.outputs
+    assert world.power_demand == 0
+
+
+def test_a_pole_network_with_no_generator_on_it_powers_nothing():
+    # The pole covers the machine, but the panel is beyond any pole: no power.
+    world = cell_world(pole_at=(3.5, 1.5), panel_at=(25.5, 25.5))
+    act(world, "set_recipe", x=1.5, y=1.5, recipe="iron-gear-wheel")
+    act(world, "insert", x=1.5, y=1.5, item="iron-plate", count=100)
+    world.advance(10)
+    assert world.entity_at(1.5, 1.5).status == sw.NO_POWER
+    # A second pole within wire reach of the first, on the panel, joins them.
+    world.entities.append(sw.SimEntity(name="small-electric-pole", x=10.5, y=1.5))
+    world.entities.append(sw.SimEntity(name="solar-panel", x=12.5, y=1.5))
+    world.advance(10)
+    assert world.entity_at(1.5, 1.5).status == sw.WORKING
+
+
+def test_a_hand_fed_assembler_takes_only_its_ingredients_one_stack_each():
+    world = cell_world()
+    assert "has no recipe" in act(world, "insert", x=1.5, y=1.5, item="iron-plate", count=10)
+    assert world.inventory["iron-plate"] == 400
+    act(world, "set_recipe", x=1.5, y=1.5, recipe="iron-gear-wheel")
+    assert "not an ingredient" in act(world, "insert", x=1.5, y=1.5, item="copper-plate", count=10)
+    # One stack of iron plates (100) goes in; the rest stays in the hand.
+    assert "inserted 100x" in act(world, "insert", x=1.5, y=1.5, item="iron-plate", count=300)
+    assert world.inventory["iron-plate"] == 300
+    assert "slot is full" in act(world, "insert", x=1.5, y=1.5, item="iron-plate", count=5)
+
+
+def test_a_hand_fed_assembler_stops_when_its_output_slot_holds_a_stack():
+    world = cell_world()
+    world.entities.append(sw.SimEntity(name="solar-panel", x=1.5, y=5.5))
+    world.entities.append(sw.SimEntity(name="solar-panel", x=1.5, y=-2.5))
+    act(world, "set_recipe", x=1.5, y=1.5, recipe="copper-cable")
+    machine = world.entity_at(1.5, 1.5)
+    machine.inputs["copper-plate"] = 150.0  # more than one stack's worth of cable
+    world.advance(400)
+    stack = GD.items["copper-cable"]["stack_size"]
+    assert machine.outputs["copper-cable"] == stack
+    assert machine.status == sw.OUTPUT_FULL
+
+
+def test_changing_a_hand_fed_machines_recipe_hands_its_contents_back():
+    world = cell_world()
+    act(world, "set_recipe", x=1.5, y=1.5, recipe="iron-gear-wheel")
+    act(world, "insert", x=1.5, y=1.5, item="iron-plate", count=100)
+    world.advance(4)
+    machine = world.entity_at(1.5, 1.5)
+    made = int(machine.outputs.get("iron-gear-wheel", 0))
+    left = int(machine.inputs["iron-plate"])
+    act(world, "set_recipe", x=1.5, y=1.5, recipe="copper-cable")
+    assert machine.inputs == {} and machine.outputs == {}
+    assert world.inventory["iron-plate"] == 300 + left
+    assert world.inventory.get("iron-gear-wheel", 0) == made
+
+
+def test_hand_crafting_time_is_counted():
+    world = sw.SimWorld(inventory={"iron-plate": 20})
+    act(world, "craft", item="iron-gear-wheel", count=10)
+    assert world.hand_craft_seconds == pytest.approx(10 * GD.recipes["iron-gear-wheel"].energy)
