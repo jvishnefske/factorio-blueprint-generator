@@ -566,14 +566,118 @@ M4 48423, M9 51354, M10 61412. Walking 4978 s, hand crafting 2408 s, waiting 418
 
 - **Slow suite on the final code:** `pytest -m slow` gave 4 passed in 35 min (model M5, model
   M8, model M10, real-map M5).
-- **New regression tests** (each fails on the old code): `tests/test_m9_strand.py` (8,
+- **New regression tests** (each fails on the old code): `tests/test_m9_strand.py` (8 at the time, 10 now,
   compiler side) and the M9/silo/research-queue/ghost tests in `tests/test_simworld.py`.
 
 Not live-verified: a limited output chest per mall machine and the filtered inserters on the
 monitor chest. Neither exists in the live bot yet (logistics are idealised; recorded as the
 `mall-output-limits` layout gap). Reading a silo's rocket parts from memory is also unverified.
 
+**Stage 2: a whole-factory build-order planner, `--planner lp`.** This is behind the flag; the
+default is still the fixed milestone order (why below).
+
+- **Model** (`factorio_bot/buildplan.py`): a time-indexed MILP solved by HiGHS through
+  `scipy.optimize.milp`, with 40 periods of 30 min. The pieces:
+  - Actions are measured from the compiler's own modules (`live/buildorder.py` `Catalogue`):
+    a science cell is one final-stage machine; a smelting column 1 plate/s (steel 0.25); a
+    drill pair sits on one ore patch with that patch's ore (finite when the map says so) and
+    drill slots; also a steam engine and a lab. The one-off blocks come from a reference
+    compile of the default: oil (up to 2), mall, blueprint demo, rocket modules, silo.
+  - Each action has a cost in plates (resolved down the recipe tree), hand seconds plus 1.5 s
+    per entity (measured: 1.6 s per placed entity on the default run), draw, rates, the
+    technologies it needs, and a one-off cost for the bus buffers of the intermediates it is
+    the first to make.
+  - Research progresses within lab capacity as soon as its prerequisites are done, and
+    consumes packs as it goes. Character time is cumulative (it can craft ahead), with a round
+    trip from the base per site visited.
+  - Objective: weighted milestone times, rocket 10. The solve takes about 75 s and is
+    deterministic (node limit and gap, no wall clock).
+- **Walking**: `order_builds` turns each period into research first, then a nearest-neighbour
+  tour of the sites with producers before consumers. That's the TSP-like layer: one visit per
+  site per period, or two when a drill must precede its furnace.
+- **Front-end**: M1-M3 and the M5 head (logistics, bus chest, coal loop, first wired boiler)
+  are the default's. After that the ordered plan is compiled through the same primitives and
+  checkpoints; research is queued and only waited for when a build needs it.
+- **What executing the plan taught** (each fixed, see commits 242adf0, b151aaf, f9e71b0, 5e3113f):
+  - a column built before its drills sent the run to an empty chest;
+  - the M3 boiler runs dry, so the plant has to grow first;
+  - a block must perform its own trigger (pumpjacks before oil-processing);
+  - the oil chemistry needs the whole blue chain unlocked, or it builds no plastic;
+  - a 0.1/s green cell is 2 machines running at 0.167/s;
+  - one oil block caps blue science, and so the late research;
+  - M3's hand-fed lab is no research capacity.
+
+**Comparison, model map (unbounded ore), same commits for both** (5e3113f; game seconds at each
+milestone's checkpoint; `python live/bench_planner.py --through M10`):
+
+| planner | M3 | M5 | M8 | rocket | walking s | hand-craft s | waiting s | steps verified |
+|---|---|---|---|---|---|---|---|---|
+| default | 1762 | 10179 | 21967 | **61538** | 5009 | 2408 | 41949 | 12462 / 12462 |
+| lp | 1762 | 9021 | 23596 | **48544** | 6362 | 2888 | 26371 | 13517 / 13517 |
+| difference | 0 | -1158 | +1629 | **-12994 (-21 %)** | +1353 | +480 | -15578 | |
+
+- **Where the LP plan wins:**
+  - research runs alongside building instead of after it (15578 s less waiting);
+  - 34 labs instead of 12, two oil blocks and 5 blue cells, so the last technologies are not
+    pack-bound;
+  - the M4 demo and the rocket modules go up as soon as their technologies allow.
+- **Where it loses:** M8 comes later because green and blue science are built in units, with
+  more walking between sites; it also does more hand crafting.
+- **Its own estimate was optimistic:** the MILP predicted the rocket at about 37 000 s and the
+  run took 48 544 s. The gaps:
+  - in-period sequencing;
+  - the hand-craft cell's walks;
+  - plates the mall drew that the catalogue does not charge;
+  - blue science not running at full rate as early as planned.
+- **The default compiler at the final commit:** rocket at 61538 s, a little later than the
+  61412 s at 8f46aeb, because a pumpjack is now centred on its well and M10 retires the mall's
+  one-offs. `pytest -m slow` gave 4 passed in 42 min.
+
+**Finite ore** (`--ore iron-ore=600,copper-ore=700,coal=1600,stone=600` per tile, about the
+real seed-424242 map's medians): neither planner reaches the rocket yet.
+
+| planner | M5 | M8 | stopped at | why |
+|---|---|---|---|---|
+| default | 10112 | 20588 | m8-6757, processing-unit research timed out | science slows as drills' 5x5 areas run dry |
+| lp | 9441 | 19755 | m9-8886, no iron plate in the chest | drills' own areas run dry |
+
+The MILP pools a patch's ore. The simulator, like the game, empties each drill's own 5x5 area
+first. Neither front-end moves or adds drills when an area is spent: that is the next piece of
+work, and the same family as the live m5-0381 blocker. The bootstrap pairs are now never
+visited once their ore is spent and the bus makes the plate (f9e71b0, 5e3113f, ce40680). But
+they are still over-asked during M2-M5, before the bus exists, which is m5-0381 itself.
+
+**Why the default is not flipped:**
+- The LP order beats it at the rocket on one map, the model map, with unbounded ore.
+- It has not run on the real seed-424242 map past M3. M5 on the real map is the next check.
+- Under finite ore both stop before the rocket.
+- Its live-only differences are untested: a long research queue in the game GUI, 34 labs,
+  two oil blocks.
+
+Run `python live/bench_planner.py` on the real map before making it the default.
+
+**Tests:**
+- `tests/test_buildplan.py` (15, the MILP on toy problems): nothing built before its
+  technology, power and labs first, builds paid for out of stock, finite ore and slots, the
+  character's time, once-costs, determinism.
+- `tests/test_buildorder.py` (13): M1-M3 identical to the default, no build before its
+  technology on the real catalogue, research queued only behind its prerequisites, a finite
+  patch never over-mined, every checkpoint in the default order for a whole M10 compile, the
+  same plan twice, the CLI flag.
+- `tests/test_bench_planner.py`.
+- A slow `test_the_lp_build_order_launches_a_rocket_sooner_than_the_default`.
+- The fast suite's coverage floor (93 %) holds at 95.5 %.
+
 ## Next
+
+Session 7 (sim only): the model map now reaches a rocket. The default compiler launches at
+61538 s and `--planner lp` at 48544 s. Next in the simulator:
+1. Drills that move or grow when their 5x5 area is spent (finite ore stops both planners
+   today; the same family as m5-0381).
+2. `bench_planner.py` on the real seed-424242 map.
+3. Then decide whether `--planner lp` becomes the default.
+
+Live is unchanged: M5 still stops at m5-0381-wait.
 
 Session 6 added `--fast N` (see above). It can cut the wall time of M5 iterations by about 3x,
 but it has only been proven through M3, and its runs are never pristine.
