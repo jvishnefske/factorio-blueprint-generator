@@ -6,7 +6,9 @@ milestone counts only when a real run's `report.json` lists it in `milestones_re
 and the checks behind it read game state. Companion docs: `live/ROADMAP.md` (what each
 milestone needs), `live/SPEEDRUN.md` (the engine), `live/DESIGN.md` (lessons).
 
-Last updated: 2026-12-12 (session 5 of this file: the m5-0361 walk blocker removed; M5 now stops at m5-0381-wait).
+Last updated: 2026-12-12 (session 6 of this file: a flagged fast mode, `--fast N`; M1-M3 at N=10
+in 925-976 s with 0 recoveries. The furthest milestone is unchanged: M5 still stops at
+m5-0381-wait).
 
 ## The default command
 
@@ -31,6 +33,9 @@ need it. Outputs: the run directory `$FBOT_RUNS/run-<stamp>/` (`run.log`, `repor
 `p.opencv4` in the shell **and** `env -u LD_LIBRARY_PATH` (see "Environment traps").
 
 `--through M3` stops after the third milestone (about 45 min); the default goes on to M10.
+`--fast N` (off by default) runs the game at `game.speed=N` through the console. That disables
+achievements for the run's game, and the report says `fast: N`, `pristine: false`. `--fast 10
+--through M3` takes about 16 min. See `live/FAST.md`, and never use it for a pristine run.
 A run takes hours; start it with `nohup setsid ... &` and poll `run.log`. Run it from a
 copy of the tree (`rsync` to a scratch dir) if you intend to edit the code meanwhile.
 When it ends, confirm nothing of ours is left: `ps -eo pid,etime,comm | grep -E 'factorio|Xvfb'`.
@@ -375,7 +380,68 @@ Also seen, not blocking: one "research read failed: factorio exited early (code 
 (the progress oracle on an autosave copy; the next read worked). It shows up in both
 runs, probably an autosave read while it was still being written.
 
+## Session 6 (2026-12-12): fast mode (`--fast N`)
+
+The owner asked for a flagged FAST MODE that runs the live game at high game speed while the
+default stays pristine. Full write-up, benchmark table and run table: `live/FAST.md`.
+
+- **What it is** (`live/fastmode.py`, commit `8e1e851`):
+  - `/c game.speed=N` is typed through XTEST, twice (the first `/c` only asks for confirmation),
+    and verified on the measured tick rate.
+  - The report records `fast`, `pristine: false` and `fast_mode`.
+  - The default run types nothing, and tests assert it. Its report now has `fast: null` and the
+    audit result as `pristine`.
+- **Every wait is on game ticks now, in both modes** (`live/gameclock.py`).
+  - Game seconds for waits, polls and timeouts (the 960 s wait is 960 *game* seconds), and for
+    crafting, mining, research and the launch.
+  - Speed-adjusted seconds for input pauses and GUI settles.
+  - Wall time stands in only when the tick is frozen.
+  - The sensor bands, the tick scan, the mover thresholds and the research rate limit scale
+    with N.
+- **Benchmark** (`live/bench_fast.py`, fresh seed-424242 map, N = 1, 2, 4, 6, 8, 10, recording
+  on and off):
+  - UPS on target up to N=8; 562-594 of 600 at N=10.
+  - Mover holds off by at most 7 ticks; every goto inside 0.5 tiles; 0 navigator misses and
+    0 GUI misses at every N.
+  - Game-time sleeps overshoot by at most 4 ticks. Recording costs nothing measurable.
+- **What only showed live at speed**, each fixed with a regression test:
+  1. The drop key hands over 0 or 2 items per press at N>=4 (input sampled per frame,
+     auto-repeat per tick). Exact-count inserts now run inside a speed-1 window (`8e1e851`).
+  2. A furnace finishes its ore before the read-back. `entity_recipe` and `entity_contains`
+     take `product` (`70b19f2`, `875f954`).
+  3. Under host load a speed restore raised and the step's retry fed the coal twice. The restore
+     is now lenient and the speed check is which side of 1.5x the game is on (`bf027e2`).
+- **The pristine audit is blind to GUI console commands.** `assert_pristine` greps logs, and a
+  GUI game logs no `/c`: run-20261212-202530 typed 80 commands and the audit passed. This was
+  already true, and it limits what "pristine: passed" proves for every run. Fast runs are
+  reported as not pristine regardless (`4897c47`).
+- **Live result** against run-20261212-102914 (speed 1: M3 at tick 165931, wall 2755 s):
+
+  | run | commit | M1 / M2 / M3 tick | wall s | recoveries |
+  |---|---|---|---|---|
+  | run-20261212-202530 | 875f954 | 46016 / 125806 / 462812 | 925.3 | 0 |
+  | run-20261212-205503 | bf027e2 | 33224 / 110576 / 441026 | 975.8 | 0 |
+
+  The default command on the new clocks, run-20261212-204425 (`--through M3`, commit 4897c47),
+  reached M3 at tick 165851 in 2768 s with 0 recoveries and `pristine: true`, the same as the
+  baseline.
+
+  That is 2.8-3.0x less wall time. It takes 2.7-2.8x *more* game ticks, because the bot's
+  per-action overhead is wall time, and at N=10 every second of it is ten seconds of game.
+  Highest N with M1-M3 at 0 recoveries: **10**, the top of the tested range.
+  - Videos: `~/Videos/factorio-speedrun/run-20261212-202530/run.mp4` and
+    `.../run-20261212-205503/run.mp4`. One mp4 each, and the status line burns in wall time,
+    tick, game time and `x10`.
+  - Reports: `$FBOT_RUNS/<run>/report.json`.
+- **Parked, untouched:** belts, routers and layout gaps; the ore-depletion compiler fix
+  (`m5-0381-wait`, below).
+- **Not run at speed:** anything past M3. The M5 furnace seed steps (they pass `product` now, but
+  output inserters can carry the plate away) are the first suspect.
+
 ## Next
+
+Session 6 added `--fast N` (see above). It can cut the wall time of M5 iterations by about 3x,
+but it has only been proven through M3, and its runs are never pristine.
 
 The m5-0361 walk blocker is gone (session 5). M5 now stops at `m5-0381-wait`: the iron
 under the first bootstrap drill is used up (see session 5 for the numbers and the
