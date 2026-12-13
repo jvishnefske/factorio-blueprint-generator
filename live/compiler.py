@@ -356,10 +356,37 @@ class Config:
     red_packs: int | None = None
     use_blueprints: bool = True  # stamp modules once construction-robotics is in
     monitor_chest: str = "wooden-chest"
+    #: The hand-craft restriction. Once `automation` is researched, a shopping
+    #: item whose hand crafting (its whole recipe tree, for the count asked)
+    #: would take longer than this many seconds is made in an assembler cell
+    #: instead of by the character. None turns the policy off. Before
+    #: `automation` there is no alternative and hand crafting is unrestricted.
+    #: 25 s (with an 8-machine cell) is the sim-tuned default: on the real
+    #: seed-424242 map it cut M5's hand crafting from 1455 s to ~700 s and
+    #: M5 from 11004 s to ~10200 s; 30 s saved less, 10-15 s added more GUI
+    #: steps than they saved (live/PROGRESS.md, "hand-craft policy").
+    hand_craft_limit: float | None = 25.0
+    #: Assembling machines the cell may grow to (built four to a pole).
+    cell_machines: int = 8
 
 
 #: Researched with hand-made science at the end of M3 (what M5 needs first).
 M3_TECHS = ("automation", "electric-mining-drill")
+
+#: The hand-craft restriction applies from this technology on: it unlocks the
+#: assembling machine, the first alternative to the character's hands.
+HAND_CRAFT_GATE = "automation"
+#: What the assembler cell is built from. assembling-machine-2 would be 1.5x
+#: faster but costs steel and needs automation-2 (green science), so the
+#: cell stays on the first machine.
+CELL_MACHINE = "assembling-machine-1"
+CELL_POLE = "small-electric-pole"
+#: One cell block: four 3x3 machines around one small pole whose 5x5 supply
+#: area touches all four. (dx, dy) of each machine's top-left tile and the
+#: pole's tile, in a 7x6 block.
+CELL_BLOCK_MACHINES = ((0, 0), (4, 0), (0, 3), (4, 3))
+CELL_BLOCK_POLE = (3, 2)
+CELL_BLOCK_W, CELL_BLOCK_H = 7, 6
 
 
 class Compiler:
@@ -421,6 +448,23 @@ class Compiler:
         self.first_lab: tuple[float, float] | None = None
         # Tiles under buildings this mission has placed: nobody can stand there.
         self.built: set[tuple[int, int]] = set()
+        # Every pole this mission placed (centres), for wiring new ones in.
+        self.poles: list[tuple[float, float]] = []
+        # The assembler cell: machines with the recipe they are set to and
+        # whether an order is loaded in them; orders started and not taken.
+        self.cell: list[dict] = []
+        self.cell_blocks: list[tuple[int, int]] = []
+        self.cell_orders: list[dict] = []
+        self.cell_log: list[dict] = []
+        self._building_cell = False
+        self._cell_unpowered_noted = False
+        # Projected hand-craft seconds (craft steps), for the run report.
+        self.hand_seconds = 0.0
+        # The first steam plant's boiler is hand-fuelled; until power_module
+        # puts wired boilers on the bus, the cell's draw comes out of it.
+        self.boiler: tuple[float, float] | None = None
+        self.boiler_joules = 0.0
+        self.grid_fed = False
 
     # -- step emission helpers -------------------------------------------
 
@@ -571,6 +615,8 @@ class Compiler:
             timeout=600.0,
         )
         self.stock[item] = target
+        rec = self.gd.recipes[recipe or item]
+        self.hand_seconds += math.ceil(count / (rec.result_amount(item) or 1)) * rec.energy
         for ing in self.gd.recipes[recipe or item].ingredients:
             per = self.gd.recipes[recipe or item].result_amount(item) or 1
             times = int(math.ceil(count / per))
@@ -655,6 +701,8 @@ class Compiler:
         )
         self.stock[item] = max(0, self.stock.get(item, 0) - 1)
         self.built.update((tile[0] + i, tile[1] + j) for i in range(w) for j in range(h))
+        if entity in self.gd.poles:
+            self.poles.append((cx, cy))
         if recipe is not None:
             self.set_recipe((cx, cy), recipe)
         return (cx, cy)
@@ -759,6 +807,13 @@ class Compiler:
             self.researched.add(tech)
             return
         self.emit("research", {"tech": tech}, [m.researching(tech)], tag="research")
+        if spec.unit_count and self.first_lab is not None:
+            # The first lab runs off the hand-fuelled boiler (one lab: the
+            # fleet comes with the wired plant).
+            lab = self.gd.labs["lab"]
+            self.boiler_joules -= (
+                spec.unit_count * spec.unit_time / lab["speed"] * lab["energy_usage"]
+            )
         if wait:
             self.await_researched(tech, timeout)
 
@@ -1169,11 +1224,19 @@ class Compiler:
         plan = handcraft(self.gd, tech, targets, stock=self._budget(ignore_stock))
         if plan.missing:
             raise CompileError(f"no hand route to {plan.missing} (tech: {sorted(self.researched)})")
-        if self._supply_depth > 4:
+        if self._supply_depth > self.SUPPLY_DEPTH:
             raise CompileError(f"supply recursion too deep for {sorted(targets)}")
         self._supply_depth += 1
         try:
-            return self._supply(targets, tech, ignore_stock)
+            machine = self.machine_items(targets, ignore_stock)
+            # Machine orders first: their machines craft while the character
+            # hand-crafts the rest of the list, and are emptied at the end.
+            orders = [self.cell_start(item, count) for item, count in machine.items()]
+            hand = {k: v for k, v in targets.items() if k not in machine}
+            out = self._supply(hand, tech, ignore_stock) if hand else plan
+            for order in orders:
+                self.cell_collect(order)
+            return out
         finally:
             self._supply_depth -= 1
 
@@ -1222,6 +1285,350 @@ class Compiler:
             self.craft(recipe, int(per * times))
         self.notes.append(f"supply {sorted(targets.items())}")
         return plan
+
+    # -- the hand-craft restriction and the assembler cell -----------------
+
+    #: How deep supply() may nest. A machine order fetches its ingredients
+    #: through supply() again (an inserter order makes its circuits in the
+    #: cell, which hand-craft their cable), so the cell adds a level or two.
+    SUPPLY_DEPTH = 6
+
+    def hand_craft_seconds(self, item: str, count: int, stock: dict[str, int]) -> float:
+        """Seconds the character would spend hand crafting `count` of `item`.
+
+        The whole recipe tree, from what `stock` does not already cover - the
+        crafting GUI queues the intermediates, and the character makes them
+        one after another at crafting speed 1.
+        """
+        tech = techstate.TechState(gd=self.gd, researched=frozenset(self.researched))
+        plan = handcraft(self.gd, tech, {item: count}, stock=stock)
+        return sum(self.gd.recipes[r].energy * times for r, times in plan.crafts)
+
+    def cell_can_make(self, item: str) -> bool:
+        """Can the cell's machine craft `item` with what is researched now?"""
+        recipe = self.gd.recipes.get(item)
+        machine = self.gd.machines[CELL_MACHINE]
+        tech = techstate.TechState(gd=self.gd, researched=frozenset(self.researched))
+        return (
+            recipe is not None
+            and recipe.category in machine.categories
+            and item in tech.unlocked_recipes
+            and recipe.result_amount(item) > 0
+            and not any(self.gd.is_fluid(i.name) for i in recipe.ingredients)
+        )
+
+    def machine_items(
+        self, targets: dict[str, int], ignore_stock: frozenset[str] = frozenset()
+    ) -> dict[str, int]:
+        """The part of a shopping list the hand-craft limit sends to the cell.
+
+        Nothing before `automation` (no alternative), nothing with the policy
+        off, nothing the cell's machine cannot craft, and never the cell's own
+        machines and pole while it is being built. Everything else whose hand
+        crafting would exceed the limit goes to an assembler.
+        """
+        limit = self.cfg.hand_craft_limit
+        if limit is None or HAND_CRAFT_GATE not in self.researched or self._building_cell:
+            return {}
+        if not self.poles:
+            # No pole network to hang a cell on (a mission compiled without
+            # M3's steam plant): the character's hands are the only option.
+            return {}
+        if not self.grid_fed and self.extra_watts > 0:
+            # Wired electric load (M5's first electric drills) is on the grid
+            # before power_module() has put boilers on the bus: the one
+            # hand-fuelled boiler cannot carry it, and a cell waiting on a
+            # dead network would stall the run. Hands, until the plant grows.
+            if not self._cell_unpowered_noted:
+                self._cell_unpowered_noted = True
+                self.notes.append(
+                    "hand-craft limit suspended: wired load before the steam plant "
+                    "is extended, the first boiler cannot power the cell"
+                )
+            return {}
+        budget = self._budget(ignore_stock)
+        out: dict[str, int] = {}
+        for item, count in sorted(targets.items()):
+            if count <= 0 or not self.cell_can_make(item):
+                continue
+            seconds = self.hand_craft_seconds(item, count, budget)
+            if seconds > limit:
+                out[item] = count
+                self.notes.append(
+                    f"hand-craft limit: {item} x{count} is {seconds:.0f}s by hand "
+                    f"(> {limit:g}s); made in the assembler cell"
+                )
+        return out
+
+    def cell_machine_time(self, item: str, crafts: int) -> float:
+        """Machine-seconds `crafts` of `item` take in the cell's machine."""
+        return crafts * self.gd.recipes[item].energy / self.gd.machines[CELL_MACHINE].speed
+
+    def cell_round_cap(self, item: str) -> int:
+        """Crafts one machine can be loaded with at once.
+
+        A hand-fed assembler's ingredient slots take one stack each, and its
+        output slot holds one stack before it stops (both refused/stopped by
+        the simulator as by the game).
+        """
+        recipe = self.gd.recipes[item]
+        per = recipe.result_amount(item) or 1
+        caps = [self._stack(item) // max(1, int(math.ceil(per)))]
+        caps += [
+            self._stack(i.name) // max(1, int(math.ceil(i.amount))) for i in recipe.ingredients
+        ]
+        return max(1, min(caps))
+
+    def _stack(self, item: str) -> int:
+        return int(self.gd.items.get(item, {}).get("stack_size", 50))
+
+    def cell_start(self, item: str, count: int) -> dict:
+        """Start an order: get the ingredients, load free machines, move on.
+
+        The machines are not waited for here - supply() hand-crafts the rest
+        of its list first and empties them in cell_collect(). The number of
+        machines is what brings the order's machine time down to about the
+        hand-craft limit, up to the cell's size.
+        """
+        recipe = self.gd.recipes[item]
+        per = recipe.result_amount(item) or 1
+        crafts = int(math.ceil(count / per))
+        seconds = self.cell_machine_time(item, crafts)
+        limit = self.cfg.hand_craft_limit or 30.0
+        want = max(1, min(self.cfg.cell_machines, crafts, int(math.ceil(seconds / limit))))
+        self.cell_ensure(want)
+        order = {
+            "item": item,
+            "count": count,
+            "crafts": crafts,
+            "per": per,
+            "left": crafts,
+            "machines": [],
+            "done": False,
+        }
+        # Ingredients for the first round, before any machine is claimed: a
+        # nested order for an ingredient may need the same machines.
+        cap = self.cell_round_cap(item)
+        self.cell_ingredients(item, min(crafts, want * cap))
+        machines = self.cell_allocate(want, item)
+        self.cell_load(order, machines, fetch=False)
+        self.cell_orders.append(order)
+        self.cell_log.append(
+            {
+                "item": item,
+                "count": count,
+                "machines": len(machines),
+                "machine_seconds": round(seconds, 1),
+                "milestone": self._milestone,
+            }
+        )
+        return order
+
+    def cell_ingredients(self, item: str, crafts: int) -> None:
+        """Get the ingredients for `crafts` of a recipe into the inventory.
+
+        Crafted ingredients first (making them spends plates), base materials
+        last, so the plate top-up sees what the intermediates used.
+        """
+        recipe = self.gd.recipes[item]
+        needs = [(i.name, int(math.ceil(i.amount * crafts))) for i in recipe.ingredients]
+        tech = techstate.TechState(gd=self.gd, researched=frozenset(self.researched))
+        trees = {}
+        for name, need in needs:
+            plan = handcraft(self.gd, tech, {name: need})
+            trees[name] = {r for r, _ in plan.crafts} | set(plan.smelt) | set(plan.mine)
+            trees[name].discard(name)
+        # An ingredient another one is made of comes after it: the lab's belts
+        # are crafted from gears, so fetching the gears first lets the belt
+        # craft spend them (seen offline: a lab order short of 22 gears).
+        # Base materials come last for the same reason.
+        names = [n for n, _ in needs]
+        users = {n: sum(n in trees[o] for o in names if o != n) for n in names}
+        base = SMELTED + HAND_MINED
+        for name, need in sorted(needs, key=lambda n: (n[0] in base, users[n[0]], n[0])):
+            self.ensure_item(name, need)
+
+    def cell_allocate(self, want: int, recipe: str | None = None) -> list[dict]:
+        """Up to `want` free machines; empties the oldest order if none is free.
+
+        An order that is being emptied right now (its next round is fetching
+        ingredients, which can nest another order) is not waited on; with
+        nothing else to empty, the cell grows by a machine past its size.
+        Machines already set to `recipe` come first: a recipe change is a GUI
+        round trip live (and hands the machine's contents back).
+        """
+        free = [mc for mc in self.cell if mc["order"] is None]
+        while not free:
+            waiting = [o for o in self.cell_orders if not o.get("collecting")]
+            if waiting:
+                self.cell_collect(waiting[0])
+            else:
+                self.cell_ensure(len(self.cell) + 1, force=True)
+            free = [mc for mc in self.cell if mc["order"] is None]
+        free.sort(key=lambda mc: mc["recipe"] != recipe)
+        return free[:want]
+
+    def cell_load(self, order: dict, machines: list[dict], fetch: bool = True) -> None:
+        """One round: split what is left of the order over `machines` and load them.
+
+        `fetch` off means the caller already has this round's ingredients (the
+        first round's are fetched before the machines are claimed).
+        """
+        item = order["item"]
+        recipe = self.gd.recipes[item]
+        cap = self.cell_round_cap(item)
+        k = len(machines)
+        loads = []
+        left = order["left"]
+        for n, mc in enumerate(machines):
+            share = min(cap, int(math.ceil(left / (k - n))))
+            if share <= 0:
+                # Less left than machines (a last round): this one is free.
+                mc["order"] = None
+                continue
+            loads.append((mc, share))
+            left -= share
+        crafts = sum(share for _, share in loads)
+        if fetch:
+            self.cell_ingredients(item, crafts)
+        seconds = max(self.cell_machine_time(item, share) for _, share in loads)
+        self.cell_power(len(loads) * self.gd.machines[CELL_MACHINE].energy_usage * seconds)
+        for mc, share in loads:
+            pos = mc["pos"]
+            # A little further out than insert()'s own stand-off, so the
+            # inserts that follow do not each re-walk a rounding error.
+            self.walk_to(pos[0], pos[1], reach=7.0, tol=1.0, stand_off=3.5)
+            if mc["recipe"] != item:
+                self.set_recipe(pos, item)
+                mc["recipe"] = item
+            for ing in recipe.ingredients:
+                self.insert(pos, ing.name, int(math.ceil(ing.amount * share)), product=item)
+            mc["order"] = order
+            order["machines"].append((mc, share))
+        order["left"] -= crafts
+
+    def cell_collect(self, order: dict) -> None:
+        """Wait for an order's machines, take the output; reload until done."""
+        if order["done"]:
+            return
+        item, per = order["item"], order["per"]
+        order["collecting"] = True
+        while True:
+            for mc, share in order["machines"]:
+                pos = mc["pos"]
+                made = int(share * per)
+                self.wait_for(
+                    [m.entity_contains(pos[0], pos[1], item, made)],
+                    timeout=max(120.0, 3.0 * self.cell_machine_time(item, share)),
+                    poll=2.0,
+                )
+                self.take(pos, item, made)
+            machines = [mc for mc, _ in order["machines"]]
+            order["machines"] = []
+            if order["left"] <= 0:
+                for mc in machines:
+                    mc["order"] = None
+                break
+            self.cell_load(order, machines)
+        order["done"] = True
+        self.cell_orders.remove(order)
+
+    def cell_power(self, joules: float) -> None:
+        """Keep the hand-fuelled first boiler ahead of the cell's draw.
+
+        Until power_module() puts wired boilers on the bus, every watt the
+        cell and the first lab use is coal the character put in that boiler
+        (one 50-coal stack fits). Over-fuelling costs a little coal; running
+        dry stalls every machine on the network.
+        """
+        if self.grid_fed or self.boiler is None:
+            return
+        self.boiler_joules -= joules
+        value = self.gd.fuel_value(FUEL) or 4e6
+        if self.boiler_joules >= self.BOILER_RESERVE * value:
+            return
+        # Top up to BOILER_TOPUP projected, not to a full stack: the projection
+        # overestimates the draw, and coal that does not fit stays in hand
+        # (a failed insert live).
+        coal = max(10, int(self.BOILER_TOPUP - max(0.0, self.boiler_joules) / value))
+        self.ensure_fuel(coal)
+        self.insert(self.boiler, FUEL, coal)
+        self.boiler_joules += coal * value
+
+    #: Coal the first boiler should never be projected below (the lab and the
+    #: model's estimate of the draw are not exact).
+    BOILER_RESERVE = 10
+    BOILER_TOPUP = 30
+
+    def cell_ensure(self, count: int, force: bool = False) -> None:
+        """Grow the cell to at least `count` machines (capped by the config)."""
+        if not force:
+            count = min(count, self.cfg.cell_machines)
+        if len(self.cell) >= count:
+            return
+        self._building_cell = True
+        try:
+            new = count - len(self.cell)
+            blocks_needed = int(math.ceil(count / len(CELL_BLOCK_MACHINES))) - len(self.cell_blocks)
+            self.supply(
+                {CELL_MACHINE: new, CELL_POLE: max(0, blocks_needed) + 2},
+                ignore_stock=frozenset({CELL_MACHINE, CELL_POLE}),
+            )
+            while len(self.cell) < count:
+                slot = len(self.cell) % len(CELL_BLOCK_MACHINES)
+                if slot == 0:
+                    self.cell_blocks.append(self._cell_block())
+                bx, by = self.cell_blocks[-1]
+                dx, dy = CELL_BLOCK_MACHINES[slot]
+                pos = self.place(CELL_MACHINE, (bx + dx, by + dy), tag="cell")
+                self.cell.append({"pos": pos, "recipe": None, "order": None})
+        finally:
+            self._building_cell = False
+        self.notes.append(f"assembler cell: {len(self.cell)} x {CELL_MACHINE}")
+
+    def _cell_block(self) -> tuple[int, int]:
+        """Reserve a cell block next to the pole network and wire its pole in."""
+        near = self.first_lab or self.poles[-1]
+        if self.cell_blocks:
+            bx, by = self.cell_blocks[-1]
+            near = (bx + CELL_BLOCK_W + 2, by)
+        tile = self.sites.reserve(CELL_BLOCK_W, CELL_BLOCK_H, near=near, pad=1)
+        self.clear_block(tile[0] - 1, tile[1] - 1, CELL_BLOCK_W + 2, CELL_BLOCK_H + 2)
+        pole = (tile[0] + CELL_BLOCK_POLE[0], tile[1] + CELL_BLOCK_POLE[1])
+        self.link_pole((pole[0] + 0.5, pole[1] + 0.5))
+        self.place(CELL_POLE, pole, tag="cell-pole")
+        return tile
+
+    def link_pole(self, target: tuple[float, float]) -> None:
+        """Place poles from the nearest existing one until `target` is in wire reach."""
+        reach = self.gd.poles[CELL_POLE]["wire_reach"]
+        for _ in range(64):
+            src = min(self.poles, key=lambda p: math.hypot(p[0] - target[0], p[1] - target[1]))
+            dist = math.hypot(src[0] - target[0], src[1] - target[1])
+            if dist <= reach:
+                return
+            # The free tile closest to `target` that is still in reach of src.
+            best = None
+            for r in range(int(reach) + 1):
+                for tx, ty in _ring(int(math.floor(src[0])), int(math.floor(src[1])), r):
+                    c = (tx + 0.5, ty + 0.5)
+                    if math.hypot(c[0] - src[0], c[1] - src[1]) > reach:
+                        continue
+                    if self.sites.blocked((tx, ty), avoid_resources=False):
+                        continue
+                    if (tx, ty) in self.built:
+                        continue
+                    d = math.hypot(c[0] - target[0], c[1] - target[1])
+                    if best is None or d < best[0]:
+                        best = (d, (tx, ty))
+            if best is None or best[0] >= dist:
+                raise CompileError(f"cannot wire a pole from {src} towards {target}")
+            tile = best[1]
+            self.sites.reserve_tiles([tile])
+            self.clear_block(tile[0], tile[1], 1, 1)
+            self.ensure_item(CELL_POLE, 1)
+            self.place(CELL_POLE, tile, tag="cell-pole")
+        raise CompileError(f"pole line to {target} did not converge")
 
     def machine_only(self, items: dict[str, int]) -> dict[str, int]:
         """The part of a shopping list the character cannot hand-craft at all."""
@@ -1332,6 +1739,8 @@ class Compiler:
         self.power_capacity = self.gd.generator_power("steam-engine")
         self.ensure_fuel(40)
         self.insert(boiler, FUEL, 40)
+        self.boiler = boiler
+        self.boiler_joules = 40 * (self.gd.fuel_value(FUEL) or 4e6)
         self.notes.append(
             f"steam plant at {pump} facing {FACING_NAME[plant['pump_dir']]}, boiler {boiler}"
         )
@@ -1829,6 +2238,7 @@ class Compiler:
                 depth = max(depth, behind) + 4
         self.power_plant["next"] = depth
         self.power_capacity = have + engines * per_engine
+        self.grid_fed = True
         # Boilers burn 0.45 coal/s per 1.8 MW; burner furnaces burn more, so
         # keep the coal drills ahead of the plant with a margin.
         if self.mining_rate.get(FUEL):
@@ -1969,8 +2379,11 @@ class Compiler:
         watts = self.power_for([red, labs, *smelters], extra_watts=1.0e6)
 
         self.mining_module(FUEL, 1.0 + watts / 4.0e6, drill="burner-mining-drill")
-        self.supply_ore(smelters)
+        # The plant grows before the electric drills go down: wired load on
+        # the first, hand-fuelled boiler alone drains it, and the assembler
+        # cell (the hand-craft limit) hangs off the same network.
         self.power_module(self.power_for([red, labs, *smelters], extra_watts=1.0e6))
+        self.supply_ore(smelters)
         for mod in smelters:
             self.build_module(mod, near=(chest[0] + 10, chest[1] - 30))
         self.build_module(red, near=(chest[0] + 10, chest[1]))
@@ -2363,6 +2776,14 @@ class Compiler:
                 "factory_machines": plan.factory.total_machines,
                 "factory_power_mw": round(plan.factory.total_power_w / 1e6, 2),
                 "layout_gaps": sorted(set(self.layout_gaps)),
+                "hand_craft": {
+                    "limit_s": self.cfg.hand_craft_limit,
+                    "gate": HAND_CRAFT_GATE,
+                    "machine": CELL_MACHINE,
+                    "cell_machines": len(self.cell),
+                    "orders": self.cell_log,
+                    "hand_seconds": round(self.hand_seconds, 1),
+                },
                 "modules": [mod.as_dict() for mod in self.modules],
                 "notes": self.notes,
                 "warnings": plan.warnings,

@@ -548,7 +548,10 @@ def test_steam_chain_makes_900kw_per_engine():
     # any pole would draw nothing, which test_a_hand_placed_assembler_* covers.
     for i in range(4):
         world.entities.append(sw.SimEntity(name="lab", x=200.5 + 4 * i, y=200.5, connected=True))
-    world.research_queue.append("automation")
+    # A tech long enough to keep four labs busy for the whole minute, with
+    # packs: an idle lab only draws its drain.
+    world.research_queue.append("heavy-armor")
+    world.bus["automation-science-pack"] = 100
     world.advance(60)
     assert world.power_demand == pytest.approx(4 * 60_000)
     assert world.power_ratio == 1.0
@@ -985,6 +988,26 @@ def test_changing_a_hand_fed_machines_recipe_hands_its_contents_back():
     assert machine.inputs == {} and machine.outputs == {}
     assert world.inventory["iron-plate"] == 300 + left
     assert world.inventory.get("iron-gear-wheel", 0) == made
+
+
+def test_an_exactly_loaded_machine_finishes_its_last_craft():
+    world = cell_world()
+    world.entities.append(sw.SimEntity(name="solar-panel", x=1.5, y=5.5))
+    act(world, "set_recipe", x=1.5, y=1.5, recipe="iron-gear-wheel")
+    act(world, "insert", x=1.5, y=1.5, item="iron-plate", count=6)
+    world.advance(60)
+    machine = world.entity_at(1.5, 1.5)
+    assert machine.outputs["iron-gear-wheel"] == 3 and machine.inputs == {}
+
+
+def test_an_idle_machine_draws_only_its_drain():
+    world = cell_world()
+    act(world, "set_recipe", x=1.5, y=1.5, recipe="iron-gear-wheel")
+    world.advance(5)  # a recipe and nothing to make
+    assert world.power_demand == pytest.approx(75_000 * sw.IDLE_DRAIN)
+    act(world, "insert", x=1.5, y=1.5, item="iron-plate", count=100)
+    world.advance(5)
+    assert world.power_demand == pytest.approx(75_000)
 
 
 def test_hand_crafting_time_is_counted():

@@ -96,6 +96,9 @@ BUS_CAP_STACKS = 10
 FLUID_CAP = 25_000.0
 # How much steam the boilers keep ahead of the engines' draw.
 STEAM_BUFFER_SECONDS = 5.0
+# What an idle electric machine draws, as a share of its working usage: the
+# game's default drain is 1/30 (assembling-machine-1: 75 kW + 2.5 kW drain).
+IDLE_DRAIN = 1.0 / 30.0
 
 
 @dataclass
@@ -708,12 +711,20 @@ class SimWorld:
             spec = self._machine(ent.name)
             if self.electric_consumer(ent) and not self.powered(ent):
                 continue  # off the grid: draws nothing (and runs at nothing)
+            # A hand-placed machine that is working (or would be, but for
+            # power) draws its full usage; an idle one only the drain.
+            # Charging idle machines in full ran the first hand-fuelled boiler
+            # dry under four empty assemblers (offline, the hand-craft cell's
+            # first version). Wired machines keep drawing in full: their
+            # inserters are what the model folds into them, and those run.
+            idle = not ent.connected and ent.status not in (WORKING, NO_POWER)
+            load = IDLE_DRAIN if idle else 1.0
             if spec is not None and spec[2] == "electric" and ent.recipe:
-                demand += spec[3]
+                demand += spec[3] * load
             elif ent.name in self.gd.labs and self.research_queue:
-                demand += self.gd.labs[ent.name]["energy_usage"]
+                demand += self.gd.labs[ent.name]["energy_usage"] * load
             elif ent.name in self.gd.drills and self.gd.drills[ent.name]["energy"] == "electric":
-                demand += self.gd.drills[ent.name]["energy_usage"]
+                demand += self.gd.drills[ent.name]["energy_usage"] * load
 
         free = 0.0  # solar costs nothing to run, so it always runs
         generators = []
@@ -951,7 +962,10 @@ class SimWorld:
                 ent.status = NO_POWER
                 return
         ent.progress += allowed * ratio
-        while ent.progress >= 1.0:
+        # The epsilon matters for a hand-fed machine loaded with an exact
+        # number of crafts: progress summed over sub-steps parks at 1 - 1e-15
+        # on the last one, which then never completes (seen offline).
+        while ent.progress >= 1.0 - 1e-9:
             for ing in recipe.ingredients:
                 if self._available(ent, ing.name) < ing.amount:
                     ent.progress = 0.0
@@ -959,7 +973,7 @@ class SimWorld:
                     return
             for ing in recipe.ingredients:
                 self._consume(ent, ing.name, ing.amount)
-            ent.progress -= 1.0
+            ent.progress = max(0.0, ent.progress - 1.0)
             if silo:
                 ent.rocket_parts = min(silo["rocket_parts_required"], ent.rocket_parts + 1)
                 self.production["rocket-part"] = self.production.get("rocket-part", 0.0) + 1

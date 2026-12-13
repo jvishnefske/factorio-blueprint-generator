@@ -71,7 +71,7 @@ def build_mission(args) -> Mission:
         mission = Mission.load(args.mission)
         log(f"loaded {mission.name}: {len(mission)} steps")
         return mission
-    config = co.Config(labs=args.labs)
+    config = co.Config(labs=args.labs, hand_craft_limit=args.hand_craft_limit)
     mission = co.Compiler(terrain=load_terrain(args), config=config).compile(through=args.through)
     log(f"compiled {mission.name}: {len(mission)} steps")
     for note in mission.meta["notes"]:
@@ -493,10 +493,18 @@ def cmd_run(args) -> int:
         else:
             inventory = rig.state.read_inventory()
             say(f"[speedrun] starting inventory, from memory: {inventory}")
-            config = co.Config(labs=args.labs, start_inventory=dict(inventory))
+            config = co.Config(
+                labs=args.labs,
+                start_inventory=dict(inventory),
+                hand_craft_limit=args.hand_craft_limit,
+            )
             say(f"[speedrun] compiling the run through {args.through} (minutes for M10)")
             mission, reached, shortfall = compile_furthest(terrain, config, args.through, say)
-            plan.update(planned_through=reached, plan_shortfall=shortfall)
+            plan.update(
+                planned_through=reached,
+                plan_shortfall=shortfall,
+                hand_craft_limit_s=config.hand_craft_limit,
+            )
             mission.meta["plan"] = dict(plan)
             mission.save(mission_path)
             say(f"[speedrun] compiled {mission.name}: {len(mission)} steps through {reached}")
@@ -587,6 +595,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--oracle", help="oracle dump json to compile against a real map")
     ap.add_argument("--seed", type=int, default=424242, help="model-map seed")
     ap.add_argument("--labs", type=int, default=12, help="lab fleet size to plan for")
+    ap.add_argument(
+        "--hand-craft-limit",
+        type=float,
+        default=co.Config.hand_craft_limit,
+        metavar="S",
+        help="after automation, hand-craft a shopping item only if it takes <= S seconds; "
+        "longer ones are made in an assembler cell (default %(default)s)",
+    )
+    ap.add_argument(
+        "--no-hand-craft-limit",
+        dest="hand_craft_limit",
+        action="store_const",
+        const=None,
+        help="hand-craft everything, as before the policy",
+    )
     ap.add_argument("--resume", action="store_true", help="skip steps a journal already verified")
     ap.add_argument("--verbose", action="store_true")
     # live-only
