@@ -82,6 +82,13 @@ DEFAULT_RATES = {
     "logistic-science-pack": 0.3,
     "chemical-science-pack": 0.2,
 }
+#: How a ``built(family=...)`` clause reads.
+FAMILY_NAMES = {
+    "drills": "a mining drill",
+    "generators": "an electric generator",
+    "labs": "a lab",
+    "furnaces": "a furnace",
+}
 #: Built entities a stamped blueprint must have produced (ROADMAP R5).
 BLUEPRINT_ENTITIES = 50
 
@@ -155,10 +162,12 @@ class Term:
                 f"over {a['window'] / 60:g} min"
             )
         if self.kind == "built":
-            what = a.get("entity") or (
-                f"a machine set to `{a['recipe']}`" if a.get("recipe") else f"any of {a['family']}"
-            )
-            what = f"`{what}`" if a.get("entity") else what
+            if a.get("entity"):
+                what = f"`{a['entity']}`"
+            elif a.get("recipe"):
+                what = f"a machine set to `{a['recipe']}`"
+            else:
+                what = FAMILY_NAMES.get(a["family"], f"one of `{a['family']}`")
             return f"{what} built" + (f" (x{a['count']})" if a.get("count", 1) > 1 else "")
         if self.kind == "blueprint":
             return f"a stamped blueprint's {a['entities']} entities standing at their tiles"

@@ -42,22 +42,24 @@ When it ends, confirm nothing of ours is left: `ps -eo pid,etime,comm | grep -E 
 
 ## Milestones
 
-Compiled order is M1, M2, M3, M5, M6, M7, M8, M4, M9, M10 (`live/ROADMAP.md` section 6).
+Compiled order is M1, M2, M3, M5, M6, M7, M8, M4, M9, M10, derived from the game's requirement
+graph by `live/goals.py` (`python -m live.goals` prints the edges and why; `live/ROADMAP.md`
+section 6). The second column is the goal's exit predicate: what must be true, not how.
 "Steps" are from the mission compiled against the real seed-424242 map (10051 in all).
 
-| M | requires (exit test) | steps | reached live? | run id | game tick | video |
+| M | goal: exit predicate | steps | reached live? | run id | game tick | video |
 |---|---|---|---|---|---|---|
 | M0 | read-only state API (inventory, entities, pose, tick; now also GUI type and cursor stack) | - | yes (sensor, not a mission stage) | - | - | - |
-| M1 | every action primitive verified once: walk, chop, craft, place, insert, take, mine, rotate, smelt 8 plates | 24 | **yes** | run-20261212-010025 | 10449 | `~/Videos/factorio-speedrun/run-20261212-010025/run.mp4` |
-| M2 | first plates unattended: 2 burner drills on iron feeding furnaces, 2x50 plates taken | 39 | **yes** (0 recoveries) | run-20261212-010025 | 50163 | same file as M1 |
-| M3 | steam power, a lab, hand-fed red science, `automation` and `electric-mining-drill` researched | 211 | **yes** (0 recoveries, twice) | run-20261212-102914 (best); run-20261212-081851 (first) | 165931 (first run: 281760) | `~/Videos/factorio-speedrun/run-20261212-102914/run.mp4` |
-| M5 | red science automated at the planned rate | 2118 | no (furthest: step m5-0381, 380 steps verified) | run-20261212-165128 (resumed from run-20261212-112517) | | |
-| M6 | green science, growing mining and smelting | 1035 | no | | | |
-| M7 | oil: crude, refinery, plastic, sulfur | 163 | no | | | |
-| M8 | blue science and the mid-game bus, mall, roboport | 6276 | no | | | |
-| M4 | blueprint pipeline (needs construction robotics, so after M8) | 7 | no | | | |
-| M9 | purple/yellow science, `rocket-silo` researched | 228 | no | | | |
-| M10 | silo built, rocket launched | 14 | no | | | |
+| M1 | every action primitive verified once by read-back; a machine set to iron plates, >= 8 plates held | 24 | **yes** | run-20261212-010025 | 10449 | `~/Videos/factorio-speedrun/run-20261212-010025/run.mp4` |
+| M2 | first plates unattended: a mining drill built, >= 100 iron plates held | 39 | **yes** (0 recoveries) | run-20261212-010025 | 50163 | same file as M1 |
+| M3 | an electric generator and a lab built; `automation` and `electric-mining-drill` researched | 211 | **yes** (0 recoveries, twice) | run-20261212-102914 (best); run-20261212-081851 (first) | 165931 (first run: 281760) | `~/Videos/factorio-speedrun/run-20261212-102914/run.mp4` |
+| M5 | a machine set to red packs; red packs at >= 85% of plan over 10 min | 2118 | no (furthest: step m5-0381, 380 steps verified) | run-20261212-165128 (resumed from run-20261212-112517) | | |
+| M6 | a machine set to green packs; green packs at >= 85% of plan over 30 min | 1035 | no | | | |
+| M7 | `oil-processing` researched; plastic and sulfur at >= 85% of what blue at plan needs | 163 | no | | | |
+| M8 | a machine set to blue packs; blue packs at >= 85% of plan over 10 min | 6276 | no | | | |
+| M4 | `import-string` shortcut unlocked (derived: needs `construction-robotics`, i.e. blue packs, so after M8); a roboport; a construction robot; 50 stamped entities built | 7 | no | | | |
+| M9 | `rocket-silo` researched; the silo or its bill of materials held | 228 | no | | | |
+| M10 | >= 1 rocket launched | 14 | no | | | |
 
 M2 was reached twice on 2026-12-12, from two fresh maps: run-20261212-010025 (the default
 command, table above) and run-20261212-011923 (`--through M2 --vision-check`; M1 at tick

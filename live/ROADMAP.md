@@ -174,27 +174,69 @@ from every completed milestone so later work restarts from there (a save copy pl
 fresh workdir boots as a new session): the cheapest way to iterate on late stages without
 replaying hours.
 
-| M | Goal | Exit test |
-|---|---|---|
-| M0 | Read-only state API: inventory, entities in radius, research state, tick, position, in one module with a `snapshot()` | R1, R2 pass; snapshot under 5 ms; matches oracle on a save copy |
-| M1 | Verified action primitives (place, rotate, pick up, insert, take, craft, set recipe, queue research), each returning the observed delta | 200 mixed actions, 99% verified correct, failures detected, never silent |
-| M2 | First plates, unattended: burner drills on ore feeding furnaces, fuel loop | 100 plates in a furnace stack with no human input, verified by M0 |
-| M3 | Power plus lab: steam power, one lab, hand-fed red science, first tech finishes | Research `automation` completes, verified |
-| M4 | Blueprint pipeline: planner string to ghosts to built entities (needs `construction-robotics`, which needs blue science — so this runs *after* M8) | R4 and R5 pass; a 50-entity blueprint built at the right tiles |
-| M5 | Red science automated at a planned rate | 10 min measured within 15% of plan |
-| M6 | Green science plus expanding mining and smelting; defence v1 | 30 min soak, survives 3 seeds (R7), mining depletion handled |
-| M7 | Oil: crude, refinery, plastic, sulfur, steam/solar power scaling | R9 pass; plastic and sulfur at planned rate |
-| M8 | Blue science and the mid-game bus | Chemical science pack at rate; plan drift loop (R10) active |
-| M9 | Purple and yellow science, high-tier research, rocket silo researched | `rocket-silo` researched, bill of materials for the silo in the chests |
-| M10 | Silo built and rocket launched | Launch event observed; run log shows no console use and achievements still enabled (R6) |
+Milestones are **goals** (what must be true), not procedures: each one is a predicate over
+state the sensors and the simulator both read (techs researched, items held, entities
+built, production over a window, rockets launched). *How* to get there is the compiler's
+business. The goals, their predicates and their order live in `live/goals.py`;
+`python -m live.goals` prints the DAG with the reason for every edge.
+
+| M | Goal | Exit predicate | Derived prerequisites (direct; all) |
+|---|---|---|---|
+| M0 | Read-only state API (a sensor, not a goal) | R1, R2 pass; snapshot under 5 ms; matches oracle on a save copy | - |
+| M1 | Verified action primitives | a machine set to `iron-plate`; >= 8 iron plates held. (Each primitive verified by read-back is a property of the mission log, not of game state.) | none |
+| M2 | First plates, unattended | a mining drill built; >= 100 iron plates held | M1 |
+| M3 | Electric power and the first research | an electric generator and a lab built; `automation` and `electric-mining-drill` researched (a lab only runs powered, so the research is the power proof: entity status is not readable) | M2; M1, M2 |
+| M5 | Red science automated | a machine set to `automation-science-pack`; red packs produced at >= 85% of plan over 10 min | M3; M1-M3 |
+| M6 | Green science, sustained | a machine set to `logistic-science-pack`; green packs at >= 85% of plan over 30 min | M5; M1-M3, M5 |
+| M7 | Oil products | `oil-processing` researched; plastic and sulfur at >= 85% of what blue science at plan needs, over 10 min | M6; M1-M3, M5, M6 |
+| M8 | Blue science automated | a machine set to `chemical-science-pack`; blue packs at >= 85% of plan over 10 min | M7; M1-M3, M5-M7 |
+| M4 | Blueprint pipeline | the `import-string` shortcut unlocked; a roboport built; a construction robot held; a stamped blueprint's 50 entities standing at their tiles (R4, R5) | M8; M1, M3, M5-M8 |
+| M9 | Rocket silo researched, materials stocked | `rocket-silo` researched; the silo or its full bill of materials held | M8; M1, M3, M5-M8 |
+| M10 | Rocket launched | >= 1 rocket launched (and R6: no console, achievements on) | M9; M1, M3, M5-M9 |
+
+**How the order is derived.** Each predicate's techs, items and entities are expanded
+through the game data (`factorio_bot/data/game-data.json`): tech prerequisites, research
+unit costs, trigger techs, the tech unlocking each recipe, the machine each recipe needs,
+ingredients, the drill or pump for each resource, and the tech gating each GUI shortcut.
+Goal G requires goal H when G needs something H's predicate asserts: a tech H researches
+(*implied*), an item H produces at a rate (*implied* when G needs it at a rate, *supply*
+when G needs a finite amount), or an item H holds / an entity H has built (*delivery*).
+Implied edges must be acyclic; a supply or delivery edge that would close a cycle is
+reported instead of kept (the bootstrap: M3 needs red packs, the only goal automating them
+is M5, which needs M3's `automation`, so M3 makes them by hand). Topological sort,
+tie-break: among goals whose prerequisites are placed, the lowest number first.
+
+The derived order is `M1, M2, M3, M5, M6, M7, M8, M4, M9, M10`, the same sequence the
+compiler used by hand, but now each adjacency has a reason or is shown not to need one:
+
+- **M4 after M8 is derived**: the `import-string` shortcut is locked until
+  `construction-robotics` (the game's shortcut prototype says so), and that research costs
+  100 `chemical-science-pack`, which M8 produces.
+- **M4 before M9/M10 is not a requirement**: neither the silo, its research, nor the
+  rocket parts need construction robotics. Nothing requires M4; it sits before M9 only by
+  the tie-break.
+- **M1 before M2** is a *delivery* edge only (M1's predicate has a stone furnace set to
+  iron plates; M2's plates are smelted in one), not a capability dependency.
+- **M3's `electric-mining-drill`** is required by no later goal: the cheapest drill that
+  can sustain an ore rate is the burner drill.
+- **M9 does not need purple or yellow science**: in 2.0 `rocket-silo` costs red, green and
+  blue only, so that wording is gone.
+- M5 before M6, M6 before M7, M7 before M8, M8 before M9 are all real (research of the
+  next stage eats the packs the previous one makes; blue packs take sulfur at a rate).
+
+Known gaps between these predicates and what the compiler checks today: the compiler's
+M6 rate check uses a 10-minute window (the goal: 30), its M7 checkpoint checks the
+refinery's recipe rather than plastic and sulfur rates, its M9 checkpoint does not check
+the silo's materials, and its M4 demo stamps 10 entities (the goal: 50). R7 (three
+seeds), R9 and R10 are tests of the method, not state, so they are not in the predicates.
 
 Estimated order of difficulty: M0 and M1 are the foundation and are the next work, M4 is
 the largest unknown for scaling, M7 is the largest planner change.
 
 ### What the compiler emits, and where it has been executed
 
-The compiler (`live/compiler.py`) emits the milestones in the order the game's own gates
-allow: `M1, M2, M3, M5, M6, M7, M8, M4, M9, M10`. The step counts and modelled game time
+The compiler (`live/compiler.py`) emits the milestones in the order derived by
+`live/goals.py` (above): `M1, M2, M3, M5, M6, M7, M8, M4, M9, M10`. The step counts and modelled game time
 below are from the offline model (`live/simworld.py`), which executes the identical mission
 with the identical read-back contracts. "Offline" is not "live": it idealises belts,
 inserters and pipes (see `live/SPEEDRUN.md`).
