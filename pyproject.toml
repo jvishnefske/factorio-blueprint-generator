@@ -33,6 +33,7 @@ source = [
     "live.mission",
     "live.engine",
     "live.compiler",
+    "live.goals",
     "live.simworld",
     "live.actions",
     "live.bpimport",

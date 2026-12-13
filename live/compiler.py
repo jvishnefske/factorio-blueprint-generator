@@ -43,6 +43,7 @@ from factorio_bot import gamedata, layout, lp, solver, techstate
 from factorio_bot.blueprint import Entity, assemble, encode
 from factorio_bot.gamedata import GameData
 from live import mission as m
+from live.goals import goal_order
 from live.simworld import (
     FACING,
     FACING_NAME,
@@ -2742,8 +2743,12 @@ class Compiler:
     # -- the whole run ------------------------------------------------------
 
     def compile(self, through: str = "M10") -> m.Mission:
-        """Compile the run up to and including `through` ("M1".."M10")."""
-        order = ["M1", "M2", "M3", "M5", "M6", "M7", "M8", "M4", "M9", "M10"]
+        """Compile the run up to and including `through` ("M1".."M10").
+
+        The milestone order is derived from the game's requirement graph
+        (``live/goals.py``), not chosen here.
+        """
+        order = goal_order(gd=self.gd)
         if through not in order:
             raise CompileError(f"unknown milestone {through!r}; known: {order}")
         wanted = order[: order.index(through) + 1]
