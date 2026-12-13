@@ -215,6 +215,11 @@ def wait_for(
         sched = scheduler or getattr(stream, "scheduler", None) or scheduler_
         if sched is None:
             raise ValueError("wait_for requires a scheduler (pass one or use world_stream)")
+        # The timeout budget starts now: bring the scheduler clock up to the game's
+        # tick first, or a stale clock charges the caller ticks that passed before.
+        advance = getattr(sched, "advance", None)
+        if advance is not None:
+            advance()
         last_world: list[T | None] = [None]
 
         def remember(world: T) -> None:

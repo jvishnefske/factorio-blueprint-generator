@@ -455,3 +455,20 @@ class TestWaitFor:
         assert err1[0].last_world == 5
         assert res2 == [8]
         assert err2 == []
+
+
+def test_wait_for_budget_starts_at_subscription_not_at_last_advance():
+    t = [100]
+    sched = TickScheduler(lambda: t[0])
+    stream = world_stream(lambda: t[0], lambda: t[0], sched)
+    t[0] = 200  # the game moved on; nobody advanced the scheduler yet
+    out: list = []
+    wait_for(stream, lambda w: w >= 1000, 50).subscribe(
+        on_error=lambda e: out.append(e), on_next=out.append
+    )
+    t[0] = 249
+    sched.advance()
+    assert out == []  # 49 ticks since subscribing: not timed out
+    t[0] = 250
+    sched.advance()
+    assert len(out) == 1 and isinstance(out[0], TickTimeout)
