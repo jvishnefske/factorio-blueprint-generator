@@ -452,6 +452,14 @@ a generator, ingredient/slot/output rules, recipe-change refund, idle drain, exa
 `test_m5_on_the_real_map_executes_in_the_simulator` no longer names `m5-0361-walk` (M5 is
 renumbered); the four-drill pocket stays covered by its unit tests.
 
+**Slow suite** (`-m slow`, model map unless noted): real-map M5 passes (all of M5 verified);
+model M5 passes (44 s wall); model M10 is the same expected xfail as on `bf027e2` (M9's stock
+drift, see the xfail reason). Model M8 verifies every step and reaches M8's end at game time
+48573 s against 56656 s on `bf027e2` (M5 ends 10201 vs 11745 s). Its last assertion read a
+spare roboport off the bus the moment the mission ended, which held only because the old plan
+got there late enough for 5 spares to pile up. The new plan takes the mall's first roboport as
+it appears, so the test now runs the factory 1800 s more before reading the bus, and passes (24 min wall).
+
 **Not verified live** (nothing here has touched the game): `set_recipe` on an assembling
 machine through the GUI, hand inserts into and takes from an assembler, the memory reader's
 view of an assembler's input/output contents (the cell's `wait`/`insert` read-backs depend
