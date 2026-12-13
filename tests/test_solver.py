@@ -367,6 +367,9 @@ def test_parse_energy():
     assert parse_energy("20J") == 20.0
     with pytest.raises(ValueError):
         parse_energy("4MW")
+    # REGRESSION (fuzz): an overflowing digit string parsed as inf joules
+    with pytest.raises(ValueError, match="out of range"):
+        parse_energy("9" * 400 + "J")
 
 
 def test_plan_carries_request_and_kit(gd, tech_rg):

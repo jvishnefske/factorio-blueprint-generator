@@ -202,3 +202,62 @@ def test_game_binary_symtab() -> None:
 @pytest.mark.skipif(not GAME_ELF.exists(), reason="game binary not installed")
 def test_game_binary_is_pie_with_zero_base() -> None:
     assert min_load_vaddr(GAME_ELF) == 0
+
+
+# ---------------------------------------------------------------------------
+# corrupt headers (regressions from fuzz/fuzz_elfsym.py): only ElfError escapes
+# ---------------------------------------------------------------------------
+
+
+def _patch(blob: bytes, offset: int, fmt: str, value: int) -> bytes:
+    out = bytearray(blob)
+    struct.pack_into(fmt, out, offset, value)
+    return bytes(out)
+
+
+def _shdr_off(blob: bytes) -> int:
+    return EHDR.unpack_from(blob)[6]
+
+
+def test_from_file_matches_load(elf_path: Path) -> None:
+    import io
+
+    st = SymTab.from_file(io.BytesIO(make_elf()))
+    assert [s.name for s in st.search("")] == [s.name for s in SymTab.load(elf_path).search("")]
+    assert min_load_vaddr(io.BytesIO(make_elf())) == 0x400000
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        lambda b: b[: len(b) - 10],  # section table truncated: struct.error
+        lambda b: _patch(b, 58, "<H", 8),  # e_shentsize below 64: struct.error
+        lambda b: _patch(b, 40, "<Q", 1 << 40),  # e_shoff past EOF
+        lambda b: _patch(b, _shdr_off(b) + 64 + 40, "<I", 9),  # sh_link to a missing section
+        lambda b: _patch(b, _shdr_off(b) + 64 + 56, "<Q", 8),  # sym entsize < 24
+        lambda b: _patch(b, _shdr_off(b) + 64 + 32, "<Q", 1 << 33),  # sh_size past EOF
+        lambda b: _patch(b, _shdr_off(b) + 128 + 32, "<Q", 3),  # .strtab cut mid-name
+    ],
+)
+def test_corrupt_headers_raise_elferror(corrupt) -> None:
+    import io
+
+    with pytest.raises(ElfError):
+        SymTab.from_file(io.BytesIO(corrupt(make_elf())))
+
+
+def test_corrupt_program_headers_raise_elferror() -> None:
+    import io
+
+    blob = _patch(make_elf(), 54, "<H", 8)  # e_phentsize below 56
+    with pytest.raises(ElfError):
+        min_load_vaddr(io.BytesIO(blob))
+    no_load = _patch(_patch(make_elf(), 64, "<I", 0), 64 + 56, "<I", 0)
+    with pytest.raises(ElfError, match="PT_LOAD"):
+        min_load_vaddr(io.BytesIO(no_load))
+
+
+def test_load_base_skips_lines_that_are_not_mappings() -> None:
+    maps = "0x10-0x20 r-xp 0 0 0 /opt/factorio/bin/factorio\n" + MAPS
+    assert load_base(maps, "/opt/factorio/bin/factorio") == 0x400000
+    assert load_base("zz-yy r 0 0 0 /x/factorio\n", "/x/factorio") is None

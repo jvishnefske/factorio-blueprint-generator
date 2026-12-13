@@ -17,6 +17,7 @@ CLI for human grepping of the symbol table:
 
 from __future__ import annotations
 
+import re
 import struct
 import sys
 from bisect import bisect_right
@@ -38,6 +39,10 @@ _EHDR = struct.Struct("<16sHHIQQQIHHHHHH")
 _PHDR = struct.Struct("<IIQQQQQQ")
 _SHDR = struct.Struct("<IIQQQQIIQQ")
 _SYM = struct.Struct("<IBBHQQ")
+
+# A maps line starts "<start>-<end>" in lowercase hex. Anything else is not a
+# mapping line (int(x, 16) alone would also take "0x", "_" and non-ASCII digits).
+_MAPS_START = re.compile(r"([0-9a-f]+)-[0-9a-f]+")
 
 
 class ElfError(ValueError):
@@ -70,6 +75,26 @@ class _Shdr:
     entsize: int
 
 
+def _file_size(f) -> int:
+    pos = f.tell()
+    size = f.seek(0, 2)
+    f.seek(pos)
+    return size
+
+
+def _read_exact(f, offset: int, size: int, what: str) -> bytes:
+    """Read exactly `size` bytes at `offset`, or raise ElfError.
+
+    Offsets and sizes come from the (untrusted) headers, so the range is checked
+    against the file length before reading: a corrupt header can neither make
+    us allocate gigabytes nor hand back a short buffer to unpack.
+    """
+    if offset < 0 or size < 0 or offset + size > _file_size(f):
+        raise ElfError(f"{what} ({size} bytes at offset {offset}) lies outside the file")
+    f.seek(offset)
+    return f.read(size)
+
+
 def _read_ehdr(f) -> tuple:
     f.seek(0)
     raw = f.read(_EHDR.size)
@@ -84,21 +109,28 @@ def _read_ehdr(f) -> tuple:
     return fields
 
 
+def _read_table(f, offset: int, entsize: int, count: int, entry: struct.Struct, what: str):
+    """Unpack `count` fixed-size entries of a header table, `entsize` bytes apart."""
+    if count and entsize < entry.size:
+        raise ElfError(f"{what} entry size {entsize} is smaller than {entry.size}")
+    raw = _read_exact(f, offset, entsize * count, what)
+    return [entry.unpack_from(raw, i * entsize) for i in range(count)]
+
+
 def _read_shdrs(f, ehdr: tuple) -> list[_Shdr]:
     (_, _, _, _, _, _, e_shoff, _, _, _, _, e_shentsize, e_shnum, _) = ehdr
-    f.seek(e_shoff)
-    raw = f.read(e_shentsize * e_shnum)
-    out = []
-    for i in range(e_shnum):
-        (_, sh_type, _, _, sh_offset, sh_size, sh_link, _, _, sh_entsize) = _SHDR.unpack_from(
-            raw, i * e_shentsize
+    return [
+        _Shdr(sh_type, sh_offset, sh_size, sh_link, sh_entsize)
+        for (_, sh_type, _, _, sh_offset, sh_size, sh_link, _, _, sh_entsize) in _read_table(
+            f, e_shoff, e_shentsize, e_shnum, _SHDR, "section header table"
         )
-        out.append(_Shdr(sh_type, sh_offset, sh_size, sh_link, sh_entsize))
-    return out
+    ]
 
 
 def _name_at(strtab: bytes, off: int) -> str:
-    end = strtab.index(b"\x00", off)
+    end = strtab.find(b"\x00", off)
+    if off >= len(strtab) or end < 0:
+        raise ElfError(f"symbol name offset {off} is not a terminated string in .strtab")
     return strtab[off:end].decode("utf-8", "replace")
 
 
@@ -113,22 +145,34 @@ class SymTab:
     @classmethod
     def load(cls, path: str | Path) -> SymTab:
         with open(path, "rb") as f:
-            ehdr = _read_ehdr(f)
-            shdrs = _read_shdrs(f, ehdr)
-            sh = next((s for s in shdrs if s.sh_type == SHT_SYMTAB), None)
-            if sh is None:
-                sh = next((s for s in shdrs if s.sh_type == SHT_DYNSYM), None)
-            if sh is None or sh.entsize == 0:
-                raise ElfError("no .symtab or .dynsym section")
-            strhdr = shdrs[sh.link]
-            f.seek(sh.offset)
-            symdata = f.read(sh.size)
-            f.seek(strhdr.offset)
-            strtab = f.read(strhdr.size)
+            return cls.from_file(f)
+
+    @classmethod
+    def from_file(cls, f) -> SymTab:
+        """Parse an ELF from a seekable binary file object (e.g. io.BytesIO).
+
+        Raises ElfError for anything that is not a well-formed 64-bit LE ELF
+        with a .symtab or .dynsym section.
+        """
+        ehdr = _read_ehdr(f)
+        shdrs = _read_shdrs(f, ehdr)
+        sh = next((s for s in shdrs if s.sh_type == SHT_SYMTAB), None)
+        if sh is None:
+            sh = next((s for s in shdrs if s.sh_type == SHT_DYNSYM), None)
+        if sh is None or sh.entsize == 0:
+            raise ElfError("no .symtab or .dynsym section")
+        if sh.entsize < _SYM.size:
+            raise ElfError(f"symbol entry size {sh.entsize} is smaller than {_SYM.size}")
+        if sh.link >= len(shdrs):
+            raise ElfError(f"symbol table links to missing section {sh.link}")
+        strhdr = shdrs[sh.link]
+        symdata = _read_exact(f, sh.offset, sh.size, "symbol table")
+        strtab = _read_exact(f, strhdr.offset, strhdr.size, "string table")
         syms: list[Sym] = []
-        for st_name, st_info, _other, st_shndx, st_value, st_size in _SYM.iter_unpack(
-            symdata[: (sh.size // sh.entsize) * _SYM.size]
-        ):
+        for i in range(sh.size // sh.entsize):
+            st_name, st_info, _other, st_shndx, st_value, st_size = _SYM.unpack_from(
+                symdata, i * sh.entsize
+            )
             if st_name == 0 or st_value == 0:
                 continue
             name = _name_at(strtab, st_name)
@@ -159,18 +203,27 @@ class SymTab:
         return sym, vaddr - sym.value
 
 
-def min_load_vaddr(path: str | Path) -> int:
-    """Smallest p_vaddr of PT_LOAD program headers (PIE base computation)."""
-    with open(path, "rb") as f:
-        ehdr = _read_ehdr(f)
-        e_phoff, e_phentsize, e_phnum = ehdr[5], ehdr[9], ehdr[10]
-        f.seek(e_phoff)
-        raw = f.read(e_phentsize * e_phnum)
-    vaddrs = []
-    for i in range(e_phnum):
-        p_type, _flags, _off, p_vaddr, *_ = _PHDR.unpack_from(raw, i * e_phentsize)
-        if p_type == PT_LOAD:
-            vaddrs.append(p_vaddr)
+def min_load_vaddr(path_or_file) -> int:
+    """Smallest p_vaddr of PT_LOAD program headers (PIE base computation).
+
+    Accepts a path or a seekable binary file object.
+    """
+    if hasattr(path_or_file, "read"):
+        return _min_load_vaddr(path_or_file)
+    with open(path_or_file, "rb") as f:
+        return _min_load_vaddr(f)
+
+
+def _min_load_vaddr(f) -> int:
+    ehdr = _read_ehdr(f)
+    e_phoff, e_phentsize, e_phnum = ehdr[5], ehdr[9], ehdr[10]
+    vaddrs = [
+        p_vaddr
+        for p_type, _flags, _off, p_vaddr, *_ in _read_table(
+            f, e_phoff, e_phentsize, e_phnum, _PHDR, "program header table"
+        )
+        if p_type == PT_LOAD
+    ]
     if not vaddrs:
         raise ElfError("no PT_LOAD program headers")
     return min(vaddrs)
@@ -181,6 +234,7 @@ def load_base(maps_text: str, exe_path: str, min_vaddr: int = 0) -> int | None:
 
     Pure function: lowest start address among file-backed mappings whose path
     matches exe_path (full path if equal, else same basename), minus min_vaddr.
+    Lines that are not mapping lines are skipped.
     """
     base_name = Path(exe_path).name
     starts = []
@@ -189,8 +243,9 @@ def load_base(maps_text: str, exe_path: str, min_vaddr: int = 0) -> int | None:
         if len(parts) < 6:
             continue
         path = parts[5]
-        if path == exe_path or Path(path).name == base_name:
-            starts.append(int(parts[0].split("-")[0], 16))
+        start = _MAPS_START.fullmatch(parts[0])
+        if start and (path == exe_path or Path(path).name == base_name):
+            starts.append(int(start.group(1), 16))
     if not starts:
         return None
     return min(starts) - min_vaddr

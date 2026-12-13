@@ -5,6 +5,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
@@ -99,3 +101,31 @@ def test_screen_to_world_inverts_world_to_screen():
     back = screen_to_world(geom, pose, px)
     assert abs(back[0] - tile[0]) < 0.02
     assert abs(back[1] - tile[1]) < 0.02
+
+
+def _encode(obj) -> str:
+    from factorio_bot.blueprint import encode
+
+    return encode(obj)
+
+
+@pytest.mark.parametrize(
+    "bp_json",
+    [
+        {"blueprint_book": {}},
+        {"blueprint": {"entities": [{"name": "a"}]}},
+        {"blueprint": {"entities": [{"name": 3, "position": {"x": 0, "y": 0}}]}},
+        {"blueprint": {"entities": [{"name": "a", "position": {"x": "1", "y": 0}}]}},
+        {"blueprint": {"entities": [{"name": "a", "position": {"x": 10**400, "y": 0}}]}},
+        {
+            "blueprint": {
+                "entities": [{"name": "a", "position": {"x": 0, "y": 0}, "direction": 1.5}]
+            }
+        },
+        {"blueprint": {"entities": [{"name": "a", "position": [0, 0]}]}},
+    ],
+)
+def test_blueprint_entities_malformed_is_valueerror(bp_json):
+    """REGRESSION (fuzz): KeyError/TypeError/OverflowError escaped."""
+    with pytest.raises(ValueError):
+        blueprint_entities(_encode(bp_json))
