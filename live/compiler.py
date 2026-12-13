@@ -43,7 +43,14 @@ from factorio_bot import gamedata, layout, lp, solver, techstate
 from factorio_bot.blueprint import Entity, assemble, encode
 from factorio_bot.gamedata import GameData
 from live import mission as m
-from live.simworld import FACING, FACING_NAME, SimMap, offshore_pump_directions, rotate_offset
+from live.simworld import (
+    FACING,
+    FACING_NAME,
+    SimMap,
+    offshore_pump_directions,
+    rotate_offset,
+    walled_in,
+)
 
 # What the character can get out of the ground by hand, and what only a
 # furnace can make. handcraft() stops recursing at both.
@@ -480,10 +487,23 @@ class Compiler:
         margin = self.STAND_MARGIN
         for cx in {math.floor(x - margin), math.floor(x + margin)}:
             for cy in {math.floor(y - margin), math.floor(y + margin)}:
-                tile = (cx, cy)
-                if tile in self.built or tile in self.terrain.water or tile in self.terrain.rocks:
+                if self.walk_blocked((cx, cy)):
                     return False
         return True
+
+    def walk_blocked(self, tile: tuple[int, int]) -> bool:
+        """Is `tile` under something the character cannot walk through?"""
+        return tile in self.built or tile in self.terrain.water or tile in self.terrain.rocks
+
+    def can_reach(self, x: float, y: float) -> bool:
+        """Can the character stand at (x, y) *and* walk there from where it is?
+
+        Open ground is not enough: run-20261212-112517 aimed m5-0361-walk at
+        two free tiles that four drills it had just placed closed in on every
+        side, and the walk ended 1.9 tiles short four times
+        (:func:`live.simworld.walled_in` has the measurement).
+        """
+        return self.can_stand(x, y) and not walled_in(self.walk_blocked, (x, y), self.pos)
 
     def standing_spot(
         self,
@@ -500,13 +520,17 @@ class Compiler:
         east, was *inside* the steam engine next to it, and the walk ended
         2.1 tiles short three times. When the wanted point is taken, the
         open point nearest to it that is still between `stand_off` and
-        `reach` from the target is used instead. With no open point at all
-        the wanted one stands: the walker then stops at the nearest ground it
-        finds, which is what every walk did before.
+        `reach` from the target is used instead. "Open" includes reachable
+        on foot from where the character is: a free spot walled in by
+        buildings is as unreachable as one inside a building
+        (:meth:`can_reach`). With no reachable point at all the nearest open
+        one (or the wanted one) stands and a note says so: the walker then
+        stops at the nearest ground it finds, which is what every walk did
+        before.
         """
-        if self.can_stand(*wanted):
+        if self.can_reach(*wanted):
             return wanted
-        best: tuple[float, tuple[float, float]] | None = None
+        spots: list[tuple[float, tuple[float, float]]] = []
         rings = max(1, int((reach - 0.5 - stand_off) / 0.5) + 1)
         for ring in range(rings):
             radius = stand_off + 0.5 * ring
@@ -516,12 +540,16 @@ class Compiler:
                     round(target[0] + radius * math.cos(angle), 2),
                     round(target[1] + radius * math.sin(angle), 2),
                 )
-                if not self.can_stand(*spot):
-                    continue
-                cost = math.hypot(spot[0] - wanted[0], spot[1] - wanted[1])
-                if best is None or cost < best[0]:
-                    best = (cost, spot)
-        return wanted if best is None else best[1]
+                if self.can_stand(*spot):
+                    spots.append((math.hypot(spot[0] - wanted[0], spot[1] - wanted[1]), spot))
+        spots.sort()
+        for _, spot in spots:
+            if not walled_in(self.walk_blocked, spot, self.pos):
+                return spot
+        self.notes.append(
+            f"no ground reachable on foot within {reach} of {target}; walking towards {wanted}"
+        )
+        return spots[0][1] if spots else wanted
 
     def checkpoint(self, name: str, expect: list[m.Condition]) -> None:
         self.emit("checkpoint", {"name": name}, expect, retries=0, tag="checkpoint")

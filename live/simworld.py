@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import math
 import random
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from factorio_bot import gamedata
@@ -279,6 +280,57 @@ def offshore_pump_can_build(
 def offshore_pump_directions(water: set[tuple[int, int]], tile: tuple[int, int]) -> list[int]:
     """The directions (0/4/8/12) an offshore pump on `tile` could face."""
     return [d for d in FACING if offshore_pump_can_build(water, tile, d)]
+
+
+#: How far (in tiles, Chebyshev) the free ground around a walk target has to
+#: reach before it counts as open country rather than a pocket.
+POCKET_RADIUS = 16
+
+
+def walled_in(
+    blocked: Callable[[tuple[int, int]], bool],
+    point: tuple[float, float],
+    origin: tuple[float, float],
+    radius: int = POCKET_RADIUS,
+) -> bool:
+    """True when the character cannot get from `origin` to `point` on foot.
+
+    The game's answer, measured on run-20261212-112517 (m5-0361-walk): four
+    3x3 drills placed edge to edge left two free tiles between them, and the
+    gaps between their collision boxes (0.3 of a tile) are narrower than the
+    character (0.4), so no character can enter. The walk aimed there ended
+    1.9 tiles short four times. Tile occupancy captures that: the free tiles
+    the character can move through are the ones no building covers, joined
+    edge to edge (two buildings meeting at a corner leave a 0.3 x 0.3 gap,
+    too narrow for a diagonal squeeze too).
+
+    `blocked(tile)` says whether a tile is covered (building, water, rock).
+    The free region around `point` is flooded; it is open when it contains
+    `origin`'s tile or reaches `radius` tiles out (a pocket bigger than that
+    is no pocket a planner makes). A point on a blocked tile is walled in.
+    """
+    start = (math.floor(point[0]), math.floor(point[1]))
+    goal = (math.floor(origin[0]), math.floor(origin[1]))
+    if blocked(start):
+        return True
+    seen = {start}
+    todo = [start]
+    while todo:
+        tile = todo.pop()
+        if tile == goal:
+            return False
+        if max(abs(tile[0] - start[0]), abs(tile[1] - start[1])) >= radius:
+            return False
+        for nxt in (
+            (tile[0] + 1, tile[1]),
+            (tile[0] - 1, tile[1]),
+            (tile[0], tile[1] + 1),
+            (tile[0], tile[1] - 1),
+        ):
+            if nxt not in seen and not blocked(nxt):
+                seen.add(nxt)
+                todo.append(nxt)
+    return True
 
 
 def footprint(
@@ -945,6 +997,16 @@ class SimWorld:
 
     def do_walk(self, step: Step) -> str:
         tx, ty = float(step.params["x"]), float(step.params["y"])
+        taken = set(self.occupied())
+
+        def blocked(tile: tuple[int, int]) -> bool:
+            return tile in taken or tile in self.map.water or tile in self.map.rocks
+
+        if walled_in(blocked, (tx, ty), (self.x, self.y)):
+            # The game's walker stops at the edge of what it can reach and the
+            # walk's `near` check fails (m5-0361-walk, run-20261212-112517);
+            # staying put fails it the same way.
+            return f"({tx}, {ty}) cannot be reached on foot from ({self.x:.1f}, {self.y:.1f})"
         dist = math.hypot(tx - self.x, ty - self.y)
         speed = self.gd.character.running_speed * 60  # tiles/sec
         self.advance(dist / speed if speed else 0.0)

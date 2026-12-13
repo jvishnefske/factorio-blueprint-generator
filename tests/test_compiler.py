@@ -27,6 +27,7 @@ from live.simworld import (  # noqa: E402
     offshore_pump_can_build,
     offshore_pump_directions,
     rotate_offset,
+    walled_in,
 )
 
 GD = gamedata.load()
@@ -437,6 +438,34 @@ def test_a_standing_spot_is_never_inside_a_building():
     assert c.can_stand(*spot)
     assert 3.0 - 1e-6 <= math.hypot(spot[0] + 33.0, spot[1] + 27.5) <= 7.0
     assert c.pos == spot
+
+
+def test_a_standing_spot_is_never_walled_in_by_what_was_built():
+    """run-20261212-112517, m5-0361-walk: to place the drill at (39.5, 115.5)
+    coming from (32.61, 109.61), the planner picked (37.25, 111.6) - free
+    ground, but closed in on all four sides by drills it had just placed.
+    The game's character got to (39.05, 110.95) and no further, four times."""
+    c = co.Compiler(terrain=SimMap(resources={}, water=set()), gd=GD)
+    for x, y in [(37.5, 109.5), (34.5, 110.5), (39.5, 112.5), (36.5, 113.5)]:
+        c.built |= set(footprint(GD, "electric-mining-drill", x, y))
+    c.pos = (32.61, 109.61)
+    c.walk_to(39.5, 115.5, reach=7.0, tol=1.0, stand_off=4.5)
+    spot = (c.steps[-1].params["x"], c.steps[-1].params["y"])
+    assert spot != (37.25, 111.6)
+    assert c.can_reach(*spot) and not walled_in(c.walk_blocked, spot, (32.61, 109.61))
+    assert 4.5 - 1e-6 <= math.hypot(spot[0] - 39.5, spot[1] - 115.5) <= 7.0
+
+
+def test_no_reachable_ground_falls_back_to_the_nearest_open_spot_with_a_note():
+    ring = {(x, y) for x in range(-9, 10) for y in range(-9, 10)} - {
+        (x, y) for x in range(-8, 9) for y in range(-8, 9)
+    }
+    c = co.Compiler(terrain=SimMap(resources={}, water=ring), gd=GD)
+    c.built = {(x, y) for x in range(-1, 2) for y in range(-1, 2)}
+    c.pos = (30.0, 0.0)
+    spot = c.standing_spot((0.0, 0.0), (2.0, 0.0), 2.0, 5.0)
+    assert c.can_stand(*spot) and not c.can_reach(*spot)
+    assert any("no ground reachable on foot" in n for n in c.notes)
 
 
 def test_open_ground_keeps_the_straight_line_spot():

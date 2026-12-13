@@ -102,6 +102,95 @@ def test_walk_moves_and_costs_time():
     assert world.time == pytest.approx(1.0, abs=0.01)
 
 
+# -- where the character can walk ------------------------------------------------
+
+#: The four drills of run-20261212-112517 that walled in the target of
+#: m5-0361-walk, (37.25, 111.6); the character got as far as (39.05, 110.95).
+POCKET_DRILLS = [(37.5, 109.5), (34.5, 110.5), (39.5, 112.5), (36.5, 113.5)]
+POCKET_FIXTURE = Path(__file__).parent / "data" / "walled-in-m5-0361-2.0.77.json"
+
+
+def drill_tiles(centres) -> set[tuple[int, int]]:
+    return {t for x, y in centres for t in sw.footprint(GD, "electric-mining-drill", x, y)}
+
+
+def test_four_drills_edge_to_edge_wall_in_the_tiles_between_them():
+    built = drill_tiles(POCKET_DRILLS)
+    assert {(36, 111), (37, 111)}.isdisjoint(built)  # free ground, but a pocket
+
+    def blocked(tile):
+        return tile in built
+
+    assert sw.walled_in(blocked, (37.25, 111.6), (32.61, 109.61))
+    assert sw.walled_in(blocked, (36.5, 111.5), (60.0, 111.5))
+    assert sw.walled_in(blocked, (37.5, 109.5), (32.61, 109.61))  # on a drill
+    assert not sw.walled_in(blocked, (34.3, 112.5), (32.61, 109.61))
+    # Take one drill away and the pocket opens.
+    built = drill_tiles(POCKET_DRILLS[:3])
+    assert not sw.walled_in(blocked, (37.25, 111.6), (32.61, 109.61))
+
+
+def test_a_closed_room_is_a_pocket_and_one_longer_than_the_radius_is_not():
+    def room(half: int) -> set[tuple[int, int]]:
+        sides = {(x, y) for x in range(-half, half + 1) for y in (-1, 1)}
+        return sides | {(-half, 0), (half, 0)}
+
+    small = room(10)
+    assert sw.walled_in(lambda t: t in small, (0.5, 0.5), (100.0, 100.0))
+    assert not sw.walled_in(lambda t: t in small, (0.5, 0.5), (8.5, 0.5))  # same room
+    # The flood stops at POCKET_RADIUS: a closed room that long counts as
+    # open ground (no planner step encloses one that big), which keeps a
+    # query on open ground to a bounded number of tiles.
+    big = room(sw.POCKET_RADIUS + 2)
+    assert not sw.walled_in(lambda t: t in big, (0.5, 0.5), (100.0, 100.0))
+    gap = small - {(10, 0)}
+    assert not sw.walled_in(lambda t: t in gap, (0.5, 0.5), (100.0, 100.0))
+
+
+def test_walled_in_agrees_with_the_game_on_every_point_a_character_fits():
+    """The oracle's own answer around m5-0361-walk (a copy of the run's last
+    autosave): `can_place_entity{name="character"}` on a 0.25-tile grid, and
+    the drills' collision boxes. A point the character fits on is reachable
+    in the game when the fitting points connect it to the open ground; the
+    tile model has to say the same for every one of them."""
+    raw = json.loads(POCKET_FIXTURE.read_text())
+    assert set(POCKET_DRILLS) <= {(x, y) for x, y, _box in raw["drills"]}
+    built = drill_tiles((x, y) for x, y, _box in raw["drills"])
+    rows, x0, y0, d = raw["rows"], raw["x0"], raw["y0"], raw["step"]
+    fits = {(i, j) for j, row in enumerate(rows) for i, c in enumerate(row) if c == "."}
+    outside = (len(rows[0]) - 1, 0)  # the open north-east corner
+    assert outside in fits
+    reached, todo = {outside}, [outside]
+    while todo:
+        i, j = todo.pop()
+        for n in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
+            if n in fits and n not in reached:
+                reached.add(n)
+                todo.append(n)
+    pocket = fits - reached
+    assert (round((37.25 - x0) / d), round((111.5 - y0) / d)) in pocket
+    origin = (x0 + outside[0] * d, y0 + outside[1] * d)
+    disagree = [
+        (x0 + i * d, y0 + j * d)
+        for i, j in fits
+        if sw.walled_in(lambda t: t in built, (x0 + i * d, y0 + j * d), origin)
+        != ((i, j) in pocket)
+    ]
+    assert not disagree, disagree[:10]
+
+
+def test_simworld_refuses_the_walk_the_game_could_not_finish():
+    world = sw.SimWorld(sim_map=sw.SimMap(resources={}, water=set()))
+    for x, y in POCKET_DRILLS:
+        world.entities.append(sw.SimEntity(name="electric-mining-drill", x=x, y=y))
+    world.x, world.y = 32.61, 109.61
+    refused = act(world, "walk", x=37.25, y=111.6)
+    assert "cannot be reached on foot" in refused
+    assert (world.x, world.y) == (32.61, 109.61) and world.time == 0.0
+    assert "walked" in act(world, "walk", x=34.3, y=112.5)
+    assert (world.x, world.y) == (34.3, 112.5)
+
+
 def test_hand_craft_consumes_real_ingredients():
     world = sw.SimWorld(inventory={"stone": 12})
     detail = act(world, "craft", item="stone-furnace", count=2)

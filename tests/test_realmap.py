@@ -97,6 +97,21 @@ def test_m2_on_the_real_map_executes_in_the_simulator(tmp_path):
     assert world.inventory.get("iron-plate", 0) >= 100
 
 
+@pytest.mark.slow
+def test_m5_on_the_real_map_executes_in_the_simulator():
+    """run-20261212-112517 stopped at m5-0361-walk: the target was walled in
+    by four drills the mission had just placed. The simulator now refuses a
+    walk the character cannot finish (it failed this mission at exactly that
+    step before the planner was fixed); the whole of M5 has to run."""
+    mission = compile_real("M5")
+    world = SimWorld(gd=GD, sim_map=real_map(), inventory=dict(START))
+    engine = Engine(world, log=lambda *_: None, clock=lambda: world.time, sleep=world.advance)
+    report = engine.run(mission)
+    bad = [(r.step_id, r.detail) for r in report.results if r.status not in ("verified", "skipped")]
+    assert not bad, bad[:5]
+    assert any(s.id == "m5-0361-walk" for s in mission.steps)
+
+
 # -- the first steam plant, on the real shoreline --------------------------------
 
 
