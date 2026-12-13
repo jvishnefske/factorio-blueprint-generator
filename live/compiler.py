@@ -671,7 +671,7 @@ class Compiler:
         self.emit(
             "insert",
             {"x": pos[0], "y": pos[1], "item": ore, "count": 1},
-            [m.entity_recipe(pos[0], pos[1], plate), m.item_delta(ore, at_most=-1)],
+            [m.entity_recipe(pos[0], pos[1], plate, product=plate), m.item_delta(ore, at_most=-1)],
             tag="seed",
             timeout=90.0,
         )
@@ -896,7 +896,7 @@ class Compiler:
         self.emit(
             "checkpoint",
             {"name": "m1-recipe-readback"},
-            [m.entity_recipe(furnace[0], furnace[1], "iron-plate")],
+            [m.entity_recipe(furnace[0], furnace[1], "iron-plate", product="iron-plate")],
             tag="checkpoint",
             retries=0,
         )

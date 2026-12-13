@@ -203,8 +203,21 @@ def no_entity_at(x: float, y: float, tol: float = 0.6, name: str | None = None) 
     return Condition("no_entity_at", args)
 
 
-def entity_recipe(x: float, y: float, recipe: str, tol: float = 0.6) -> Condition:
-    return Condition("entity_recipe", {"x": x, "y": y, "recipe": recipe, "tol": tol})
+def entity_recipe(
+    x: float, y: float, recipe: str, tol: float = 0.6, product: str | None = None
+) -> Condition:
+    """The machine at (x, y) runs `recipe`.
+
+    A furnace has no recipe of its own: it adopts one from the ore it is fed
+    and drops it again once the ore is used up. With `product` given, a
+    furnace that reads no recipe but holds that product has adopted the
+    recipe and finished - in fast mode (game.speed = N) 8 ore are smelted
+    before the bot looks (run-20261212-200208, m1-0021).
+    """
+    args = {"x": x, "y": y, "recipe": recipe, "tol": tol}
+    if product is not None:
+        args["product"] = product
+    return Condition("entity_recipe", args)
 
 
 def entity_contains(x: float, y: float, item: str, at_least: int, tol: float = 0.6) -> Condition:
@@ -303,6 +316,11 @@ def _check_entity_recipe(cond: Condition, after: WorldView, _before) -> Check:
         return _no(f"no entity within {cond.args.get('tol', 0.6)} of ({x}, {y})")
     if hit.recipe == recipe:
         return _ok(f"{hit.name} recipe={recipe}")
+    product = cond.args.get("product")
+    if product and hit.recipe is None:
+        made = sum((p or {}).get(product, 0) for p in (hit.contents, hit.fuel))
+        if made > 0:
+            return _ok(f"{hit.name} finished {recipe}: holds {product}={made}, recipe cleared")
     return _no(f"{hit.name} recipe {hit.recipe!r} != {recipe!r}")
 
 

@@ -79,6 +79,29 @@ def test_no_entity_at():
     assert m.evaluate(m.no_entity_at(5.5, 5.5, name="stone-furnace"), world)
 
 
+def test_a_furnace_that_finished_its_ore_has_adopted_the_recipe_if_it_holds_the_product():
+    """Fast mode: 8 ore are smelted before the bot looks, and a furnace drops
+    its recipe once its ore is used up (run-20261212-200208, m1-0021)."""
+    done = view(entities=[ent("stone-furnace", 2.0, 2.0, recipe=None, contents={"iron-plate": 8})])
+    with_product = m.entity_recipe(2.0, 2.0, "iron-plate", product="iron-plate")
+    check = m.evaluate(with_product, done)
+    assert check and "finished iron-plate" in check.detail
+    assert with_product.args["product"] == "iron-plate"
+    # without the product argument the old, strict reading stands
+    assert not m.evaluate(m.entity_recipe(2.0, 2.0, "iron-plate"), done)
+    assert "product" not in m.entity_recipe(2.0, 2.0, "iron-plate").args
+    # an idle furnace that holds none of it has not adopted anything
+    idle = view(entities=[ent("stone-furnace", 2.0, 2.0, recipe=None, contents={"coal": 1})])
+    assert not m.evaluate(with_product, idle)
+    unknown = view(entities=[ent("stone-furnace", 2.0, 2.0, recipe=None, contents=None)])
+    assert not m.evaluate(with_product, unknown)
+    # a furnace on another recipe is a miss, whatever it holds
+    other = view(
+        entities=[ent("stone-furnace", 2.0, 2.0, recipe="copper-plate", contents={"iron-plate": 3})]
+    )
+    assert not m.evaluate(with_product, other)
+
+
 def test_entity_recipe_and_contents():
     world = view(
         entities=[
