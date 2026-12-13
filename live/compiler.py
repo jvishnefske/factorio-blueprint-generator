@@ -1147,7 +1147,11 @@ class Compiler:
     def pairs_have_ore(self, plate: str, count: int) -> bool:
         """Can the pairs smelting `plate` still mine `count` more ore between them?"""
         pairs = [p for p in self.pairs if p[2] == plate]
-        return bool(pairs) and sum(max(0.0, self.pair_ore(p[0])) for p in pairs) >= count
+        left = sum(max(0.0, self.pair_ore(p[0])) for p in pairs)
+        # A margin, because the hands mine the same tiles (the nearest ore to
+        # the pair is often under it) and a fuelled drill keeps going past the
+        # take: offline the pairs ran dry 4 ore short of this estimate.
+        return bool(pairs) and left >= count * 1.25 + self.PLATES_PER_LOAD * len(pairs)
 
     def fuel_for(self, seconds: float, watts: float, spare: int = 2) -> int:
         """Coal items to keep a `watts` burner running for `seconds`."""
