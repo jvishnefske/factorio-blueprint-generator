@@ -258,6 +258,17 @@ def test_tie_break_is_the_lowest_milestone_number():
     assert g.order == ["M1", "M2", "M3"]
 
 
+def test_tie_break_applies_to_goals_freed_by_an_edge():
+    """M2 becomes ready only after M1; it still goes before the waiting M3."""
+    goals = {"M1": None, "M2": None, "M3": None}
+    assert gl._toposort(goals, {("M1", "M2"): []}) == ["M1", "M2", "M3"]
+    # the insertion order of the edges does not matter
+    edges = {("M8", "M9"): [], ("M8", "M4"): [], ("M7", "M8"): []}
+    rev = dict(reversed(list(edges.items())))
+    four = {"M4": None, "M7": None, "M8": None, "M9": None}
+    assert gl._toposort(four, edges) == gl._toposort(four, rev) == ["M7", "M8", "M4", "M9"]
+
+
 def test_toposort_reports_a_cycle_it_is_handed():
     with pytest.raises(gl.CycleError):
         gl._toposort({"M1": None, "M2": None}, {("M1", "M2"): [], ("M2", "M1"): []})
@@ -284,6 +295,20 @@ def test_requirements_choose_the_game_route():
     assert req.cheapest_entity(req.family("generators")) == "steam-engine"
     with pytest.raises(gl.GoalError):
         req.family("spaceships")
+
+
+def test_research_needs_a_lab_and_electric_machines_need_power():
+    req = gl.Requirements(GD)
+    kids = {f for f, _, _ in req.children(("tech", "automation"), 0)}
+    assert ("entity", "lab") in kids
+    kids = {f for f, _, _ in req.children(("entity", "assembling-machine-1"), 1)}
+    assert ("entity", "steam-engine") in kids
+    kids = {f for f, _, _ in req.children(("entity", "burner-mining-drill"), 1)}
+    assert ("entity", "steam-engine") not in kids
+    # so M3's power and lab clauses carry edges of their own
+    g = graph()
+    facts = {r.fact for r in g.reasons[("M3", "M6")]}
+    assert {("entity", "lab"), ("entity", "steam-engine")} <= facts
 
 
 def test_oil_processing_trigger_needs_a_pumpjack():
@@ -419,6 +444,8 @@ def test_stock_counts_inventory_and_chests():
 
 def test_bom_accepts_the_item_or_all_its_parts():
     term = gl.bom("rocket-silo")
+    placed = _view(entities=[EntitySpec("rocket-silo", 0, 0)])
+    assert gl.evaluate_term(term, placed, gd=GD)  # built counts as on hand
     parts = {i.name: int(i.amount) for i in GD.recipes["rocket-silo"].ingredients}
     assert gl.evaluate_term(term, _view(inventory={"rocket-silo": 1}), gd=GD)
     assert gl.evaluate_term(term, _view(inventory=parts), gd=GD)
