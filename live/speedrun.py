@@ -69,7 +69,18 @@ def load_terrain(args) -> SimMap:
         db = json.loads(Path(args.oracle).read_text())
         log(f"map from {args.oracle}: {len(db.get('resources', []))} resource tiles")
         return SimMap.from_oracle(db)
-    return SimMap.nauvis_like(seed=args.seed)
+    return SimMap.nauvis_like(seed=args.seed, ore=parse_ore(getattr(args, "ore", None)))
+
+
+def parse_ore(spec: str | None) -> dict[str, int] | None:
+    """`iron-ore=600,copper-ore=600` -> per-tile base amounts (finite ore)."""
+    if not spec:
+        return None
+    out: dict[str, int] = {}
+    for part in spec.split(","):
+        name, _, amount = part.partition("=")
+        out[name.strip()] = int(amount)
+    return out
 
 
 def build_mission(args) -> Mission:
@@ -628,6 +639,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--journal", help="journal path (sim mode; live mode uses the workdir)")
     ap.add_argument("--oracle", help="oracle dump json to compile against a real map")
     ap.add_argument("--seed", type=int, default=424242, help="model-map seed")
+    ap.add_argument(
+        "--ore",
+        help="finite ore on the model map: per-tile base amounts, e.g. iron-ore=600,coal=900 "
+        "(default: unbounded)",
+    )
     ap.add_argument("--labs", type=int, default=12, help="lab fleet size to plan for")
     ap.add_argument(
         "--hand-craft-limit",

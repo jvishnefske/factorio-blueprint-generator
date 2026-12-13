@@ -49,6 +49,7 @@ source = [
     "live.fastmode",
     "live.runstats",
     "live.buildorder",
+    "live.bench_planner",
 ]
 
 [tool.coverage.report]
