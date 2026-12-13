@@ -78,7 +78,13 @@ def build_mission(args) -> Mission:
         log(f"loaded {mission.name}: {len(mission)} steps")
         return mission
     config = co.Config(labs=args.labs, hand_craft_limit=args.hand_craft_limit)
-    mission = co.Compiler(terrain=load_terrain(args), config=config).compile(through=args.through)
+    if getattr(args, "planner", "default") == "lp":
+        from live.buildorder import PlannedCompiler
+
+        compiler = PlannedCompiler(terrain=load_terrain(args), config=config)
+    else:
+        compiler = co.Compiler(terrain=load_terrain(args), config=config)
+    mission = compiler.compile(through=args.through)
     log(f"compiled {mission.name}: {len(mission)} steps")
     for note in mission.meta["notes"]:
         log(f"  {note}")
@@ -637,6 +643,13 @@ def main(argv: list[str] | None = None) -> int:
         action="store_const",
         const=None,
         help="hand-craft everything, as before the policy",
+    )
+    ap.add_argument(
+        "--planner",
+        choices=("default", "lp"),
+        default="default",
+        help="build order after M3: the fixed milestone order (default) or the MILP "
+        "build-order planner (live/buildorder.py)",
     )
     ap.add_argument("--resume", action="store_true", help="skip steps a journal already verified")
     ap.add_argument("--verbose", action="store_true")

@@ -24,12 +24,15 @@ Variables per period t (``n`` cumulative units built, ``u`` units running,
 ``S`` item stock, ``v`` site-visited binaries) and constraints:
 
 - stock balance: S[t] = S[t-1] + period * rates . u[t] - cost . (n[t]-n[t-1])
-  - packs . (q[t]-q[t-1]) >= 0  (what is built is paid for from what was made);
+  - packs . (q[t]-q[t-1]) - once . (y[t]-y[t-1]) >= 0  (what is built is paid
+  for from what was made; ``y`` flips to 1 with an action's first unit, which
+  pays its one-off cost - the buffers a new kind of module fills);
 - a unit runs only once it stood at the start of the period: u[t] <= n[t-1];
-- character time: labour . (n[t]-n[t-1]) + sum over visited sites of the
-  round trip from the base <= period (the walking term is sequence-dependent
-  in reality; a round trip per visited site is its upper bound, and the
-  ordering pass below shortens it);
+- character time, cumulative: labour . n[t] + the round trips to every site
+  visited so far <= t periods (the walking term is sequence-dependent in
+  reality; a round trip per visited site is its upper bound, and the ordering
+  pass below shortens it; cumulative, because idle time can be spent crafting
+  ahead and one unit may take longer than a period);
 - power: draw . u[t] <= 0 (generators carry negative draw);
 - finite ore: total mined from a site <= its ore, and its drill slots;
 - techs: an action needs its techs researched before the period starts,
@@ -80,6 +83,14 @@ class Action:
     lab_speed: float = 0.0  # research units*seconds per second per running unit
     kind: str = ""  # free-form tag for the consumer (compiler front-end)
     params: dict = field(default_factory=dict)
+    # A factory module that runs whenever it stands (its inserters pull from
+    # the shared pool whether or not the plan would like it to idle): the
+    # plan must keep it fed. Labs and generators are not: they follow demand.
+    always_on: bool = False
+    # Items taken once, when the first unit goes down: the shared buffers a
+    # new kind of module fills before its product flows (ten stacks of each
+    # intermediate on the bus, in the simulator's model of belts and chests).
+    once_cost: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -239,7 +250,7 @@ def solve(
     techs = [k for k in P.techs if k.name not in P.researched]
     tech_names = {k.name for k in techs}
     items = sorted(
-        {i for a in actions for i in (*a.cost, *a.rates)}
+        {i for a in actions for i in (*a.cost, *a.rates, *a.once_cost)}
         | {i for k in techs for i in k.packs}
         | {i for g in P.goals for i in g.produced}
     )
@@ -256,6 +267,11 @@ def solve(
     for g in P.goals:
         for t in range(1, T + 1):
             idx.add(("g", g.name, t), 0.0, 1.0, True)
+    once = [a for a in actions if a.once_cost]
+    for a in once:
+        for t in range(1, T + 1):
+            # 1 once the first unit stands (fixed to 1 if one stood at the start)
+            idx.add(("y", a.name, t), 1.0 if a.initial else 0.0, 1.0, True)
     for i in items:
         for t in range(1, T + 1):
             idx.add(("S", i, t), 0.0, math.inf, False)
@@ -293,7 +309,7 @@ def solve(
             rows.add(terms, -c, math.inf)
             terms = {idx[("u", a.name, t)]: 1.0}
             c = put(terms, n(a, t - 1), -1.0)
-            rows.add(terms, -math.inf, -c)
+            rows.add(terms, -c if a.always_on else -math.inf, -c)
             # techs before the period starts
             for tech in sorted(a.techs):
                 terms = {}
@@ -310,9 +326,12 @@ def solve(
                     {idx[("r", k.name, t)]: 1.0, idx[("r", k.name, t - 1)]: -1.0}, 0.0, math.inf
                 )
             for pre in sorted(k.prerequisites):
-                # research on k starts only once its prerequisites are done
+                # k makes progress in a period only if its prerequisites are
+                # done by that period's end: the labs' capacity bounds the work
+                # of both. Requiring them a period earlier made a 15-deep chain
+                # take 15 periods however many labs stood idle.
                 terms = {idx[("q", k.name, t)]: 1.0}
-                c = put(terms, tech_done(pre, t - 1), -1.0)
+                c = put(terms, tech_done(pre, t), -1.0)
                 rows.add(terms, -math.inf, -c)
         # labs: progress this period within the labs' capacity
         terms = {}
@@ -343,22 +362,39 @@ def solve(
                 if k.packs.get(i):
                     const -= put(terms, q(k, t), k.packs[i])
                     const -= put(terms, q(k, t - 1), -k.packs[i])
+            for a in once:
+                if a.once_cost.get(i) and not a.initial:
+                    _add(terms, idx[("y", a.name, t)], a.once_cost[i])
+                    if t > 1:
+                        _add(terms, idx[("y", a.name, t - 1)], -a.once_cost[i])
             rows.add(terms, const, const)
+        for a in once:
+            # y[t] is 1 once any unit stands, and never goes back
+            terms = {idx[("n", a.name, t)]: 1.0, idx[("y", a.name, t)]: -float(a.max_units)}
+            rows.add(terms, -math.inf, 0.0)
+            if t > 1:
+                rows.add(
+                    {idx[("y", a.name, t)]: 1.0, idx[("y", a.name, t - 1)]: -1.0}, 0.0, math.inf
+                )
         # power
         terms = {idx[("u", a.name, t)]: a.power for a in actions if a.power}
         if terms:
             rows.add(terms, -math.inf, 0.0)
-        # character time, with a round trip per visited site
+        # character time, cumulative: what is built by the end of period t,
+        # plus a round trip per visited site, fits in t periods of hands. The
+        # cumulative form lets idle time be spent crafting ahead (stock first,
+        # then one trip) and lets one unit take longer than a period.
         terms = {}
         const = 0.0
         for a in actions:
             if a.labour:
                 const += put(terms, n(a, t), a.labour)
-                const += put(terms, n(a, t - 1), -a.labour)
+                const -= a.labour * a.initial
         for s in sites_used:
             trip = P.trip_seconds(s)
             if trip > 0:
-                _add(terms, idx[("v", s, t)], trip)
+                for tau in range(1, t + 1):
+                    _add(terms, idx[("v", s, tau)], trip)
             visit: dict[int, float] = {idx[("v", s, t)]: -1000.0}
             vc = 0.0
             for a in actions:
@@ -366,7 +402,7 @@ def solve(
                     vc += put(visit, n(a, t), 1.0)
                     vc += put(visit, n(a, t - 1), -1.0)
             rows.add(visit, -math.inf, -vc)
-        rows.add(terms, -math.inf, P.labour_share * dt - const)
+        rows.add(terms, -math.inf, P.labour_share * dt * t - const)
         # goals
         for g in P.goals:
             gcol = idx[("g", g.name, t)]
@@ -489,8 +525,10 @@ def order_builds(
     Within a period: research queued first (it costs no walking and the labs
     should not wait), then one tour over the sites that period builds at -
     nearest neighbour from wherever the previous period ended, everything at
-    a site done in one visit (craft and stock first, then one trip). Ties
-    break on names, so the order is deterministic.
+    a site done in one visit (craft and stock first, then one trip) - except
+    that a producer always comes before what it feeds (drills before their
+    furnaces), which can cost a second visit. Ties break on names, so the
+    order is deterministic.
     """
     pos = problem.base
     walk = 0.0
@@ -505,17 +543,37 @@ def order_builds(
             if research_start[k] == t and k not in queued:
                 orders.append(Order(period=t, kind="research", name=k))
                 queued.add(k)
-        todo: dict[str, list[tuple[str, int]]] = {}
-        for name in sorted(builds):
-            units = builds[name][t - 1]
-            if units > 0:
-                todo.setdefault(by_action[name].site, []).append((name, units))
+        todo = {name: builds[name][t - 1] for name in sorted(builds) if builds[name][t - 1] > 0}
         while todo:
+            # Producers before consumers inside a period (drills before the
+            # furnaces they feed): only actions none of whose inputs another
+            # pending action makes are ready. Among those, the nearest site,
+            # and everything ready there in one visit.
+            ready = [a for a in todo if not _waits_on(by_action[a], todo, by_action)]
+            if not ready:  # a cycle (two actions feeding each other): fall back
+                ready = list(todo)
             here = pos
-            nxt = min(todo, key=lambda s: (_octile(problem.site(s), here), s))
+            nxt = min(
+                {by_action[a].site for a in ready},
+                key=lambda s: (_octile(problem.site(s), here), s),
+            )
             walk += _octile(problem.site(nxt), here) / WALK_TILES_PER_SECOND
             s = problem.site(nxt)
             pos = (s.x, s.y)
-            for name, units in todo.pop(nxt):
-                orders.append(Order(period=t, kind="build", name=name, units=units, site=nxt))
+            for name in [a for a in ready if by_action[a].site == nxt]:
+                orders.append(
+                    Order(period=t, kind="build", name=name, units=todo.pop(name), site=nxt)
+                )
     return orders, walk
+
+
+def _waits_on(action: Action, pending: dict, by_action: dict) -> bool:
+    """Does another pending action make something `action` consumes?"""
+    inputs = {i for i, r in action.rates.items() if r < 0} | set(action.cost)
+    for other in pending:
+        if other == action.name:
+            continue
+        made = {i for i, r in by_action[other].rates.items() if r > 0}
+        if made & inputs:
+            return True
+    return False
