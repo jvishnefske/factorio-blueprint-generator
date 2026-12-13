@@ -1238,3 +1238,33 @@ def test_queuing_research_keeps_the_running_ones_progress_and_takes_queued_prere
     # automation-2's prerequisites are queued ahead now: the game's queue takes it.
     assert "queued" in act(world, "research", tech="automation-2")
     assert world.research_queue == ["steel-processing", "logistic-science-pack", "automation-2"]
+
+
+def test_a_pumpjack_needs_the_well_under_its_centre():
+    """resource searching radius 0.49: the well must be the middle tile. The
+    compiler used to put the well at the top-left corner, which on the real
+    map's single-tile wells left every pumpjack mining nothing."""
+    world = sw.SimWorld(
+        sim_map=sw.SimMap(resources={(10, 10): "crude-oil"}),
+        inventory={"pumpjack": 2},
+        researched={"oil-gathering"},
+    )
+    world.x, world.y = 14.0, 14.0
+    corner = act(world, "place", entity="pumpjack", x=11.5, y=11.5)  # well at top-left
+    assert "cannot be placed off" in corner
+    assert "placed" in act(world, "place", entity="pumpjack", x=10.5, y=10.5)
+
+
+def test_a_drill_mines_the_ore_under_its_body_not_what_its_reach_touches():
+    tiles = {(x, y): "iron-ore" for x in range(-1, 2) for y in range(-1, 2)}
+    tiles[(-2, -2)] = "stone"  # in the 5x5 reach, first in row order
+    world = sw.SimWorld(
+        sim_map=sw.SimMap(resources=tiles),
+        inventory={"electric-mining-drill": 1},
+        researched={"electric-mining-drill"},
+    )
+    world.entities.append(sw.SimEntity(name="solar-panel", x=40.5, y=40.5))
+    world.x, world.y = 4.0, 4.0
+    act(world, "place", entity="electric-mining-drill", x=0.5, y=0.5, connected=True)
+    world.advance(20)
+    assert world.bus.get("iron-ore", 0) > 0 and "stone" not in world.bus
