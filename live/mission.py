@@ -220,10 +220,21 @@ def entity_recipe(
     return Condition("entity_recipe", args)
 
 
-def entity_contains(x: float, y: float, item: str, at_least: int, tol: float = 0.6) -> Condition:
-    return Condition(
-        "entity_contains", {"x": x, "y": y, "item": item, "at_least": at_least, "tol": tol}
-    )
+def entity_contains(
+    x: float, y: float, item: str, at_least: int, tol: float = 0.6, product: str | None = None
+) -> Condition:
+    """The entity at (x, y) holds `at_least` of `item`.
+
+    With `product` given, what the machine has already made of `item` counts
+    too: ore fed to a furnace is smelted while the bot looks - at
+    game.speed=10 four copper ore are plates within two wall seconds
+    (run-20261212-201444, m3-0104) - and a furnace holding plates and no ore
+    was fed all the same.
+    """
+    args = {"x": x, "y": y, "item": item, "at_least": at_least, "tol": tol}
+    if product is not None:
+        args["product"] = product
+    return Condition("entity_contains", args)
 
 
 def researched(tech: str) -> Condition:
@@ -335,6 +346,12 @@ def _check_entity_contains(cond: Condition, after: WorldView, _before) -> Check:
     got = sum(p.get(item, 0) for p in pools)
     if got >= want:
         return _ok(f"{hit.name} holds {item}={got}>={want}")
+    product = cond.args.get("product")
+    if product:
+        made = sum(p.get(product, 0) for p in pools)
+        if got + made >= want:
+            return _ok(f"{hit.name} holds {item}={got} and {product}={made} made of it")
+        return _no(f"{hit.name} holds {item}={got} and {product}={made}, <{want}")
     return _no(f"{hit.name} holds {item}={got}<{want}")
 
 

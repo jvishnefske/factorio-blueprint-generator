@@ -686,16 +686,19 @@ class Compiler:
             timeout=90.0,
         )
 
-    def insert(self, pos: tuple[float, float], item: str, count: int) -> None:
+    def insert(
+        self, pos: tuple[float, float], item: str, count: int, product: str | None = None
+    ) -> None:
         self.walk_to(pos[0], pos[1], reach=7.0, tol=2.0, stand_off=3.0)
         # "at least one of it is in there" plus "exactly this much left my
         # hands": a burner eats its fuel while we watch, so demanding the full
-        # count still be inside it double-feeds on the retry.
+        # count still be inside it double-feeds on the retry. Ore going into a
+        # furnace names its plate (`product`): what was smelted already counts.
         self.emit(
             "insert",
             {"x": pos[0], "y": pos[1], "item": item, "count": count},
             [
-                m.entity_contains(pos[0], pos[1], item, 1),
+                m.entity_contains(pos[0], pos[1], item, 1, product=product),
                 m.item_delta(item, at_most=-count),
             ],
             tag="insert",
@@ -832,7 +835,7 @@ class Compiler:
             self.ensure_fuel(sum(fuel.values()))
             for pos, load, _plates in loads:
                 self.insert(pos, FUEL, fuel[pos])
-                self.insert(pos, ore, load)
+                self.insert(pos, ore, load, product=plate)
             for pos, _load, plates in loads:
                 self.wait_for(
                     [m.entity_contains(pos[0], pos[1], plate, plates)],
@@ -891,7 +894,7 @@ class Compiler:
         self.insert(drill, FUEL, 3)
         furnace = self.place("stone-furnace", furnace_site)
         self.insert(furnace, FUEL, 3)
-        self.insert(furnace, "iron-ore", 8)
+        self.insert(furnace, "iron-ore", 8, product="iron-plate")
         # Inserting ore is how a furnace gets its recipe (R2): read it back.
         self.emit(
             "checkpoint",

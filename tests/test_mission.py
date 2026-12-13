@@ -102,6 +102,25 @@ def test_a_furnace_that_finished_its_ore_has_adopted_the_recipe_if_it_holds_the_
     assert not m.evaluate(with_product, other)
 
 
+def test_ore_a_furnace_already_smelted_counts_as_fed_when_the_product_is_named():
+    smelted = view(
+        entities=[ent("stone-furnace", 2.0, 2.0, contents={"copper-plate": 3}, fuel={"coal": 2})]
+    )
+    fed = m.entity_contains(2.0, 2.0, "copper-ore", 1, product="copper-plate")
+    check = m.evaluate(fed, smelted)
+    assert check and "copper-plate=3 made of it" in check.detail
+    assert not m.evaluate(m.entity_contains(2.0, 2.0, "copper-ore", 1), smelted)  # strict
+    assert "product" not in m.entity_contains(2.0, 2.0, "copper-ore", 1).args
+    # ore plus plates add up; neither is a miss with the numbers in it
+    half = view(
+        entities=[ent("stone-furnace", 2.0, 2.0, contents={"copper-ore": 1, "copper-plate": 1})]
+    )
+    assert m.evaluate(m.entity_contains(2.0, 2.0, "copper-ore", 2, product="copper-plate"), half)
+    empty = view(entities=[ent("stone-furnace", 2.0, 2.0, contents={}, fuel={"coal": 1})])
+    miss = m.evaluate(fed, empty)
+    assert not miss and "copper-ore=0 and copper-plate=0" in miss.detail
+
+
 def test_entity_recipe_and_contents():
     world = view(
         entities=[
