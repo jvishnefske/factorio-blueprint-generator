@@ -313,6 +313,10 @@ class Module:
     # single-product smelting module records what its furnaces must smelt so
     # the run can set it the way the game does - by feeding them one ore.
     smelt_recipe: str | None = None
+    # Product -> stock level at which this module's machines stop (a mall's
+    # limited output chest). One-off hardware must not be made forever: the
+    # mall otherwise eats the steel the rest of the run needs.
+    output_limits: dict[str, int] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return {
@@ -323,6 +327,7 @@ class Module:
             "outputs": self.outputs,
             "layout_complete": self.layout_complete,
             "note": self.note,
+            **({"output_limits": self.output_limits} if self.output_limits else {}),
         }
 
 
@@ -421,6 +426,7 @@ class Compiler:
         self._n = 0
         self._milestone = "M0"
         self._bus_chest: tuple[float, float] | None = None
+        self._bus_chest_step: m.Step | None = None
         # (drill, furnace, plate) pairs from M2: they mine and smelt on their
         # own, so later milestones only have to fuel them and take the output.
         self.pairs: list[tuple[tuple[float, float], tuple[float, float], str]] = []
@@ -726,10 +732,15 @@ class Compiler:
         )
         self.stock[ore] = max(0, self.stock.get(ore, 0) - 1)
 
-    def set_recipe(self, pos: tuple[float, float], recipe: str) -> None:
+    def set_recipe(
+        self, pos: tuple[float, float], recipe: str, limit: dict[str, int] | None = None
+    ) -> None:
+        params: dict = {"x": pos[0], "y": pos[1], "recipe": recipe}
+        if limit:
+            params["limit"] = dict(limit)
         self.emit(
             "set_recipe",
-            {"x": pos[0], "y": pos[1], "recipe": recipe},
+            params,
             [m.entity_recipe(pos[0], pos[1], recipe)],
             tag="recipe",
             timeout=90.0,
@@ -2038,9 +2049,46 @@ class Compiler:
                 tag=f"build-{mod.name}",
             )
             if ent.recipe:
-                self.set_recipe(pos, ent.recipe)
+                self.set_recipe(pos, ent.recipe, self.recipe_limit(mod, ent.recipe))
             elif mod.smelt_recipe and _is_furnace(self.gd, ent.name):
                 self.seed_furnace(pos, mod.smelt_recipe)
+
+    def recipe_limit(self, mod: Module, recipe: str) -> dict[str, int] | None:
+        """The output limit a machine of `mod` on `recipe` gets, if any."""
+        if not mod.output_limits:
+            return None
+        products = {res.name for res in self.gd.recipes[recipe].results}
+        limit = {k: v for k, v in mod.output_limits.items() if k in products}
+        return limit or None
+
+    def one_off_limits(self, mod: Module, finals: dict[str, int]) -> dict[str, int]:
+        """Stock levels that let `mod` make `finals` once, and no more.
+
+        Every item the module's own machines make gets a limit equal to what
+        one set of `finals` needs of it, walked down the module's recipes (an
+        intermediate the module makes for itself is capped at one set's worth
+        too). The machines restock to that level as the run takes items out.
+        """
+        made = {}
+        for ent in mod.entities:
+            if ent.recipe:
+                for res in self.gd.recipes[ent.recipe].results:
+                    made.setdefault(res.name, ent.recipe)
+        need: dict[str, float] = {}
+
+        def add(item: str, count: float, depth: int = 0) -> None:
+            if item not in made or depth > 20:
+                return
+            need[item] = need.get(item, 0.0) + count
+            recipe = self.gd.recipes[made[item]]
+            crafts = count / (recipe.result_amount(item) or 1)
+            for ing in recipe.ingredients:
+                if not self.gd.is_fluid(ing.name):
+                    add(ing.name, ing.amount * crafts, depth + 1)
+
+        for item, count in sorted(finals.items()):
+            add(item, float(count))
+        return {item: max(1, int(math.ceil(n))) for item, n in sorted(need.items())}
 
     def _stamp_module(self, mod: Module) -> None:
         """One blueprint import for the whole module, then wait for the bots.
@@ -2051,6 +2099,12 @@ class Compiler:
         the real gate.
         """
         dx, dy = mod.origin
+        # The bots build the ghosts out of the inventory, so the stamp spends
+        # the module's items just as hand placement does. Not counting them
+        # left the projection holding the M4 demo's furnaces, which a later
+        # hand-fed smelter then "placed" from stock that was not there.
+        for item, count in self.module_items(mod).items():
+            self.stock[item] = max(0, self.stock.get(item, 0) - count)
         bp = encode(
             assemble(
                 mod.entities,
@@ -2078,6 +2132,13 @@ class Compiler:
             for ent in mod.entities:
                 if _is_furnace(self.gd, ent.name):
                     self.seed_furnace((ent.x + dx, ent.y + dy), mod.smelt_recipe)
+        # A blueprint carries recipes but not output limits: set those by hand.
+        for ent in mod.entities:
+            limit = self.recipe_limit(mod, ent.recipe) if ent.recipe else None
+            if limit:
+                pos = (ent.x + dx, ent.y + dy)
+                self.walk_to(*pos, reach=8.0, tol=2.0, stand_off=2.5)
+                self.set_recipe(pos, ent.recipe, limit)
 
     # -- the factory plan -------------------------------------------------
 
@@ -2272,7 +2333,39 @@ class Compiler:
             tile = self.sites.reserve(1, 1, near=self.pos, pad=0)
             self.clear_block(tile[0], tile[1], 1, 1)
             self._bus_chest = self.place(chest, tile, connected=True, tag="bus")
+            self._bus_chest_step = self.steps[-1]
         return self._bus_chest
+
+    def filter_bus_chest(self) -> list[str]:
+        """Filter the monitor chest to every item the mission reads from it.
+
+        The chest is the run's window on the bus, one stack per item. Left
+        unfiltered it shows whatever kinds come first, and once the bus
+        carries more kinds than the chest has slots the rest are invisible:
+        M9 waited forever for steel-plate on a 16-slot chest. Run after the
+        whole mission is compiled, because the shopping list grows with it.
+        Live, each filter is one filtered inserter off the bus.
+        """
+        if self._bus_chest is None or self._bus_chest_step is None:
+            return []
+        cx, cy = self._bus_chest
+        items: set[str] = set()
+        for step in self.steps:
+            if step.kind == "take" and (step.params["x"], step.params["y"]) == (cx, cy):
+                items.add(step.params["item"])
+            for cond in (*step.expect, *step.require):
+                args = cond.args
+                if cond.kind == "entity_contains" and (args["x"], args["y"]) == (cx, cy):
+                    items.add(args["item"])
+        filters = sorted(items)
+        slots = self.gd.entities[self.cfg.monitor_chest].inventory_size or 16
+        if len(filters) > slots:
+            raise CompileError(
+                f"the monitor chest has {slots} slots and the run reads {len(filters)} "
+                f"items from it: {filters}"
+            )
+        self._bus_chest_step.params["filters"] = filters
+        return filters
 
     # -- research driving -------------------------------------------------
 
@@ -2621,6 +2714,18 @@ class Compiler:
             inputs=frozenset({*PLATES, "iron-ore", "copper-ore", "coal", "stone", "water"}),
             machine_overrides=self.smelter_overrides(),
         )
+        # The mall makes one-off hardware: one set of it, restocked as the run
+        # takes it, never a bus-full. Unlimited, it made rocket silos (1000
+        # steel each) and platform foundations until the bus held ten stacks,
+        # and every steel plate went there - M9 then waited forever for 16
+        # steel in the monitor chest (measured on the model map).
+        finals = dict(self.machine_only(hardware))
+        finals["rocket-silo"] = 1
+        finals[LAUNCH_CARGO] = 1
+        mall.output_limits = self.one_off_limits(mall, finals)
+        # Live, that is a limited output chest per machine, which the bot does
+        # not build yet (logistics are idealised): a layout gap.
+        self.layout_gaps.append("mall-output-limits")
         # The mall draws plates like any other consumer, and it is the first
         # thing to need stone (concrete for the silo): extend the smeltery and
         # the drills for both, or it starves everything else.
@@ -2780,6 +2885,7 @@ class Compiler:
                 self.milestone_m9(plan)
             elif name == "M10":
                 self.milestone_m10()
+        self.filter_bus_chest()
         mission = m.Mission(
             name=f"speedrun-{through.lower()}",
             steps=self.steps,
