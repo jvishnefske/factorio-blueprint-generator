@@ -434,11 +434,19 @@ def test_capture_loop_counts_frames_and_finalises(tmp_path):
     assert 0.5 <= info["duration_s"] <= 3.0  # real time, not sped up or stretched
 
 
-def test_capture_waits_for_the_display_and_stops_cleanly_without_one(tmp_path):
+def test_capture_waits_for_the_display_and_stops_cleanly_without_one(tmp_path, monkeypatch):
     """Started before the X server exists (the recorder starts before boot):
-    it waits for the screen file, and a stop while waiting is not an error."""
+    it waits for the screen file, and a stop while waiting is not an error.
+
+    The wait comes before any encoder is started, so this holds whether or not
+    the host has an ffmpeg: one is named here and must never be launched."""
     import threading
 
+    def no_encoder(*args, **kwargs):
+        raise AssertionError("the encoder started without a display")
+
+    monkeypatch.setattr(video, "ffmpeg_path", lambda: "/nonexistent/ffmpeg")
+    monkeypatch.setattr(video.subprocess, "Popen", no_encoder)
     stop = threading.Event()
     threading.Timer(0.3, stop.set).start()
     assert video.capture(tmp_path / "never", tmp_path / "o.mp4", None, stop=stop) == 0
