@@ -232,3 +232,57 @@ def test_site_lookup_and_trip_cost():
         "kind": "research",
         "name": "x",
     }
+
+
+def test_an_always_on_module_runs_the_moment_it_stands_so_it_must_be_fed():
+    p = toy()
+    p.actions = [
+        bp.Action(
+            "smelt",
+            "base",
+            rates={"iron-ore": -1.0, "iron-plate": 1.0},
+            initial=1,
+            always_on=True,
+            max_units=1,
+        ),
+        bp.Action("mine", "far", rates={"iron-ore": 1.0}, ore=1.0, initial=1, max_units=1),
+    ]
+    p.techs, p.goals = [], [bp.Goal("plates", produced={"iron-plate": 100})]
+    plan = bp.solve(p)
+    assert all(u == 1.0 for u in plan.running["smelt"])
+    # On the small patch the ore runs out mid-plan and the smelter would
+    # starve: no plan exists, rather than one that pretends it idles.
+    p.actions[1] = bp.Action(
+        "mine", "near", rates={"iron-ore": 1.0}, ore=1.0, initial=1, max_units=1
+    )
+    with pytest.raises(bp.PlanError):
+        bp.solve(p)
+
+
+def test_a_once_cost_is_paid_with_the_first_unit_only():
+    p = toy()
+    p.actions = [
+        bp.Action("smelt", "base", rates={"iron-plate": 1.0}, initial=1, max_units=1),
+        bp.Action(
+            "cell",
+            "base",
+            cost={"iron-plate": 10},
+            once_cost={"iron-plate": 500},
+            rates={"iron-plate": -0.1, "red": 0.1},
+            max_units=3,
+            always_on=True,
+        ),
+    ]
+    p.techs = []
+    p.stock = {}
+    p.goals = [bp.Goal("three", units={"cell": 3})]
+    plan = bp.solve(p)
+    first = next(t for t, n in enumerate(plan.builds["cell"], 1) if n)
+    # 500 plates of buffer plus 10 per cell at 1 plate/s: not in the first period
+    assert first >= 2
+    assert sum(plan.builds["cell"]) == 3
+    # Without the buffer the first cell goes down at once.
+    p.actions[1] = bp.Action(
+        "cell", "base", cost={"iron-plate": 10}, rates={"iron-plate": -0.1, "red": 0.1}, max_units=3
+    )
+    assert next(t for t, n in enumerate(bp.solve(p).builds["cell"], 1) if n) == 1

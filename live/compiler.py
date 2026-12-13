@@ -414,6 +414,7 @@ class Compiler:
             water=set(source.water),
             trees=dict(source.trees),
             rocks=dict(source.rocks),
+            amounts=dict(source.amounts),
         )
         self.cfg = config or Config()
         self.sites = SiteBook(self.terrain)

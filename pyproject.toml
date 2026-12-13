@@ -48,6 +48,7 @@ source = [
     "live.gameclock",
     "live.fastmode",
     "live.runstats",
+    "live.buildorder",
 ]
 
 [tool.coverage.report]
