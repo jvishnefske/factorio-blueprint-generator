@@ -196,8 +196,9 @@ business. The goals, their predicates and their order live in `live/goals.py`;
 
 **How the order is derived.** Each predicate's techs, items and entities are expanded
 through the game data (`factorio_bot/data/game-data.json`): tech prerequisites, research
-unit costs, trigger techs, the tech unlocking each recipe, the machine each recipe needs,
-ingredients, the drill or pump for each resource, and the tech gating each GUI shortcut.
+unit costs, trigger techs, the lab that research runs in, the generator every electric
+entity needs, the tech unlocking each recipe, the machine each recipe needs, ingredients,
+the drill or pump for each resource, and the tech gating each GUI shortcut.
 Goal G requires goal H when G needs something H's predicate asserts: a tech H researches
 (*implied*), an item H produces at a rate (*implied* when G needs it at a rate, *supply*
 when G needs a finite amount), or an item H holds / an entity H has built (*delivery*).

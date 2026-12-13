@@ -281,7 +281,7 @@ def milestone_goals(gd: GameData, rates: dict[str, float] | None = None) -> dict
         Goal(
             "M2",
             "First plates, unattended",
-            "A mining drill is running and 100 iron plates have come out of furnaces.",
+            "A mining drill is built and 100 iron plates have been made and are held.",
             (built(family="drills"), stocked("iron-plate", 100)),
         ),
         Goal(
@@ -530,6 +530,11 @@ class Requirements:
             tech = gd.techs[name]
             for p in tech.prerequisites:
                 out.append((("tech", p), 0, Link(f"tech `{name}` has prerequisite `{p}`", tech=p)))
+            if tech.unit_ingredients:
+                lab = self.cheapest_entity(self.family("labs"))
+                out.append(
+                    (("entity", lab), 1, Link(f"`{name}` is researched in {_a(lab)}", tech=name))
+                )
             for pack, per_unit in tech.unit_ingredients:
                 n = (tech.unit_count or 0) * per_unit or INF
                 out.append(
@@ -575,6 +580,20 @@ class Requirements:
                 )
             return out
         if kind == "entity":
+            info = gd.entities.get(name)
+            if info is not None and info.energy == "electric":
+                gen = self.cheapest_entity(self.family("generators"))
+                rec = self.recipe_for(gd.item_for_entity[gen])
+                out.append(
+                    (
+                        ("entity", gen),
+                        1,
+                        Link(
+                            f"`{name}` runs on electricity, made by {_a(gen)}",
+                            recipe=rec.name if rec else None,
+                        ),
+                    )
+                )
             item = gd.item_for_entity.get(name)
             if item:
                 rec = self.recipe_for(item)
@@ -743,9 +762,10 @@ class Requirements:
     def needs(self, terms: tuple[Term, ...]) -> dict[Fact, Need]:
         """Every fact the terms need, with the largest single amount and its chain.
 
-        A breadth-first walk, so each fact's chain is a shortest one; a fact is
-        walked again only when reached with a larger amount (never around a
-        cycle: a chain does not revisit a fact).
+        A breadth-first walk, so a fact's chain is the first (shortest) one that
+        reached it, unless a later chain needs a larger amount of it: then the
+        fact is walked again and that chain is kept. A chain never revisits a
+        fact, so cycles in the graph cannot loop the walk.
         """
         found: dict[Fact, Need] = {}
         queue: deque[tuple[Fact, float, tuple[Link, ...], frozenset[Fact]]] = deque()
@@ -1087,6 +1107,12 @@ def explain(goal: str, gd: GameData | None = None) -> list[str]:
 
 
 def _held(view: WorldView, item: str) -> int:
+    """Inventory plus every observed entity's contents.
+
+    In the simulator every connected chest is a window onto one shared bus,
+    so with several connected chests this counts the bus more than once; the
+    live game's chests are separate and the sum is exact.
+    """
     n = view.count(item)
     for e in view.entities:
         if e.contents:
@@ -1118,6 +1144,9 @@ def evaluate_term(
     if term.kind == "bom":
         if _held(after, a["item"]) >= 1:
             return Check(Verdict.PASS, f"{a['item']} held")
+        placed = _gd(gd).items.get(a["item"], {}).get("place_result")
+        if placed and any(e.name == placed for e in after.entities):
+            return Check(Verdict.PASS, f"{placed} placed")
         rec = _req(_gd(gd)).recipe_for(a["item"])
         short = [
             f"{i.name} {_held(after, i.name)}/{i.amount:g}"
