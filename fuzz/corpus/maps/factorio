@@ -1,0 +1,5 @@
+/opt/factorio/bin/factorio
+00400000-00800000 r-xp 00000000 fd:01 123 /opt/factorio/bin/factorio
+00900000-00a00000 rw-p 00000000 fd:01 123 /opt/factorio/bin/factorio
+7f0000000000-7f0000001000 r--p 00000000 fd:01 99 /usr/lib/libc.so.6
+7ffc0000000-7ffc0100000 rw-p 00000000 00:00 0 [stack]

@@ -93,7 +93,35 @@ def encode(bp_json: dict) -> str:
     return "0" + base64.b64encode(zlib.compress(payload, 9)).decode()
 
 
+# Largest decompressed blueprint JSON accepted. Real blueprint books are a few
+# MB; the bound keeps a small hostile string (a zlib bomb) from inflating to
+# gigabytes in memory.
+MAX_JSON_BYTES = 64 * 1024 * 1024
+
+
 def decode(bp_string: str) -> dict:
+    """Decode a blueprint string to its JSON object.
+
+    Raises ValueError for anything that is not a version-0 blueprint string
+    holding a JSON object, including corrupt base64/zlib data, JSON deeper
+    than the interpreter can parse, and JSON larger than MAX_JSON_BYTES.
+    """
     if not bp_string or bp_string[0] != "0":
         raise ValueError("unsupported blueprint string version")
-    return json.loads(zlib.decompress(base64.b64decode(bp_string[1:])))
+    try:
+        compressed = base64.b64decode(bp_string[1:])
+        inflater = zlib.decompressobj()
+        payload = inflater.decompress(compressed, MAX_JSON_BYTES)
+    except zlib.error as exc:
+        raise ValueError(f"corrupt blueprint string: {exc}") from exc
+    if inflater.unconsumed_tail:
+        raise ValueError(f"blueprint JSON exceeds {MAX_JSON_BYTES} bytes")
+    if not inflater.eof:
+        raise ValueError("corrupt blueprint string: truncated zlib stream")
+    try:
+        data = json.loads(payload)
+    except RecursionError as exc:
+        raise ValueError("blueprint JSON is nested too deeply") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"blueprint JSON is a {type(data).__name__}, not an object")
+    return data

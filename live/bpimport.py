@@ -54,17 +54,29 @@ def blueprint_string(entities: list[Entity], label: str = "r4-furnace-block") ->
 
 
 def blueprint_entities(bp_string: str) -> list[tuple[str, float, float, int]]:
-    """(name, x, y, direction) for every entity in a blueprint string."""
-    bp = decode(bp_string)["blueprint"]
-    return [
-        (
-            e["name"],
-            float(e["position"]["x"]),
-            float(e["position"]["y"]),
-            int(e.get("direction", 0)),
-        )
-        for e in bp["entities"]
-    ]
+    """(name, x, y, direction) for every entity in a blueprint string.
+
+    Raises ValueError when the string does not decode to a blueprint whose
+    entities each have a string name, a numeric position and an integer
+    direction.
+    """
+    bp = decode(bp_string)
+    try:
+        return [_entity_tuple(e) for e in bp["blueprint"]["entities"]]
+    except (KeyError, TypeError, OverflowError) as exc:
+        raise ValueError(f"malformed blueprint entity: {exc!r}") from exc
+
+
+def _entity_tuple(e: dict) -> tuple[str, float, float, int]:
+    name, pos, direction = e["name"], e["position"], e.get("direction", 0)
+    if not isinstance(name, str):
+        raise TypeError(f"entity name {name!r}")
+    if isinstance(direction, bool) or not isinstance(direction, int):
+        raise TypeError(f"entity direction {direction!r}")
+    x, y = pos["x"], pos["y"]
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (x, y)):
+        raise TypeError(f"entity position {pos!r}")
+    return name, float(x), float(y), direction
 
 
 def _score(

@@ -42,3 +42,34 @@ def test_entity_extra_fields_merged():
     assert obj["type"] == "input"
     assert obj["entity_number"] == 7
     assert "recipe" not in obj
+
+
+def _bp_string(payload: bytes) -> str:
+    import base64
+    import zlib
+
+    return "0" + base64.b64encode(zlib.compress(payload)).decode()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "0" + "QUJD",  # valid base64, not zlib: zlib.error used to escape
+        "0!!!!",  # base64 with no payload
+        _bp_string(b"[1, 2]"),  # JSON, but not an object
+        _bp_string(b"[" * 100_000 + b"]" * 100_000),  # RecursionError used to escape
+        _bp_string(b'{"a": 1}')[:-8],  # truncated zlib stream
+    ],
+)
+def test_decode_rejects_malformed_strings_with_valueerror(bad):
+    """REGRESSION (fuzz): only ValueError may leave decode()."""
+    with pytest.raises(ValueError):
+        bp.decode(bad)
+
+
+def test_decode_bounds_decompressed_size(monkeypatch):
+    """REGRESSION (fuzz): a zlib bomb inflated without limit."""
+    monkeypatch.setattr(bp, "MAX_JSON_BYTES", 1024)
+    with pytest.raises(ValueError, match="exceeds"):
+        bp.decode(_bp_string(b'{"pad": "' + b" " * 4096 + b'"}'))
+    assert bp.decode(_bp_string(b'{"pad": 1}')) == {"pad": 1}

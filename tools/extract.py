@@ -57,14 +57,32 @@ def _norm_results(raw):
 _POWER_UNITS = {"w": 1, "kw": 1e3, "mw": 1e6, "gw": 1e9}
 
 
-def _watts(energy_str):
+class ExtractError(ValueError):
+    """The data-raw dump is not shaped like Factorio's (a missing key, a wrong type)."""
+
+
+def _quantity(energy_str, units):
+    """'1.8MW' / '4MJ' / '50' -> base units; '' or None -> 0.0.
+
+    Raises ValueError for text that is not a finite number with one of `units`
+    ("nan", "inf" and overflowing digit strings are not game values).
+    """
     if not energy_str:
         return 0.0
     s = str(energy_str).strip().lower()
-    for unit, mult in sorted(_POWER_UNITS.items(), key=lambda kv: -len(kv[0])):
+    mult = 1
+    for unit, unit_mult in sorted(units.items(), key=lambda kv: -len(kv[0])):
         if s.endswith(unit):
-            return float(s[: -len(unit)]) * mult
-    return float(s)
+            s, mult = s[: -len(unit)], unit_mult
+            break
+    value = float(s) * mult
+    if not math.isfinite(value):
+        raise ValueError(f"energy value {energy_str!r} is not a finite number")
+    return value
+
+
+def _watts(energy_str):
+    return _quantity(energy_str, _POWER_UNITS)
 
 
 _ENERGY_UNITS = {"j": 1, "kj": 1e3, "mj": 1e6, "gj": 1e9, "tj": 1e12}
@@ -72,13 +90,7 @@ _ENERGY_UNITS = {"j": 1, "kj": 1e3, "mj": 1e6, "gj": 1e9, "tj": 1e12}
 
 def _joules(energy_str):
     """ "4MJ" / "0.2kJ" / "1.21GJ" -> joules."""
-    if not energy_str:
-        return 0.0
-    s = str(energy_str).strip().lower()
-    for unit, mult in sorted(_ENERGY_UNITS.items(), key=lambda kv: -len(kv[0])):
-        if s.endswith(unit):
-            return float(s[: -len(unit)]) * mult
-    return float(s)
+    return _quantity(energy_str, _ENERGY_UNITS)
 
 
 def _minable(proto):
@@ -129,6 +141,18 @@ def _fluid_ports(proto):
 
 
 def extract(raw):
+    """Compact game data from a data-raw dump.
+
+    Raises ExtractError (a ValueError) when the dump is not shaped like
+    Factorio's, and ValueError for an unparseable energy string.
+    """
+    try:
+        return _extract(raw)
+    except (KeyError, TypeError, IndexError, AttributeError) as exc:
+        raise ExtractError(f"unexpected data-raw dump structure: {exc!r}") from exc
+
+
+def _extract(raw):
     out = {}
 
     # ---- items (anything with a stack_size, across all prototype sections) ----

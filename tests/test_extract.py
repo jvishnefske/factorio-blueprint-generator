@@ -101,3 +101,29 @@ def test_extract_builds_the_new_sections():
     assert (out["entities"]["boiler"]["width"], out["entities"]["boiler"]["height"]) == (3, 2)
     assert out["entities"]["boiler"]["fuel_categories"] == ["chemical"]
     assert out["boilers"]["boiler"]["energy_consumption"] == 1.8e6
+
+
+@pytest.mark.parametrize("text", ["nanJ", "infMJ", "9" * 400 + "kJ", "-infinity"])
+def test_joules_rejects_non_finite(text):
+    """REGRESSION (fuzz): nan/inf energies were returned as numbers."""
+    with pytest.raises(ValueError):
+        extract._joules(text)
+
+
+def test_watts_rejects_non_finite():
+    with pytest.raises(ValueError):
+        extract._watts("nanW")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"assembling-machine": {"am": {}}},  # no collision_box: KeyError escaped
+        {"resource": ["coal"]},  # .values() on a list: AttributeError escaped
+        {"transport-belt": {"b": {"speed": None}}},  # TypeError escaped
+        {"inserter": {"i": {"pickup_position": []}}},  # IndexError escaped
+    ],
+)
+def test_extract_malformed_dump_is_extracterror(raw):
+    with pytest.raises(extract.ExtractError):
+        extract.extract(raw)

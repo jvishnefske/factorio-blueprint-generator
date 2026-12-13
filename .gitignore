@@ -174,3 +174,7 @@ build/
 fbot-plan.json
 fbot-book.txt
 live/runs/
+
+# Fuzzing (see fuzz/README.md)
+fuzz/work/
+fuzz/artifacts/

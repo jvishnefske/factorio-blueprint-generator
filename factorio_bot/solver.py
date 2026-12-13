@@ -23,7 +23,10 @@ def parse_energy(text: str) -> float:
     m = _ENERGY_RE.match(text)
     if not m:
         raise ValueError(f"cannot parse energy value {text!r}")
-    return float(m.group(1)) * _ENERGY_MULT[m.group(2)]
+    joules = float(m.group(1)) * _ENERGY_MULT[m.group(2)]
+    if not math.isfinite(joules):  # a digit string too long for a float
+        raise ValueError(f"energy value {text!r} is out of range")
+    return joules
 
 
 def _close_matches(name: str, candidates: list[str]) -> str:
