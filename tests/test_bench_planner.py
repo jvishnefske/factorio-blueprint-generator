@@ -19,13 +19,34 @@ def report(rockets=1, aborted=None):
             "walk_s": 4978.0,
             "hand_craft_s": 2408.0,
         },
-        "report": {"counts": {"verified": 12459, "failed": 0}, "aborted_at": aborted},
+        "report": {
+            "counts": {"verified": 12459, "failed": 0},
+            "aborted_at": aborted,
+            "steps": [
+                {"kind": "walk", "duration": 1762.7, "status": "verified", "milestone": "M3"},
+                {"kind": "checkpoint", "duration": 0.0, "status": "verified", "milestone": "M3"},
+                {"kind": "wait", "duration": 8469.0, "status": "verified", "milestone": "M5"},
+                {"kind": "checkpoint", "duration": 0.0, "status": "verified", "milestone": "M5"},
+                {"kind": "wait", "duration": 38073.5, "status": "verified", "milestone": "M8"},
+                {"kind": "checkpoint", "duration": 0.0, "status": "verified", "milestone": "M8"},
+                {"kind": "walk", "duration": 500.0, "status": "verified", "milestone": "M8"},
+                {"kind": "launch", "duration": 12607.2, "status": "verified", "milestone": "M10"},
+                {
+                    "kind": "checkpoint",
+                    "duration": 0.0,
+                    "status": "verified" if rockets else "failed",
+                    "milestone": "M10",
+                },
+            ],
+        },
     }
 
 
 def test_rows_and_table():
     rows = [bench.row("default", report()), bench.row("lp", report(rockets=0, aborted="m9-1"))]
-    assert rows[0]["rocket"] == 61412.4 and rows[1]["rocket"] is None
+    # milestone = its checkpoint (M8 here ends 500 s before its last step)
+    assert rows[0]["M8"] == 48305.2 and rows[0]["rocket"] == 61412.4
+    assert rows[1]["rocket"] is None
     text = bench.table(rows)
     assert "| default | 1763 | 10232 | 48305 | 61412 | 4978 | 2408 | 12459 | 0 | - |" in text
     assert "| lp |" in text and "m9-1" in text

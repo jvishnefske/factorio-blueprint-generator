@@ -37,9 +37,27 @@ def sim_command(planner: str, through: str, report: Path, ore: str | None) -> li
     return cmd
 
 
+def checkpoint_times(steps: list[dict]) -> dict[str, float]:
+    """Game time at each milestone's last verified checkpoint.
+
+    The engine's step durations are on the world's clock and nothing runs
+    between steps, so their running sum is the game time. A checkpoint, not
+    "the last step tagged M8", is the milestone: the default compiler keeps
+    tagging the mall M8 after blue science is automated, the LP front-end
+    does not, and a failed run's last step is just where it stopped.
+    """
+    clock = 0.0
+    out: dict[str, float] = {}
+    for step in steps:
+        clock += float(step.get("duration", 0.0))
+        if step.get("kind") == "checkpoint" and step.get("status") == "verified":
+            out[step.get("milestone", "")] = round(clock, 1)
+    return out
+
+
 def row(planner: str, report: dict) -> dict:
     stats = report.get("stats", {})
-    ends = stats.get("milestone_end_s", {})
+    ends = checkpoint_times(report["report"].get("steps", []))
     counts = report["report"]["counts"]
     return {
         "planner": planner,
