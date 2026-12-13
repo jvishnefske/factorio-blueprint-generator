@@ -27,6 +27,7 @@ Everything here is read-only towards the game, like the sensors it wraps.
 
 from __future__ import annotations
 
+import functools
 import os
 import struct
 import time
@@ -34,9 +35,16 @@ import time
 from live.state import CONTROLLER_CHARACTER_OFF, ENT_POS_OFF, FIXED_SCALE
 
 # Plausible simulation rates. The game targets 60 UPS; under software
-# rendering it sags, and an autosave stalls it for a moment.
+# rendering it sags, and an autosave stalls it for a moment. In fast mode
+# (live/fastmode.py, game.speed = N) the top of the band scales with N.
 RATE_LO_HZ = 5.0
 RATE_HI_HZ = 240.0
+
+
+def rate_band(speed: float = 1.0) -> tuple[float, float]:
+    """(lowest, highest) ticks/s a running game at `speed` can show."""
+    return RATE_LO_HZ, RATE_HI_HZ * max(1.0, float(speed))
+
 
 MIRROR_QUORUM = 3  # cells that must agree before one is trusted as the tick
 
@@ -89,7 +97,12 @@ def tick_rate(tick, sample_s: float = 0.5, sleep=time.sleep, clock=time.monotoni
 
 
 def tick_healthy(
-    tick, sample_s: float = 0.5, sleep=time.sleep, clock=time.monotonic, tries: int = 3
+    tick,
+    sample_s: float = 0.5,
+    sleep=time.sleep,
+    clock=time.monotonic,
+    tries: int = 3,
+    speed: float = 1.0,
 ) -> bool:
     """True when the counter is advancing at a rate a running game could have.
 
@@ -97,12 +110,13 @@ def tick_healthy(
     few hundred milliseconds and catches up, and one unlucky window is not a
     dead sensor.
     """
+    lo, hi = rate_band(speed)
     for _ in range(tries):
         try:
             rate = tick_rate(tick, sample_s, sleep=sleep, clock=clock)
         except (OSError, struct.error):
             return False
-        if RATE_LO_HZ <= rate <= RATE_HI_HZ:
+        if lo <= rate <= hi:
             return True
     return False
 
@@ -115,17 +129,22 @@ def acquire_tick(
     sleep=time.sleep,
     clock=time.monotonic,
     log=print,
+    speed: float = 1.0,
 ):
     """A tick sensor that has been *seen* advancing, or :class:`SensorError`.
 
     `prepare` runs before every attempt; the live caller passes something
     that gets the game back to the world view, because the scan's pause
     discriminator toggles the menu and a failed attempt can leave it open.
+    `speed` is the game speed (fast mode): the scan and the health check
+    accept a tick rate up to that many times the normal one.
     """
     if find is None:
         from live.ticksensor import TickSensor
 
         find = TickSensor.find
+        if speed != 1:
+            find = functools.partial(TickSensor.find, speed=speed)
     last = "no attempt made"
     for attempt in range(1, attempts + 1):
         if prepare is not None:
@@ -137,7 +156,7 @@ def acquire_tick(
             log(f"[sensors] tick scan attempt {attempt}/{attempts} failed: {last}")
             sleep(2.0 + attempt)
             continue
-        if tick_healthy(tick, sleep=sleep, clock=clock):
+        if tick_healthy(tick, sleep=sleep, clock=clock, speed=speed):
             return tick
         last = "locked a counter that does not advance like a tick"
         log(f"[sensors] tick scan attempt {attempt}/{attempts}: {last}")
@@ -160,7 +179,10 @@ class SensorSuite:
         clock=time.monotonic,
         log=print,
         read_at=None,
+        speed: float = 1.0,
     ):
+        #: Game speed (fast mode): the plausible tick rate scales with it.
+        self.speed = speed
         self._read_at = read_at  # addr -> u32 | None; default reads the tick's mem_fd
         self.promotions = 0
         self.session = session
@@ -177,7 +199,7 @@ class SensorSuite:
     def health(self) -> list[str]:
         """Human-readable problems; empty when every sensor reads sanely."""
         problems = []
-        if not tick_healthy(self.tick, sleep=self.sleep, clock=self.clock):
+        if not tick_healthy(self.tick, sleep=self.sleep, clock=self.clock, speed=self.speed):
             problems.append("tick: not advancing at a plausible rate")
         try:
             self.pose.read()
@@ -225,11 +247,12 @@ class SensorSuite:
         self.sleep(sample_s)
         elapsed = max(self.clock() - t0, 1e-6)
         groups: dict[int, list[int]] = {}
+        lo, hi = rate_band(self.speed)
         for addr in mirrors:
             before, now = first[addr], read_at(addr)
             if before is None or now is None:
                 continue
-            if RATE_LO_HZ <= (now - before) / elapsed <= RATE_HI_HZ:
+            if lo <= (now - before) / elapsed <= hi:
                 groups.setdefault(now, []).append(addr)
         if not groups:
             return False
@@ -272,6 +295,7 @@ class SensorSuite:
             sleep=self.sleep,
             clock=self.clock,
             log=self.log,
+            speed=self.speed,
         )
         self.tick.addr = fresh.addr
         self.tick.mirrors = list(fresh.mirrors)
@@ -299,10 +323,10 @@ class SensorSuite:
                 self.session.close_guis()
             except RuntimeError as exc:
                 self.log(f"[sensors] could not get back to the world view: {exc}")
-            if not tick_healthy(self.tick, sleep=self.sleep, clock=self.clock) and not (
-                self.promote_mirror()
-                and tick_healthy(self.tick, sleep=self.sleep, clock=self.clock)
-            ):
+            healthy = functools.partial(
+                tick_healthy, self.tick, sleep=self.sleep, clock=self.clock, speed=self.speed
+            )
+            if not healthy() and not (self.promote_mirror() and healthy()):
                 try:
                     self.relock_tick()
                 except SensorError as exc:

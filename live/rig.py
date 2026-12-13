@@ -10,7 +10,14 @@ Boot order matters and is the opposite of what the first live runs did:
 2. attach the M0 state reader (two one-shot hardware breakpoints);
 3. take the pose from the character entity the reader now knows - no scan;
 4. lock the tick counter (retried, checked);
-5. build the mover on top, with the obstacle grid read from memory.
+5. build the mover on top, with the obstacle grid read from memory;
+6. fast mode only (``--fast N``): raise ``game.speed`` through the console
+   (live/fastmode.py) - the default run sends no command at all.
+
+Every wait the bot makes is timed on the tick counter (live/gameclock.py):
+the rig owns one :class:`GameClock` for its whole life, reading whichever
+tick sensor the current boot has, so the engine and the backend keep their
+clock across a restart.
 
 The old order (tick scan, pose scan, state) made the two flakiest steps the
 foundation of everything else (roadmap R11).
@@ -22,6 +29,8 @@ import shutil
 import time
 from pathlib import Path
 
+from live import fastmode
+from live.gameclock import GameClock
 from live.sensors import CharacterPose, SensorSuite, acquire_tick
 
 
@@ -48,8 +57,13 @@ class LiveRig:
         research: bool = True,
         vision=None,
         log=print,
+        fast: fastmode.FastMode | None = None,
     ):
         self.workdir = Path(workdir)
+        #: Fast mode (``--fast N``), or None: the default run, which never
+        #: types a console command.
+        self.fast = fast
+        self.speed = fast.speed if fast is not None else 1
         self.display = display or free_display()
         self.want_research = research
         # Optional OpenCV cross-checker (live/visioncheck.py); it reads the
@@ -69,6 +83,36 @@ class LiveRig:
         self.research = None
         self.gui = None
         self.boots = 0
+        self.clock = GameClock(self._read_tick, speed=self.speed)
+
+    def _read_tick(self) -> int:
+        if self.tick is None:
+            raise OSError("no tick sensor yet")
+        return self.tick.read()
+
+    def on_speed(self, speed: int, ups: float) -> None:
+        """The game now runs at `speed` (fast mode slowing down and back)."""
+        self.clock.set_speed(speed)
+        if self.tick is not None and ups > 0:
+            self.tick.ups = ups
+        for part in (self.suite, self.mover):
+            if part is not None:
+                part.speed = speed
+
+    def precise(self):
+        """Context for inputs whose count matters: speed 1 in fast mode.
+
+        The default run gets a do-nothing context and sends no command.
+        """
+        return fastmode.slowed(self.fast, self.session, self.tick, self.on_speed, log=self.log)
+
+    def apply_speed(self) -> float | None:
+        """Fast mode: put the game at the run's speed. Default run: nothing.
+
+        Called after every boot (a restart loads an autosave, which keeps
+        the speed - then this only measures it and sends no command).
+        """
+        return fastmode.apply(self.fast, self.session, self.tick, log=self.log)
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -106,15 +150,21 @@ class LiveRig:
         self.pose = CharacterPose.from_state(self.state)
         self.state.pose = self.pose
         self.log(f"[rig] pose from the character entity: {self.pose.read()}")
-        self.tick = acquire_tick(self.session, prepare=self.session.close_guis, log=self.log)
+        # A restart of a fast run loads a save that already runs fast.
+        self.tick = acquire_tick(
+            self.session, prepare=self.session.close_guis, log=self.log, speed=self.speed
+        )
         self.state.tick = self.tick
-        self.suite = SensorSuite(self.session, self.tick, self.pose, self.state, log=self.log)
+        self.suite = SensorSuite(
+            self.session, self.tick, self.pose, self.state, log=self.log, speed=self.speed
+        )
         # The scan reads the first of ~140 mirrors, and that one may be a
         # short-lived copy: settle on the group that is still counting.
         time.sleep(2.0)
         self.suite.promote_mirror()
+        self.apply_speed()
         self.gui = self._gui_sensor()
-        self.mover = TickMover(self.xi, self.tick, self.pose, log=self.log)
+        self.mover = TickMover(self.xi, self.tick, self.pose, log=self.log, speed=self.speed)
         self.nav = LiveNav(
             self.mover,
             self.state,
@@ -125,7 +175,11 @@ class LiveRig:
         if self.want_research and self.research is None:
             # Rate limit well under the autosave interval: a dump only happens
             # when a *new* autosave exists, so this just bounds the latency.
-            self.research = AutosaveResearch(game_dir, min_interval=20.0, log=self.log)
+            # Autosaves come every 2 minutes of *game* time (measured: every
+            # ~15 s of wall time at speed 8) and a dump takes ~3 s, so in fast
+            # mode the limit shrinks with the speed or research confirmation
+            # (400 game seconds) would wait out several autosaves.
+            self.research = AutosaveResearch(game_dir, min_interval=20.0 / self.speed, log=self.log)
         self.backend = LiveBackend(
             self.session,
             self.state,
@@ -135,6 +189,11 @@ class LiveRig:
             health=self.suite.ensure,
             gui=self.gui,
             vision=self.vision,
+            sleep=self.clock.sleep,
+            clock=self.clock.realtime,
+            game_clock=self.clock.game,
+            game_sleep=self.clock.sleep_game,
+            precise=self.precise,
         )
 
     def _gui_sensor(self):
@@ -147,7 +206,14 @@ class LiveRig:
         """
         from live.gui import MemoryGui, PixelGui, selftest
 
-        gui = MemoryGui(self.session, self.state, self.suite.tick_alive, log=self.log)
+        gui = MemoryGui(
+            self.session,
+            self.state,
+            self.suite.tick_alive,
+            sleep=self.clock.sleep,
+            clock=self.clock.realtime,
+            log=self.log,
+        )
         if selftest(gui, self.session, log=self.log):
             return gui
         self.log("[rig] GUI state falls back to the pixel classifier for this session")

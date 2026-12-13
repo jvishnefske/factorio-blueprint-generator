@@ -229,3 +229,105 @@ def test_asking_for_vision_with_opencv_turns_the_checker_on(monkeypatch, tmp_pat
     assert summary["enabled"] is True
     assert summary["agreements"] == summary["disagreements"] == 0
     assert any("vision check on" in line for line in said)
+
+
+# -- fast mode (--fast N): flagged, run-only, off by default ------------------------
+
+
+def run_args(monkeypatch, argv):
+    seen = {}
+    monkeypatch.setattr(speedrun, "cmd_run", lambda args: seen.setdefault("args", args) and 0)
+    speedrun.main(argv)
+    return seen["args"]
+
+
+def test_fast_mode_is_off_by_default(monkeypatch):
+    args = run_args(monkeypatch, [])
+    assert args.fast is None and speedrun.fast_mode(args) is None
+    assert speedrun.fast_mode(Args()) is None  # no attribute at all: the default too
+
+
+def test_fast_n_makes_a_fast_mode_record_and_one_means_the_default(monkeypatch):
+    fast = speedrun.fast_mode(run_args(monkeypatch, ["--fast", "8"]))
+    assert fast.speed == 8 and fast.commands == 0
+    fast = speedrun.fast_mode(run_args(monkeypatch, ["run", "--through", "M3", "--fast", "2"]))
+    assert fast.speed == 2
+    args = run_args(monkeypatch, ["--fast", "1"])
+    assert args.fast == 1 and speedrun.fast_mode(args) is None
+
+
+@pytest.mark.parametrize("command", ["sim", "compile", "describe", "live"])
+def test_fast_is_refused_for_every_command_but_run(monkeypatch, capsys, command):
+    monkeypatch.setattr(speedrun, f"cmd_{command}", lambda args: pytest.fail("dispatched"))
+    with pytest.raises(SystemExit) as exc:
+        speedrun.main([command, "--fast", "8"])
+    assert exc.value.code == 2
+    assert "--fast is only for the run command" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["0", "65", "-3"])
+def test_fast_out_of_range_is_a_usage_error(monkeypatch, capsys, value):
+    monkeypatch.setattr(speedrun, "cmd_run", lambda args: pytest.fail("dispatched"))
+    with pytest.raises(SystemExit) as exc:
+        speedrun.main(["--fast", value])
+    assert exc.value.code == 2
+    assert "between 2 and 64" in capsys.readouterr().err
+
+
+def test_fast_must_be_a_number(monkeypatch, capsys):
+    monkeypatch.setattr(speedrun, "cmd_run", lambda args: pytest.fail("dispatched"))
+    with pytest.raises(SystemExit):
+        speedrun.main(["--fast", "lots"])
+    assert "invalid int value" in capsys.readouterr().err
+
+
+def test_run_fields_of_the_default_run_carry_the_audit_result():
+    assert speedrun.run_fields(None, True) == {"fast": None, "pristine": True}
+    assert speedrun.run_fields(None, False) == {"fast": None, "pristine": False}
+    assert speedrun.run_fields(None, None) == {"fast": None, "pristine": None}
+
+
+def test_run_fields_of_a_fast_run_are_never_pristine():
+    from live.fastmode import FastMode
+
+    fast = FastMode(8, commands=2, ups_before=60.0, achieved_ups=470.0)
+    fields = speedrun.run_fields(fast, True)  # even if the audit somehow passed
+    assert fields == fast.report()
+    assert fields["fast"] == 8 and fields["pristine"] is False
+    assert fields["fast_mode"]["commands_sent"] == 2
+
+
+def test_stamp_report_merges_into_the_report_on_disk(tmp_path):
+    import json
+
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps({"furthest_milestone": "M3", "fast": "stale"}))
+    said = []
+    speedrun.stamp_report(path, {"fast": None, "pristine": True}, said.append)
+    assert json.loads(path.read_text()) == {
+        "furthest_milestone": "M3",
+        "fast": None,
+        "pristine": True,
+    }
+    assert said == []
+    speedrun.stamp_report(str(path), {"pristine": False}, said.append)  # a str path works too
+    assert json.loads(path.read_text())["pristine"] is False
+
+
+def test_stamp_report_logs_instead_of_raising_on_a_missing_or_corrupt_report(tmp_path):
+    said = []
+    missing = tmp_path / "nope" / "report.json"
+    speedrun.stamp_report(missing, {"pristine": True, "fast": None}, said.append)
+    assert not missing.exists()
+    corrupt = tmp_path / "report.json"
+    corrupt.write_text("{half")
+    speedrun.stamp_report(corrupt, {"pristine": True}, said.append)
+    assert corrupt.read_text() == "{half"  # left as it was
+    assert len(said) == 2
+    assert "could not add ['fast', 'pristine']" in said[0] and str(missing) in said[0]
+    assert "could not add ['pristine']" in said[1]
+
+
+def test_stamp_report_logs_through_the_module_log_by_default(tmp_path, capsys):
+    speedrun.stamp_report(tmp_path / "missing.json", {"pristine": True})
+    assert "could not add ['pristine']" in capsys.readouterr().out

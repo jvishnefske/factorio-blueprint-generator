@@ -40,3 +40,21 @@ def test_nested_report_shape(tmp_path):
     p.parent.mkdir()
     p.write_text(json.dumps({"report": {"milestone_ticks": {"M1": 5}}}))
     assert perf.row(p)["M1"] == 5
+
+
+def test_fast_column_is_the_runs_game_speed_or_empty(tmp_path):
+    _report(tmp_path, "run-a", {"fast": 8, "through": "M3"},
+            milestone_ticks={"M1": 11, "M10": 99})  # fmt: skip
+    _report(tmp_path, "run-b", {"fast": None, "pristine": True})
+    _report(tmp_path, "run-c")
+    rows = {r["run"]: r for r in perf.collect(tmp_path)}
+    assert rows["run-a"]["fast"] == 8
+    assert rows["run-b"]["fast"] == "" and rows["run-c"]["fast"] == ""
+    # the milestone columns still line up after the new column
+    assert rows["run-a"]["M1"] == 11 and rows["run-a"]["M10"] == 99
+    assert rows["run-a"]["through"] == "M3" and rows["run-a"]["furthest"] == ""
+    assert set(rows["run-a"]) == set(perf.FIELDS)
+    perf.write_csv(list(rows.values()), tmp_path / "o.csv")
+    header, first = (tmp_path / "o.csv").read_text().splitlines()[:2]
+    assert ",through,fast,furthest," in header
+    assert first.split(",")[header.split(",").index("fast")] == "8"

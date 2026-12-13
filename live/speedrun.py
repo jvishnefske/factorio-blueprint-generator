@@ -5,6 +5,11 @@
     # with a progress log and a run report in the run directory.
     python live/speedrun.py
 
+    # FAST MODE (flagged, off by default): the same run at game.speed = N.
+    # Types one console command, so achievements are disabled for that game
+    # and the report says fast: N, pristine: false (live/fastmode.py).
+    python live/speedrun.py --through M3 --fast 8
+
     # The run is recorded (on by default, --no-video to turn off) to
     # ~/Videos/factorio-speedrun/<run-id>/: run.mp4, run.srt
     # and a copy of report.json (live/video.py); only the newest 5 runs are kept.
@@ -357,6 +362,33 @@ def recorder_observer(recorder):
     return observe
 
 
+def fast_mode(args):
+    """`--fast N` -> a FastMode record, or None: the default, pristine run."""
+    from live.fastmode import FastMode, validate_speed
+
+    speed = validate_speed(getattr(args, "fast", None))
+    return None if speed is None else FastMode(speed)
+
+
+def run_fields(fast, pristine: bool | None) -> dict:
+    """The report's fast-mode fields: ``fast``, ``pristine`` (and the details)."""
+    if fast is not None:
+        return fast.report()  # pristine is False: a console command was typed
+    return {"fast": None, "pristine": pristine}
+
+
+def stamp_report(path: Path, fields: dict, say=log) -> None:
+    """Merge `fields` into a report already on disk (the audit runs after it)."""
+    path = Path(path)
+    try:
+        report = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        say(f"[speedrun] could not add {sorted(fields)} to {path}: {exc}")
+        return
+    report.update(fields)
+    path.write_text(json.dumps(report, indent=1))
+
+
 def cmd_run(args) -> int:
     """The default command: a supervised run from a fresh map towards a launch."""
     from live.lab import create_save
@@ -372,6 +404,12 @@ def cmd_run(args) -> int:
     report_path = Path(args.report) if args.report else workdir / "report.json"
     say(f"[speedrun] run directory {workdir}")
     say(f"[speedrun] progress log {workdir / 'run.log'}, report {report_path}")
+    fast = fast_mode(args)
+    if fast is not None:
+        say(
+            f"[speedrun] FAST MODE: game.speed={fast.speed} through the console; achievements "
+            "are disabled for this game and the report will say pristine: false"
+        )
     free_gb = shutil.disk_usage(workdir).free / 1e9
     if free_gb < 2.0:
         say(f"[speedrun] only {free_gb:.1f} GB free under {workdir}; refusing to start")
@@ -400,7 +438,7 @@ def cmd_run(args) -> int:
     terrain = SimMap.from_oracle(map_db)
 
     recorder = start_recorder(args, workdir, say)
-    rig = LiveRig(workdir, display=args.display, log=say)
+    rig = LiveRig(workdir, display=args.display, log=say, fast=fast)
     checker = vision_checker(args, rig.grab, workdir / "vision", say)
     rig.vision = checker if checker.summary().get("enabled") else None
     outcome = None
@@ -422,6 +460,8 @@ def cmd_run(args) -> int:
             rig.boot(live_save)
         if recorder is not None:
             recorder.follow_tick(lambda: rig.suite.tick.read() if rig.suite else None)
+            if fast is not None:
+                recorder.status(speed=fast.speed)
 
         if mission_path.exists():
             mission = Mission.load(mission_path)
@@ -443,7 +483,14 @@ def cmd_run(args) -> int:
                     + ", ".join(mission.meta["layout_gaps"])
                 )
 
-        engine = Engine(rig.backend, journal=workdir / "journal.jsonl", log=say)
+        # Waits, their polls and their timeouts are game time (live/gameclock.py).
+        engine = Engine(
+            rig.backend,
+            journal=workdir / "journal.jsonl",
+            log=say,
+            clock=rig.clock.game,
+            sleep=rig.clock.sleep_game,
+        )
 
         def extra() -> dict:
             progress = getattr(rig.research, "progress", None) or {}
@@ -462,6 +509,8 @@ def cmd_run(args) -> int:
                 "game_boots": rig.boots,
                 "gui_state_source": getattr(rig.gui, "source", None),
                 "vision_check": checker.summary(),
+                "clock": rig.clock.describe(),
+                **run_fields(fast, None),
             }
 
         supervisor = Supervisor(
@@ -482,11 +531,18 @@ def cmd_run(args) -> int:
         return 130
     finally:
         rig.close()
+        pristine = False
         try:
             assert_pristine(workdir / "game")
+            pristine = True
             say("[speedrun] pristine: no console commands, vanilla + DLC only")
         except Exception as exc:  # the audit result belongs in the log either way
-            say(f"[speedrun] PRISTINE CHECK FAILED: {exc}")
+            if fast is not None:
+                say(f"[speedrun] fast mode: not pristine, as expected ({exc})")
+            else:
+                say(f"[speedrun] PRISTINE CHECK FAILED: {exc}")
+        if report_path.exists():
+            stamp_report(report_path, run_fields(fast, pristine), say)
         if recorder is not None:
             recorder.stop()
             recorder.finish(report_path)
@@ -528,7 +584,22 @@ def main(argv: list[str] | None = None) -> int:
         help="cross-check memory against the screen with OpenCV (also FBOT_VISION_CHECK=1)",
     )
     ap.add_argument("--video-dir", help="where run videos go (default ~/Videos/factorio-speedrun)")
+    ap.add_argument(
+        "--fast",
+        type=int,
+        default=None,
+        metavar="N",
+        help="FAST MODE (run only): game.speed=N via the console; disables achievements, "
+        "the report says pristine: false. Default: off, no console command",
+    )
     args = ap.parse_args(argv)
+    if args.fast is not None and args.command != "run":
+        ap.error("--fast is only for the run command")
+    if args.fast is not None:
+        try:
+            fast_mode(args)
+        except ValueError as exc:
+            ap.error(str(exc))
     return {
         "run": cmd_run,
         "compile": cmd_compile,

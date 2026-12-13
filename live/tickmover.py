@@ -72,6 +72,22 @@ def leg_timeout(ticks: int, min_ups: float = 15.0, slack_s: float = 3.0) -> floa
     return max(0, ticks) / min_ups + slack_s
 
 
+def frame_ticks(frames: int, speed: float) -> int:
+    """`frames` rendered frames, in ticks, at game speed `speed` (>= frames)."""
+    return max(int(frames), math.ceil(frames * max(1.0, speed)))
+
+
+def frame_quantum(speed: float) -> float:
+    """Tiles an input edge may land late by at game speed `speed`.
+
+    At speed 1 an edge is one constant tick late and the plan accounts for
+    it; at speed N the game runs N ticks per rendered frame and the edge
+    lands anywhere in that frame - (N - 1) cardinal steps of jitter.
+    Measured on the live game (live/FAST.md): +-4 ticks at speed 8.
+    """
+    return max(0.0, speed - 1.0) * CARDINAL_RAW / 256.0
+
+
 def schedule(legs: list[Leg], start_tick: int) -> list[tuple[int, frozenset[str]]]:
     """(tick, key set to apply at that tick) boundaries for a leg chain.
 
@@ -125,6 +141,7 @@ class TickMover:
         blocked: set[tuple[int, int]] | None = None,
         log=None,
         tile_mult=None,
+        speed: float = 1.0,
     ):
         self.xi = xi
         self.tick = tick
@@ -135,8 +152,26 @@ class TickMover:
         # optional per-tile walking-speed multiplier hook, (cx, cy) -> float
         # (from live/walkmodel.py tile data); None = all ground is grass-speed
         self.tile_mult = tile_mult
-        # settle: 1 tick release latency + 1 tick margin before trusting pose
-        self.settle_ticks = 2
+        #: Game speed (fast mode, live/fastmode.py). Keys are sampled once per
+        #: rendered frame and the game runs up to `speed` ticks per frame, so
+        #: every edge lands up to that many ticks late.
+        self.speed = float(speed)
+
+    @property
+    def settle_ticks(self) -> int:
+        """Ticks before a pose is trusted: 1 tick release latency + 1 margin,
+        each a frame - `speed` ticks - in fast mode."""
+        return frame_ticks(2, self.speed)
+
+    @property
+    def burst_lag_ticks(self) -> int:
+        """Leg issue lag that means the game is catching up in bursts."""
+        return frame_ticks(3, self.speed)
+
+    @property
+    def replan_shortfall(self) -> float:
+        """Tiles short of the prediction that mean a collision, not jitter."""
+        return 1.0 + frame_quantum(self.speed)
 
     def tick_budget(self, points: list[tuple[float, float]]) -> float:
         """Ideal ticks along a waypoint path under the per-tile multiplier hook.
@@ -233,12 +268,13 @@ class TickMover:
             report.legs.extend(round_legs)
             report.rounds += 1
             fx, fy = self._settled_pose()
-            if report.rounds >= 2 and max((lr.issue_lag_ticks for lr in round_legs), default=0) > 3:
+            lag = max((lr.issue_lag_ticks for lr in round_legs), default=0)
+            if report.rounds >= 2 and lag > self.burst_lag_ticks:
                 # catch-up bursts: boundaries can't be hit, rounds won't
                 # converge — go straight to the closed-loop finish
                 break
             shortfall = math.hypot(predicted[0] - fx, predicted[1] - fy)
-            if shortfall > 1.0 and replans_left > 0:
+            if shortfall > self.replan_shortfall and replans_left > 0:
                 # blocked mid-chain: remember the obstacle neighborhood, replan
                 replans_left -= 1
                 report.replans += 1
@@ -265,7 +301,9 @@ class TickMover:
         """Closed-loop finish on pose readback (walk_to-style); returns taps.
 
         Wall-clock holds are deliberate: in the burst regime tick waits are
-        exactly what is unreliable. Far out, directions are HELD and released
+        exactly what is unreliable. A hold covers `speed` times the ground in
+        fast mode, so holds are divided by it; the coast after a tap is the
+        release latency, a frame, and stays as it is. Far out, directions are HELD and released
         per-axis on readback (progress accrues whenever the sim runs); close
         in, short taps approach the target, stopping when taps stop
         improving (the burst quantum is the accuracy floor there).
@@ -305,13 +343,13 @@ class TickMover:
                     if not keys:
                         break
                     held, _ = self.xi.set_keys(keys, held)
-                    time.sleep(min(0.15, 0.03 + dist * 0.02))
+                    time.sleep(min(0.15, 0.03 + dist * 0.02) / self.speed)
                     held, _ = self.xi.set_keys(set(), held)
                     taps += 1
                     time.sleep(0.1)
                     continue
                 held, _ = self.xi.set_keys(want_keys(dx, dy, eff_tol * 0.75), held)
-                time.sleep(0.03)
+                time.sleep(0.03 / self.speed)
         finally:
             if held:
                 self.xi.set_keys(set(), held)

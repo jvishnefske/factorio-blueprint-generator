@@ -446,3 +446,85 @@ def test_tick_cluster_is_the_largest_agreeing_group():
     assert len(lone) == 0 and value is None
     none, value = ts.tick_cluster(addrs[:1], np.array([np.nan]))
     assert len(none) == 0 and value is None
+
+
+# -- fast mode: the plausible tick rate scales with game.speed --------------------
+
+
+def test_rate_band_scales_its_top_with_the_speed_but_never_below_normal():
+    assert sensors.rate_band() == (sensors.RATE_LO_HZ, sensors.RATE_HI_HZ)
+    assert sensors.rate_band(8) == (sensors.RATE_LO_HZ, sensors.RATE_HI_HZ * 8)
+    assert sensors.rate_band(0.5) == (sensors.RATE_LO_HZ, sensors.RATE_HI_HZ)
+
+
+@pytest.mark.parametrize(("speed", "ok"), [(1, False), (8, True)])
+def test_tick_healthy_accepts_480_per_second_only_at_speed_eight(speed, ok):
+    clock = FakeClock()
+    tick = FakeTick(clock, ups=480.0)
+    assert sensors.tick_healthy(tick, sleep=clock.sleep, clock=clock, speed=speed) is ok
+
+
+def test_tick_healthy_at_speed_eight_still_rejects_a_frozen_or_absurd_counter():
+    clock = FakeClock()
+    for ups in (0.0, 5000.0):
+        tick = FakeTick(clock, ups=ups)
+        assert sensors.tick_healthy(tick, sleep=clock.sleep, clock=clock, speed=8) is False
+
+
+def test_suite_health_uses_the_band_of_its_speed():
+    clock = FakeClock()
+    slow = make_suite(clock, FakeTick(clock, ups=480.0))
+    assert [p.split(":")[0] for p in slow.health()] == ["tick"]
+    fast = make_suite(clock, FakeTick(clock, ups=480.0))
+    fast.speed = 8
+    assert fast.health() == []
+    assert sensors.SensorSuite("s", None, None, None, speed=8).speed == 8
+
+
+def test_promote_mirror_takes_a_fast_quorum_only_at_its_speed():
+    clock = FakeClock()
+    rates = {0x10: 0.0, 0x20: 480.0, 0x30: 480.0, 0x40: 480.0}
+    suite, tick = mirror_suite(clock, rates, [0x10, 0x20, 0x30, 0x40])
+    assert suite.promote_mirror() is False  # speed 1: 480/s is not a tick
+    assert tick.addr == 0x10
+    suite.speed = 8
+    assert suite.promote_mirror() is True
+    assert tick.addr == 0x20 and tick.mirrors == [0x20, 0x30, 0x40]
+
+
+def test_acquire_tick_checks_health_at_the_speed_it_is_given():
+    clock = FakeClock()
+    kw = {"sleep": clock.sleep, "clock": clock, "log": lambda *_: None, "attempts": 2}
+    tick = sensors.acquire_tick("s", find=lambda s: FakeTick(clock, ups=480.0), speed=8, **kw)
+    assert tick.rate == 480.0
+    with pytest.raises(sensors.SensorError, match="does not advance like a tick"):
+        sensors.acquire_tick("s", find=lambda s: FakeTick(clock, ups=480.0), **kw)
+
+
+def test_acquire_tick_hands_the_speed_to_the_real_scan_only_when_fast(monkeypatch):
+    from live import ticksensor
+
+    clock = FakeClock()
+    seen = []
+
+    def find(session, **kw):
+        seen.append(kw)
+        return FakeTick(clock, ups=60.0 * kw.get("speed", 1))
+
+    monkeypatch.setattr(ticksensor.TickSensor, "find", staticmethod(find))
+    kw = {"sleep": clock.sleep, "clock": clock, "log": lambda *_: None}
+    sensors.acquire_tick("s", **kw)
+    sensors.acquire_tick("s", speed=8, **kw)
+    assert seen == [{}, {"speed": 8}]
+
+
+def test_relock_at_speed_eight_accepts_a_fast_counter(monkeypatch):
+    clock = FakeClock()
+    tick = FakeTick(clock, ups=0.0)
+    fresh = FakeTick(clock, ups=480.0)
+    fresh.addr, fresh.mirrors = 0x7000, [0x7000, 0x7008]
+    monkeypatch.setattr(FakeTick, "by_addr", {0x7000: 480.0})
+    suite = make_suite(clock, tick, finds=[fresh])
+    suite.speed = 8
+    assert suite.ensure() is True
+    assert tick.addr == 0x7000 and suite.relocks == 1

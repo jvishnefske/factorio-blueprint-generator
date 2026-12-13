@@ -14,8 +14,11 @@ Nothing here may slow or break the run it records:
 What a run leaves under ``~/Videos/factorio-speedrun/<run-id>/``:
 
 - ``run.mp4``  - real-time capture, H.264/yuv420p, 10 fps, capped near 1 Mbit/s
-  (an hour stays under ~500 MB), with one burned-in status line: run id, game
-  tick, current step, milestone;
+  (an hour stays under ~500 MB), with one burned-in status line: run id, wall
+  time since the recording began, game tick and the game time it stands for,
+  the game speed in fast mode, milestone, current step. The video and its
+  subtitles are stamped with the wall clock; the game's own time is the tick
+  (in fast mode it runs N times faster than the picture);
 - ``run.srt``  - the same status lines as subtitles (seekable, greppable);
 - ``report.json`` - a copy of the run report.
 
@@ -174,6 +177,12 @@ def remux_cmd(ffmpeg: str, src: Path | str, out: Path | str) -> list[str]:
         "+faststart",
         str(out),
     ]
+
+
+def clock_text(seconds: float) -> str:
+    """H:MM:SS for a duration in seconds (negative counts as zero)."""
+    total = max(0, int(seconds))
+    return f"{total // 3600}:{total // 60 % 60:02d}:{total % 60:02d}"
 
 
 def srt_time(seconds: float) -> str:
@@ -488,7 +497,12 @@ class RunRecorder:
         self.stopped = 0.0
         self.video: Path | None = None
         self.events: list[tuple[float, str]] = []
-        self._fields: dict[str, object] = {"tick": None, "step": "booting", "milestone": "-"}
+        self._fields: dict[str, object] = {
+            "tick": None,
+            "step": "booting",
+            "milestone": "-",
+            "speed": None,
+        }
         self._lock = threading.Lock()
         self._ticker: threading.Thread | None = None
         self._ticker_stop = threading.Event()
@@ -552,8 +566,10 @@ class RunRecorder:
 
     def _line(self) -> str:
         f = self._fields
-        tick = "-" if f["tick"] is None else f["tick"]
-        return f"{self.run_id}  tick {tick}  {f['milestone']}  {f['step']}"
+        wall = clock_text(self.clock() - self.started) if self.proc is not None else "0:00:00"
+        tick = "-" if f["tick"] is None else f"{f['tick']} (game {clock_text(f['tick'] / 60)})"
+        speed = f"  x{f['speed']}" if f["speed"] else ""
+        return f"{self.run_id}  wall {wall}  tick {tick}{speed}  {f['milestone']}  {f['step']}"
 
     def _write_overlay(self) -> None:
         tmp = self.overlay.with_suffix(".tmp")
@@ -561,7 +577,7 @@ class RunRecorder:
         os.replace(tmp, self.overlay)  # atomic: ffmpeg re-reads this every frame
 
     def status(self, **fields) -> None:
-        """Update the status line (tick=, step=, milestone=); never raises."""
+        """Update the status line (tick=, step=, milestone=, speed=); never raises."""
         try:
             with self._lock:
                 before = self._line()

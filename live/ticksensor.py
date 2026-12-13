@@ -196,13 +196,16 @@ class TickSensor:
         verbose: bool = True,
         pause=None,
         unpause=None,
+        speed: float = 1.0,
     ) -> TickSensor:
         """Differential scan for the tick counter (see module docstring).
 
         `pause`/`unpause` default to pressing Escape via the session (opens /
         closes the menu, which pauses a singleplayer game). The world view
-        must be showing when called.
+        must be showing when called. `speed` is the game speed (fast mode,
+        live/fastmode.py): the scan accepts up to that many times the rate.
         """
+        hi_hz = SCAN_HI_HZ * max(1.0, float(speed))
         t0 = time.monotonic()
         log = print if verbose else (lambda *a, **k: None)
         pid = session.pid
@@ -225,7 +228,7 @@ class TickSensor:
                 (TICK_ENC,),
                 sign=+1,
                 lo=max(1.0, elapsed * SCAN_LO_HZ),
-                hi=elapsed * SCAN_HI_HZ,
+                hi=elapsed * hi_hz,
                 max_coord=MAX_TICK,
                 min_val=0.0,
             )
@@ -241,7 +244,7 @@ class TickSensor:
             time.sleep(SCAN_WINDOW_S)
             elapsed = time.monotonic() - wall0
             cur = read_values(mem_fd, addrs, TICK_ENC)
-            keep = advanced_mask(vals, cur, elapsed)
+            keep = advanced_mask(vals, cur, elapsed, hi_hz=hi_hz)
             addrs, vals = addrs[keep], cur[keep]
             log(f"[tick] refine {i + 1}: {len(addrs)} candidates")
         if len(addrs) == 0:

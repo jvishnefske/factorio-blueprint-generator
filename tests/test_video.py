@@ -300,7 +300,9 @@ def test_status_updates_the_burned_in_line_atomically_and_the_subtitles(tmp_path
     rec.start()
     clock.t = 3.0
     rec.status(tick=180, step="m1-0001-walk walk(x=1)", milestone="M1")
-    assert rec.overlay.read_text() == "run-20261212-000000  tick 180  M1  m1-0001-walk walk(x=1)\n"
+    assert rec.overlay.read_text() == (
+        "run-20261212-000000  wall 0:00:03  tick 180 (game 0:00:03)  M1  m1-0001-walk walk(x=1)\n"
+    )
     assert not rec.overlay.with_suffix(".tmp").exists()
     clock.t = 4.0
     rec.status(tick=240)  # a tick alone moves the picture's line, not the subtitles
@@ -524,3 +526,45 @@ def test_video_root_default_and_override(monkeypatch, tmp_path):
     monkeypatch.delenv("FBOT_VIDEOS")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     assert video.video_root() == tmp_path / "home" / "Videos" / "factorio-speedrun"
+
+
+@pytest.mark.parametrize(
+    ("seconds", "text"),
+    [
+        (0, "0:00:00"),
+        (-5, "0:00:00"),  # negative counts as zero
+        (59.9, "0:00:59"),  # whole seconds, truncated
+        (61, "0:01:01"),
+        (3599, "0:59:59"),
+        (3600, "1:00:00"),
+        (3725, "1:02:05"),
+        (90061, "25:01:01"),  # hours do not wrap at a day
+    ],
+)
+def test_clock_text_is_h_mm_ss(seconds, text):
+    assert video.clock_text(seconds) == text
+
+
+def test_status_line_shows_wall_time_game_time_from_the_tick_and_the_speed(tmp_path):
+    rec, _, clock, _ = recorder(tmp_path)
+    clock.t = 100.0
+    rec.start()  # wall time counts from here
+    clock.t = 160.0
+    rec.status(tick=480 * 60, speed=8, milestone="M1", step="m1-0001-walk")
+    # one wall minute; 28800 ticks are eight game minutes
+    assert rec.overlay.read_text() == (
+        "run-20261212-000000  wall 0:01:00  tick 28800 (game 0:08:00)  x8  M1  m1-0001-walk\n"
+    )
+    clock.t = 100.0 + 3725
+    rec.status(tick=60 * 3600 * 2)
+    assert "wall 1:02:05  tick 432000 (game 2:00:00)  x8" in rec.overlay.read_text()
+
+
+def test_status_line_of_the_default_run_has_no_speed_and_no_tick_yet(tmp_path):
+    rec, _, _, _ = recorder(tmp_path)
+    # before the capture starts the wall time is zero
+    assert rec._line() == "run-20261212-000000  wall 0:00:00  tick -  -  booting"
+    rec.start()
+    rec.status(milestone="M1", step="s")
+    assert rec.overlay.read_text() == "run-20261212-000000  wall 0:00:00  tick -  M1  s\n"
+    assert " x" not in rec.overlay.read_text()

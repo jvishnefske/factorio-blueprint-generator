@@ -118,3 +118,43 @@ def test_leg_timeout_scales_with_the_leg_and_never_waits_half_a_minute_for_a_tap
     assert leg_timeout(1) < 4.0
     assert leg_timeout(600) == 600 / 15.0 + 3.0
     assert leg_timeout(-5) == 3.0  # a boundary already passed
+
+
+# -- fast mode: an input edge lands up to `speed` ticks late ------------------------
+
+
+def test_frame_ticks_is_frames_at_speed_one_and_scales_with_the_speed():
+    from live.tickmover import frame_ticks
+
+    assert frame_ticks(2, 1) == 2
+    assert frame_ticks(3, 1) == 3
+    assert frame_ticks(2, 8) == 16
+    assert frame_ticks(3, 8) == 24
+    assert frame_ticks(2, 2.5) == 5  # rounded up: never short of a frame
+    assert frame_ticks(2, 0.5) == 2  # never fewer ticks than frames
+
+
+def test_frame_quantum_is_no_jitter_at_speed_one_and_n_minus_one_steps_at_n():
+    from live.tickmover import CARDINAL_RAW, frame_quantum
+
+    assert frame_quantum(1) == 0.0
+    assert frame_quantum(0.5) == 0.0
+    assert frame_quantum(8) == 7 * CARDINAL_RAW / 256.0
+
+
+def test_tick_mover_at_speed_one_keeps_the_measured_constants():
+    from live.tickmover import TickMover
+
+    m = TickMover(xi=None, tick=None, pose=None)
+    assert m.speed == 1.0
+    assert (m.settle_ticks, m.burst_lag_ticks, m.replan_shortfall) == (2, 3, 1.0)
+
+
+def test_tick_mover_at_speed_eight_widens_settle_lag_and_replan_thresholds():
+    from live.tickmover import CARDINAL_RAW, TickMover
+
+    m = TickMover(xi=None, tick=None, pose=None, speed=8)
+    assert m.speed == 8.0
+    assert m.settle_ticks == 16
+    assert m.burst_lag_ticks == 24
+    assert m.replan_shortfall == 1.0 + 7 * CARDINAL_RAW / 256.0

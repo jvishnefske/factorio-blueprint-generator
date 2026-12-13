@@ -7,6 +7,7 @@ inventory, when ctrl is held) is checked without a game. Whether an action
 tests assert the sequence and the reported detail, not success.
 """
 
+import contextlib
 import sys
 from pathlib import Path
 
@@ -870,6 +871,54 @@ def test_insert_of_part_of_a_stack_drops_exactly_that_many():
     assert ("key", "q") in session.calls  # the rest of the stack goes back
 
 
+def test_every_drop_press_happens_inside_the_precise_context_and_nothing_else_does():
+    """Fast mode slows the game to speed 1 for exactly the drop-key presses
+    (a press hands over 0 or 2 items at speed >= 4, live/fastmode.py)."""
+    state = dropping_state({"coal": 6})
+    live, session = drop_backend(state)
+    inside = {"now": False, "entered": 0}
+
+    @contextlib.contextmanager
+    def precise():
+        inside["now"] = True
+        inside["entered"] += 1
+        session.calls.append(("precise", "enter"))
+        try:
+            yield
+        finally:
+            inside["now"] = False
+            session.calls.append(("precise", "exit"))
+
+    live.precise = precise
+    live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=3))
+    assert inside["entered"] == 1 and state.inventory["coal"] == 3
+    enter = session.calls.index(("precise", "enter"))
+    leave = session.calls.index(("precise", "exit"))
+    presses = [
+        i for i, c in enumerate(session.calls) if c[:2] in (("key_down", "z"), ("key_up", "z"))
+    ]
+    assert presses and all(enter < i < leave for i in presses)
+    # the walk, the pick-up and the hand clearing happen at the run's speed
+    assert ("key", "q") in session.calls[leave:]
+
+
+def test_a_whole_stack_insert_needs_no_precise_context():
+    state = FakeState(inventory={"coal": 5}, pose=(0.0, 0.0))
+    live, session, _ = backend(state=state)
+
+    def refuse():
+        raise AssertionError("a ctrl+click moves a whole stack whatever the speed")
+
+    live.precise = refuse
+    live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=5))
+
+
+def test_the_default_precise_context_does_nothing():
+    live, _, _ = backend()
+    with live.precise():
+        pass
+
+
 def test_insert_recounts_and_tops_up_when_the_game_swallows_a_press():
     state = dropping_state({"coal": 6}, lose_first=1)
     live, session = drop_backend(state)
@@ -1527,3 +1576,163 @@ def test_a_checker_that_raises_never_breaks_the_action():
     live.do_walk(step("walk", x=11.0, y=10.0))
     assert any("vision check check_gui raised" in line for line in logs)
     assert any("vision frame grab raised" in line for line in logs)
+
+
+# -- two clocks: input pauses on realtime, the simulation on game time -------------
+
+
+def fast_backend(speed=8.0, **kw):
+    """A backend whose game clock runs `speed` times faster than its realtime
+    clock - fast mode at full rate. `t["real"]` is the realtime clock."""
+    session = kw.pop("session", None) or FakeSession()
+    state = kw.pop("state", None) or FakeState()
+    t = {"real": 0.0, "game_sleeps": [], "sleeps": []}
+
+    def sleep(seconds):
+        t["sleeps"].append(seconds)
+        t["real"] += seconds
+
+    def game_sleep(seconds):
+        t["game_sleeps"].append(seconds)
+        t["real"] += seconds / speed
+
+    live = actions.LiveBackend(
+        session,
+        state,
+        log=lambda *_: None,
+        sleep=sleep,
+        clock=lambda: t["real"],
+        game_clock=lambda: t["real"] * speed,
+        game_sleep=game_sleep,
+        **kw,
+    )
+    session.game = state
+    return live, session, state, t
+
+
+def test_the_game_clock_defaults_to_the_realtime_clock():
+    live, _, _ = backend()
+    assert live.game_clock is live.clock and live.game_sleep is live.sleep
+
+
+def test_a_craft_that_never_arrives_gives_up_after_craft_stall_game_seconds():
+    live, _, _, t = fast_backend(state=FakeState(inventory={}))
+    detail = live._await_crafted("stone-furnace", 0, 2, 2, timeout=600.0)
+    assert "only 0/2 arrived" in detail
+    # CRAFT_STALL game seconds is an eighth of that on the realtime clock
+    assert actions.CRAFT_STALL / 8 < t["real"] <= actions.CRAFT_STALL / 8 + 2 * actions.POLL
+    slow, _, _ = backend(state=FakeState(inventory={}))
+    start = slow.clock()
+    slow._await_crafted("stone-furnace", 0, 2, 2, timeout=600.0)
+    assert slow.clock() - start > actions.CRAFT_STALL  # at speed 1 the same wait is all of it
+
+
+def test_a_craft_step_timeout_is_game_seconds():
+    state = crafting_state("iron-gear-wheel", after_reads=10**9)
+    live, _, _, t = fast_backend(state=state)
+    detail = live.do_craft(step("craft", item="iron-gear-wheel", count=1, timeout=16.0))
+    assert "only 0/1 arrived" in detail
+    pauses = sum(s for s in t["sleeps"] if s != actions.POLL)
+    waited = t["real"] - pauses
+    assert 16.0 / 8 <= waited <= 16.0 / 8 + 2 * actions.POLL
+
+
+def test_a_slow_craft_that_keeps_delivering_is_not_cut_off_by_the_stall():
+    """One item every 40 game seconds, three wanted: 120 s in all, more than
+    CRAFT_STALL, but the stall timer restarts on game time with each item."""
+    state = FakeState(inventory={})
+    real = state.read_inventory
+    reads = {"n": 0}
+
+    def read():
+        reads["n"] += 1
+        if reads["n"] % 25 == 0:  # 25 polls = 5 s realtime = 40 game s at speed 8
+            state.inventory["automation-science-pack"] = (
+                state.inventory.get("automation-science-pack", 0) + 1
+            )
+        return real()
+
+    state.read_inventory = read
+    live, _, _, t = fast_backend(state=state)
+    detail = live._await_crafted("automation-science-pack", 0, 3, 3, timeout=600.0)
+    assert "crafted 3x" in detail
+    assert t["real"] * 8 > actions.CRAFT_STALL
+
+
+def test_mining_an_entity_is_bounded_by_game_seconds():
+    tree = EntityView(ptr=1, cls="Tree", name="tree-01", x=3.5, y=0.5)
+    live, session, _, t = fast_backend(state=FakeState(entities=[tree]))
+    detail = live.do_mine(step("mine", x=3.5, y=0.5, tol=0.5, mine_timeout=16.0))
+    assert "still something" in detail and "after 16s" in detail
+    held = sum(s for s in t["sleeps"] if s == actions.POLL)
+    assert 16.0 / 8 <= held <= 16.0 / 8 + actions.POLL
+    assert ("up", 3) in session.calls
+
+
+def test_a_resource_tile_counts_as_empty_after_mine_stall_game_seconds():
+    live, session, state, t = fast_backend(state=FakeState(inventory={}))
+    deadline = live.game_clock() + 600.0
+    start = t["real"]
+    assert live._mine_tile((1.5, 0.5), "iron-ore", 0, 5, deadline) is False
+    waited = t["real"] - start - actions.DWELL
+    assert actions.MINE_STALL / 8 < waited <= actions.MINE_STALL / 8 + 2 * actions.POLL
+    assert ("up", 3) in session.calls
+
+
+def test_a_resource_tile_stops_at_the_game_time_deadline():
+    live, _, _, t = fast_backend(state=FakeState(inventory={}))
+    deadline = live.game_clock() + 4.0  # shorter than MINE_STALL
+    start = t["real"]
+    assert live._mine_tile((1.5, 0.5), "iron-ore", 0, 5, deadline) is False
+    # the deadline was set before the hover pause, so that pause is inside it
+    assert 4.0 / 8 <= t["real"] - start <= 4.0 / 8 + actions.POLL
+
+
+def test_mine_resource_step_timeout_is_game_seconds():
+    ore = [EntityView(ptr=1, cls="ResourceEntity", name="iron-ore", x=1.5, y=0.5)]
+    live, _, state, t = fast_backend(state=FakeState(inventory={}, entities=ore, pose=(0.5, 0.5)))
+    real = state.read_inventory
+
+    def trickle():  # one ore a read: the tile never stalls, only the deadline stops it
+        state.inventory["iron-ore"] = state.inventory.get("iron-ore", 0) + 1
+        return real()
+
+    state.read_inventory = trickle
+    detail = live.do_mine_resource(
+        step("mine_resource", resource="iron-ore", count=10**6, x=1.5, y=0.5, timeout=8.0)
+    )
+    assert "from 1 tile(s)" in detail
+    assert 8.0 / 8 <= t["real"] <= 8.0 / 8 + actions.POLL  # the deadline is set first
+
+
+def test_research_confirmation_polls_on_game_time():
+    live, _, _, t = fast_backend(research=FakeResearch([]))
+    detail = live._await_research("automation", started=0.0, timeout=30.0)
+    assert "no autosave confirmed it within 30s" in detail
+    assert t["game_sleeps"] == [10.0, 10.0, 10.0]
+    assert 10.0 not in t["sleeps"]
+    assert t["real"] == pytest.approx(30.0 / 8)
+
+
+def test_the_launch_wait_polls_on_game_time():
+    live, _, _, t = fast_backend(research=FakeProgress([0] * 100))
+    detail = live._await_launch(0, timeout=60.0)
+    assert "stayed at 0 for 60s" in detail
+    assert t["game_sleeps"] == [15.0] * 4
+    assert t["real"] == pytest.approx(60.0 / 8)
+
+
+def test_the_hand_settle_is_timed_on_the_realtime_clock():
+    """The hand is a frame-paced thing: at speed 8 it still gets its full time."""
+    live, _, _, t = fast_backend()
+    assert live._await_hand(lambda held: False, timeout=1.0) is False
+    assert t["real"] >= 1.0 and t["game_sleeps"] == []
+    assert live._await_hand(lambda held: True, timeout=1.0) is True
+
+
+def test_input_pauses_use_the_realtime_sleep_not_the_game_sleep():
+    state = crafting_state("stone-furnace")
+    live, _, _, t = fast_backend(state=state)
+    live.do_craft(step("craft", item="stone-furnace", count=1, timeout=60.0))
+    assert actions.CRAFT_OPEN_SETTLE in t["sleeps"] and actions.CRAFT_CLICK_GAP in t["sleeps"]
+    assert t["game_sleeps"] == []

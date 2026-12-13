@@ -17,7 +17,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 FIELDS = [
-    "run", "commit", "dirty", "seed", "through", "furthest", "stopped_at",
+    "run", "commit", "dirty", "seed", "through", "fast", "furthest", "stopped_at",
     "wall_seconds", "game_ticks", "recoveries", "verified_steps", "total_steps",
     "M1", "M2", "M3", "M5", "M6", "M7", "M8", "M4", "M9", "M10",
 ]  # fmt: skip
@@ -51,6 +51,7 @@ def row(path: Path) -> dict:
         "dirty": data.get("git_dirty", ""),
         "seed": data.get("seed", ""),
         "through": data.get("through", ""),
+        "fast": data.get("fast") or "",  # game.speed of a --fast run; "" = default run
         "furthest": rep.get("furthest_milestone", ""),
         "stopped_at": rep.get("stopped_at") or "",
         "wall_seconds": rep.get("wall_seconds", ""),
@@ -58,7 +59,7 @@ def row(path: Path) -> dict:
         "recoveries": len(rep.get("recoveries") or []),
         "verified_steps": rep.get("verified_steps", ""),
         "total_steps": rep.get("total_steps", ""),
-        **{m: ticks.get(m, "") for m in FIELDS[12:]},
+        **{m: ticks.get(m, "") for m in FIELDS[FIELDS.index("M1") :]},
     }
 
 

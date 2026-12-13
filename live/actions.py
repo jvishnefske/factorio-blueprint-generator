@@ -43,6 +43,7 @@ so a wrong constant fails the step loudly instead of silently doing nothing.
 
 from __future__ import annotations
 
+import contextlib
 import struct
 import time
 from pathlib import Path
@@ -238,6 +239,9 @@ class LiveBackend:
         sleep=time.sleep,
         clock=time.monotonic,
         wall=time.time,
+        game_clock=None,
+        game_sleep=None,
+        precise=None,
     ):
         # Which GUI is up: live/gui.MemoryGui in a real run (the rig builds
         # it once the sensors are locked), the pixel classifier otherwise.
@@ -246,8 +250,20 @@ class LiveBackend:
         # action, what memory says is compared with what the screen shows.
         # It only watches and counts; nothing here decides anything from it.
         self.vision = vision
+        # Two kinds of time (live/gameclock.py). `sleep`/`clock` pace the
+        # input: pauses between keys and clicks, GUI and hand settles - things
+        # that take rendered frames. `game_sleep`/`game_clock` time what the
+        # simulation does: crafting, mining, research, the launch. In a real
+        # run both come from the tick counter; they differ by the game speed
+        # in fast mode. Default: the same clock (unit tests, speed 1).
         self.sleep = sleep  # injectable so the unit tests do not really wait
         self.clock = clock
+        self.game_clock = game_clock or clock
+        self.game_sleep = game_sleep or sleep
+        # () -> context manager for inputs whose *count* matters (the drop
+        # key). Fast mode runs them at game speed 1 (live/fastmode.slowed);
+        # the default is a do-nothing context.
+        self.precise = precise or contextlib.nullcontext
         self.wall = wall  # wall-clock time, comparable with a save file's mtime
         self.session = session
         self.state = state
@@ -627,15 +643,15 @@ class LiveBackend:
         seconds). Reading back straight after the clicks fails the step, and
         the retry queues the whole order a second time.
         """
-        deadline = self.clock() + timeout
-        last, last_change = before, self.clock()
-        while self.clock() < deadline:
+        deadline = self.game_clock() + timeout
+        last, last_change = before, self.game_clock()
+        while self.game_clock() < deadline:
             now = self.state.read_inventory().get(item, 0)
             if now - before >= count:
                 return f"crafted {now - before}x {item} ({clicks} crafts)"
             if now != last:
-                last, last_change = now, self.clock()
-            elif self.clock() - last_change > CRAFT_STALL:
+                last, last_change = now, self.game_clock()
+            elif self.game_clock() - last_change > CRAFT_STALL:
                 break  # nothing has come out for a long time: the queue is stuck or empty
             self.sleep(POLL)
         got = self.state.read_inventory().get(item, 0) - before
@@ -772,8 +788,8 @@ class LiveBackend:
         self.sleep(DWELL)
         self.session.mouse_down(3)
         try:
-            deadline = self.clock() + timeout
-            while self.clock() < deadline:
+            deadline = self.game_clock() + timeout
+            while self.game_clock() < deadline:
                 self.sleep(POLL)
                 near = {_identity(e) for e in self.state.entities_near(center[0], center[1], tol)}
                 if not (near & targets):
@@ -797,21 +813,21 @@ class LiveBackend:
             raise BackendError("mine_resource needs the tile to mine (x, y)")
         center = (float(step.params["x"]), float(step.params.get("y", 0.0)))
         before = self.state.read_inventory().get(resource, 0)
-        deadline = self.clock() + float(step.timeout or 120.0)
+        deadline = self.game_clock() + float(step.timeout or 120.0)
         self.clear_hand()
         home = self.pose()
         tried = moves = 0
         try:
             while True:
                 for tile in self.resource_tiles(resource, center):
-                    if self.clock() >= deadline:
+                    if self.game_clock() >= deadline:
                         break
                     tried += 1
                     if self._mine_tile(tile, resource, before, count, deadline):
                         got = self.state.read_inventory().get(resource, 0) - before
                         return f"mined {got}x {resource} from {tried} tile(s)"
                 # Everything in reach is empty. Go where the ore is thick.
-                if self.clock() >= deadline or moves >= MINE_RELOCATIONS:
+                if self.game_clock() >= deadline or moves >= MINE_RELOCATIONS:
                     break
                 spot = self.richer_spot(resource)
                 if spot is None or self.mover is None:
@@ -835,15 +851,15 @@ class LiveBackend:
         self.session.mouse_down(3)
         try:
             last = self.state.read_inventory().get(resource, 0)
-            last_change = self.clock()
-            while self.clock() < deadline:
+            last_change = self.game_clock()
+            while self.game_clock() < deadline:
                 self.sleep(POLL)
                 now = self.state.read_inventory().get(resource, 0)
                 if now - before >= count:
                     return True
                 if now != last:
-                    last, last_change = now, self.clock()
-                elif self.clock() - last_change > MINE_STALL:
+                    last, last_change = now, self.game_clock()
+                elif self.game_clock() - last_change > MINE_STALL:
                     return False  # this tile is empty (or was never reachable)
         finally:
             self.session.mouse_up(3)
@@ -935,11 +951,16 @@ class LiveBackend:
             self.session.mouse_move(sx, sy)
             self.sleep(PLACE_SETTLE)
             try:
-                for _ in range(left):
-                    self.session.key_down("z")
-                    self.sleep(DROP_HOLD)
-                    self.session.key_up("z")
-                    self.sleep(DROP_GAP)
+                # One press, one item - at speed 1 only: in fast mode a press
+                # hands over 0 or 2 (live/fastmode.py), so precise() slows the
+                # game down for exactly these presses.
+                with self.precise():
+                    for _ in range(left):
+                        self.session.key_down("z")
+                        self.sleep(DROP_HOLD)
+                        self.session.key_up("z")
+                        self.sleep(DROP_GAP)
+                    self.sleep(AFTER_CLICK)
             finally:
                 self.sleep(AFTER_CLICK)
                 self.clear_hand()
@@ -1066,8 +1087,8 @@ class LiveBackend:
         refresh = getattr(self.research, "refresh", None)
         if refresh is None:
             return "queued (no research reader attached: unverifiable)"
-        deadline = self.clock() + timeout
-        while self.clock() < deadline:
+        deadline = self.game_clock() + timeout
+        while self.game_clock() < deadline:
             got = refresh()
             if got is not None and getattr(self.research, "progress_time", 0.0) > started:
                 done, current = got
@@ -1080,7 +1101,7 @@ class LiveBackend:
                 if tech in queue:
                     return f"confirmed (queued behind {current!r})"
                 return f"other: the labs are on {current!r}"
-            self.sleep(10.0)
+            self.game_sleep(10.0)
         return f"queued, but no autosave confirmed it within {timeout:.0f}s"
 
     def do_stamp(self, step: Step) -> str:
@@ -1145,9 +1166,9 @@ class LiveBackend:
         """
         if before is None:
             return "pressed launch (no launch-count reader attached: unverifiable)"
-        deadline = self.clock() + timeout
-        while self.clock() < deadline:
-            self.sleep(15.0)
+        deadline = self.game_clock() + timeout
+        while self.game_clock() < deadline:
+            self.game_sleep(15.0)
             now = self._launch_count()
             if now is not None and now > before:
                 return f"launch observed: {before} -> {now} rockets in the game's statistics"
