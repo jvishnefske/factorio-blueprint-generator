@@ -6,9 +6,9 @@ milestone counts only when a real run's `report.json` lists it in `milestones_re
 and the checks behind it read game state. Companion docs: `live/ROADMAP.md` (what each
 milestone needs), `live/SPEEDRUN.md` (the engine), `live/DESIGN.md` (lessons).
 
-Last updated: 2026-12-12 (session 6 of this file: a flagged fast mode, `--fast N`; M1-M3 at N=10
-in 925-976 s with 0 recoveries. The furthest milestone is unchanged: M5 still stops at
-m5-0381-wait).
+Last updated: 2026-12-13 (session 7: a rocket launched **in the simulator** on the model map,
+default compiler, game time 61412 s; an LP build-order planner behind `--planner lp`. Sim only:
+the furthest milestone reached live is unchanged, M5 still stops at m5-0381-wait).
 
 ## The default command
 
@@ -533,6 +533,45 @@ default stays pristine. Full write-up, benchmark table and run table: `live/FAST
   (`m5-0381-wait`, below).
 - **Not run at speed:** anything past M3. The M5 furnace seed steps (they pass `product` now, but
   output inserters can carry the plate away) are the first suspect.
+
+## Session 7 (2026-12-13, branch `rocket-sim`): a rocket in the simulator
+
+Sim only: no live game and no display were used.
+
+**Stage 1: `run("M10")` passes on the model map.** `tests/test_speedrun_sim.py::test_m10_launches_a_rocket`
+was an xfail. The xfail blamed "a hand craft whose ingredients the projected stock thought it
+still had". **Diagnosed: that was not the cause, so no runtime re-plan was added.** The
+abort was `m9-12094-wait` at game 51281 s: the wait for 16 steel-plate in the monitor chest,
+with steel at 0.08 on the bus. Taking it apart from a pickled M9 snapshot (2.5 min per
+replay instead of 28) gave five causes, one behind the other. None was in the shopping list,
+and a shopping-list re-plan could not have made steel appear:
+
+| # | cause (measured) | fix | commit |
+|---|---|---|---|
+| 1 | The mall made one-off hardware without end. In the 2590 s M9 window, all 6313 steel plates made went to platform foundations (3031), rocket silos (2610), engines (497) and roboports (135). Each limited machine also buffered four crafts (4000 steel parked in the silo machine). | Mall machines get output limits of one set of hardware, set with their recipe (`set_recipe` param `limit`). A limited machine buffers one craft and stops pulling once it is at its limit. | 0c9e08c, 92db2df |
+| 2 | The monitor chest showed the first 16 bus kinds by name. M9's bus had 18, so `steel-plate` (17th) was invisible even with 1000 on the bus. | The compiler filters the chest to every item the mission reads from it (10). That is filtered inserters live; it is a `CompileError` if it outgrows the chest. | 0c9e08c, 92db2df |
+| 3 | A stamped module's items never left the projected stock. The M4 demo's furnaces stayed "in hand", and a later hand-fed smelter placed two of them. | `_stamp_module` spends the module's items. | 0c9e08c |
+| 4 | Construction bots stopped at the first ghost they had no item for (two furnaces), which blocked a whole stamped rocket module. | Bots skip it and build the rest, and bank no credit while idle. | 92db2df |
+| 5 | M10's wait reads the silo's rocket parts as contents, which the model never reported. It timed out beside a finished rocket. | A silo reports `rocket-part` in its contents. | 92db2df |
+
+Also fixed on the way, and needed by stage 2: queuing research behind a running technology reset
+its progress in the model, and the queue now takes a technology whose prerequisites are queued
+ahead (2.0). The simulator is also 1.4x faster (memoised lookups, identical results: the M5
+hash did not change).
+
+Result, default compiler, model map: **rocket launched at game time 61412 s (17.06 h)**,
+12459/12459 steps verified, 0 failed (run with the commits above, before the research-queue
+fix). Milestones (game s): M1 76, M2 547, M3 1763, M5 10232, M6 14501, M7 17599, M8 48305,
+M4 48423, M9 51354, M10 61412. Walking 4978 s, hand crafting 2408 s, waiting 41854 s.
+
+- **Slow suite on the final code:** `pytest -m slow` gave 4 passed in 35 min (model M5, model
+  M8, model M10, real-map M5).
+- **New regression tests** (each fails on the old code): `tests/test_m9_strand.py` (8,
+  compiler side) and the M9/silo/research-queue/ghost tests in `tests/test_simworld.py`.
+
+Not live-verified: a limited output chest per mall machine and the filtered inserters on the
+monitor chest. Neither exists in the live bot yet (logistics are idealised; recorded as the
+`mall-output-limits` layout gap). Reading a silo's rocket parts from memory is also unverified.
 
 ## Next
 
