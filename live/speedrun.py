@@ -48,6 +48,7 @@ if str(ROOT) not in sys.path:
 from factorio_bot import gamedata  # noqa: E402
 from live import compiler as co  # noqa: E402
 from live.engine import Engine  # noqa: E402
+from live.goals import goal_order  # noqa: E402
 from live.mission import Mission  # noqa: E402
 from live.perf import provenance  # noqa: E402
 from live.simworld import SimMap, SimWorld  # noqa: E402
@@ -231,7 +232,8 @@ def cmd_live(args) -> int:
             log(f"PRISTINE CHECK FAILED: {exc}")
 
 
-MILESTONE_ORDER = ("M1", "M2", "M3", "M5", "M6", "M7", "M8", "M4", "M9", "M10")
+#: Derived from the game's requirement graph (live/goals.py), as the compiler's.
+MILESTONE_ORDER = tuple(goal_order())
 
 
 def default_workdir(now: float | None = None) -> Path:
