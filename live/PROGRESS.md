@@ -6,7 +6,7 @@ milestone counts only when a real run's `report.json` lists it in `milestones_re
 and the checks behind it read game state. Companion docs: `live/ROADMAP.md` (what each
 milestone needs), `live/SPEEDRUN.md` (the engine), `live/DESIGN.md` (lessons).
 
-Last updated: 2026-12-12 (session 4 of this file: video pipeline only, no milestone moved).
+Last updated: 2026-12-12 (session 5 of this file: the m5-0361 walk blocker removed; M5 now stops at m5-0381-wait).
 
 ## The default command
 
@@ -46,7 +46,7 @@ Compiled order is M1, M2, M3, M5, M6, M7, M8, M4, M9, M10 (`live/ROADMAP.md` sec
 | M1 | every action primitive verified once: walk, chop, craft, place, insert, take, mine, rotate, smelt 8 plates | 24 | **yes** | run-20261212-010025 | 10449 | `~/Videos/factorio-speedrun/run-20261212-010025/run.mp4` |
 | M2 | first plates unattended: 2 burner drills on iron feeding furnaces, 2x50 plates taken | 39 | **yes** (0 recoveries) | run-20261212-010025 | 50163 | same file as M1 |
 | M3 | steam power, a lab, hand-fed red science, `automation` and `electric-mining-drill` researched | 211 | **yes** (0 recoveries, twice) | run-20261212-102914 (best); run-20261212-081851 (first) | 165931 (first run: 281760) | `~/Videos/factorio-speedrun/run-20261212-102914/run.mp4` |
-| M5 | red science automated at the planned rate | 2118 | no | | | |
+| M5 | red science automated at the planned rate | 2118 | no (furthest: step m5-0381, 380 steps verified) | run-20261212-165128 (resumed from run-20261212-112517) | | |
 | M6 | green science, growing mining and smelting | 1035 | no | | | |
 | M7 | oil: crude, refinery, plastic, sulfur | 163 | no | | | |
 | M8 | blue science and the mid-game bus, mall, roboport | 6276 | no | | | |
@@ -299,13 +299,92 @@ default; `run.mp4` (the real-time capture, unchanged) is now the only video.
   `RunRecorder`; the next real run on this code is the live confirmation. Check it with
   `ls ~/Videos/factorio-speedrun/` (at most 5 directories, one `.mp4` each).
 
+## Session 5 (2026-12-12): the walk into a pocket of drills (m5-0361)
+
+Starting point: run-20261212-112517 (default command, fresh map, `fff0db8`) reached M3 again
+(tick 165838) and stopped at `m5-0361-walk` after 360 verified steps:
+`walk did not verify after 4 recoveries: at (39.05, 110.95)`, the target being
+(37.25, 111.6), with `[mover] shortfall 1.93; replanning` over and over.
+
+**Cause (a planner bug, measured in the game).** The four electric drills placed just before
+(m5-0350 (37.5, 109.5), m5-0353 (39.5, 112.5), m5-0356 (34.5, 110.5), m5-0360 (36.5, 113.5))
+stand edge to edge around two free tiles, (36, 111) and (37, 111). The standing spot for
+the next drill was picked there because it is free ground (`can_stand`), but it is a sealed
+pocket: the gaps between the drills' collision boxes (+-1.35 on a 3x3, so 0.3 of a tile)
+are narrower than the character (0.4). Evidence:
+- The oracle on a copy of the run's last autosave (`live/runs/m5/walled-in-probe.py`):
+  `can_place_entity{name="character"}` on a 0.25-tile grid around the spot, plus the drills'
+  bounding boxes. Flooding the points a character fits on from open ground never reaches the
+  1.5 x 0.5 patch around the target (`tests/data/walled-in-m5-0361-2.0.77.json`).
+- The video frame at tick 329189 (`live/runs/m5/m5-0361-walled-in.jpg`): the character
+  pinned between the drills at (37.5, 109.5) and (39.5, 112.5).
+- Not an entity out of place, a water/cliff tile, a misread or a mover bug: the drills are
+  where the mission put them, and the mover did the right thing, which was to stop at the
+  nearest reachable ground.
+
+**Fix** (commit `8075e9e`; frame and probe in `a02c583`): `Compiler.standing_spot` takes
+a spot only if the character can also walk to it from where it is (`Compiler.can_reach`,
+using `live/simworld.walled_in`). That flood-fills the free tiles edge to edge, out to
+`POCKET_RADIUS` = 16 tiles. Buildings meeting at a corner leave a 0.3 x 0.3 gap, so a
+diagonal squeeze is ruled out too. When nothing in reach is reachable, the old fallback
+stands and a note says so (none on the real map). On the real seed-424242 map the old
+compiler emitted **33** walled-in walks in M5 alone (m5-0435 and m5-0993... would have
+been the next stops); the new one has **0 through M10**. `SimWorld.do_walk` now refuses a
+walled-in target as the game does. The old mission fails in the simulator at exactly
+`m5-0361-walk`; the new one runs all of M5 (2528 steps). Tile occupancy counts belts as
+blocking, which is stricter than the game (belts can be walked over). That only costs a
+detour.
+
+Tests: `tests/test_simworld.py` (the four drills, a closed room vs the radius, **the tile model
+agrees with the game's own grid on every point a character fits on**, the sim refusing the
+walk), `tests/test_compiler.py` (the live scenario: the old code returns (37.25, 111.6) and
+fails; the no-reachable-ground fallback), `tests/test_realmap.py::test_m5_on_the_real_map_executes_in_the_simulator`
+(`-m slow`, ~100 s; failed at m5-0361-walk on the old compiler).
+
+**Live: run-20261212-165128**, the newest autosave of run-20261212-112517 resumed with the
+default command (`speedrun.py run --workdir <copy of the run directory>`). The mission was
+recompiled on the fixed code from the same map and starting inventory, and it is
+**identical for all 360 steps before m5-0361** (checked step by step). So the resume is
+the same game, continuing with the fixed plan. `m5-0361-walk` went to (34.3, 112.5) and
+verified in 5 s, the drill at (39.5, 115.5) went down, and 20 more steps verified with
+0 recoveries, through `m5-0380`.
+Report (`~/.hermes/cache/scratch/fbot/runs/run-20261212-165128/report.json`):
+`furthest_milestone` M3, `stopped_at` m5-0381-wait, `stop_reason` "wait did not verify
+after 4 recoveries: timed out after 960.0s". It verified 380 steps: 360 earlier, 20 in
+this run. Last tick 729962, 5257 s of wall time, one boot, `pristine` passed.
+`milestone_ticks` is empty because a resumed run doesn't carry the ticks of milestones
+reached before it (they are in run-20261212-112517's report: M1 10017, M2 46834,
+M3 165838). Video: `~/Videos/factorio-speedrun/run-20261212-165128/run.mp4`
+(88 min, m5-0361 passes about a minute in). The rolling retention deleted the
+recordings of run-20261212-003245, -010025 (the M1/M2 video in the table) and -011923
+when this run finished.
+
+**The next blocker: `m5-0381-wait`**, "stone-furnace holds iron-plate=89<96" after 960 s, the
+same on every recovery. Cause, read from a copy of the newest autosave (tick 561647): the
+burner drill at (66, 17) that feeds the furnace at (65, 15) has **no mining target left**.
+Its four tiles held 75 + 88 + 177 + 179 = 519 iron ore on the fresh map (`map.json` has
+per-tile `amount`), and the M2 bootstrap pair has been taken for more than that over M2-M5.
+The other bootstrap drills are close behind: (65, 19) has 97 ore left under its target,
+(68, 18) has 48. `SimMap.from_oracle` drops the amounts, so neither the compiler nor the
+simulator knows a patch can run out. Fix for the next session: carry `amount` into
+`SimMap`, have the simulator deplete it (so the slow suite catches this), and have the
+compiler either place the bootstrap pairs on rich tiles or move or replace them once their
+ore is spent. Don't raise the wait's timeout.
+
+Also seen, not blocking: one "research read failed: factorio exited early (code 1)" per run
+(the progress oracle on an autosave copy; the next read worked). It shows up in both
+runs, probably an autosave read while it was still being written.
+
 ## Next
 
-M3 is reached; M5 (red science automated, 2118 steps) is the next milestone. run-20261212-112517
-is playing it (see above); read its `run.log` before starting another, then, if it died,
-fix what stopped it. Expect new failure families in M5 (electric drills, belts and inserters, a bus chest, power for a
-real factory), none of which has been touched by a game yet. Before a long run: no game of
-ours running, `df -h /home` > 10 GB, run from an `rsync` copy of the tree.
+The m5-0361 walk blocker is gone (session 5). M5 now stops at `m5-0381-wait`: the iron
+under the first bootstrap drill is used up (see session 5 for the numbers and the
+fix). Do that next: per-tile ore amounts into `SimMap` and the simulator, then the compiler.
+Then resume or restart. A resume needs the mission recompiled into a copy of the run
+directory and checked as identical up to the step it resumes at; `--resume`
+alone replays the old `mission.json`. Expect more new failure families in M5 (electric
+drills, belts and inserters, a bus chest, power for a real factory). Before a long run: no
+game of ours running, `df -h /home` > 10 GB, run from an `rsync` copy of the tree.
 
 Still on the table for speed (sim-measured, not done): the M2 hand-mined 60 coal (120 s)
 and the two 50-plate waits could overlap with hand mining for M3; a second lab would cut
