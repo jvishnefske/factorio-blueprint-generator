@@ -1409,8 +1409,21 @@ class Compiler:
         # Ingredients for the first round, before any machine is claimed: a
         # nested order for an ingredient may need the same machines.
         cap = self.cell_round_cap(item)
-        self.cell_ingredients(item, min(crafts, want * cap))
+        first = min(crafts, want * cap)
+        self.cell_ingredients(item, first)
+        # Claiming machines can empty an older order, whose next round tops
+        # its own ingredients up from the projected stock: hide this order's
+        # until they are in its machines (seen offline: a belt order's gears
+        # went into an assembler order's second round).
+        held = {
+            i.name: min(self.stock.get(i.name, 0), int(math.ceil(i.amount * first)))
+            for i in recipe.ingredients
+        }
+        for name, count in held.items():
+            self.stock[name] -= count
         machines = self.cell_allocate(want, item)
+        for name, count in held.items():
+            self.stock[name] = self.stock.get(name, 0) + count
         self.cell_load(order, machines, fetch=False)
         self.cell_orders.append(order)
         self.cell_log.append(

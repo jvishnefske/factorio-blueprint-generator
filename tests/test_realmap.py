@@ -109,7 +109,12 @@ def test_m5_on_the_real_map_executes_in_the_simulator():
     report = engine.run(mission)
     bad = [(r.step_id, r.detail) for r in report.results if r.status not in ("verified", "skipped")]
     assert not bad, bad[:5]
-    assert any(s.id == "m5-0361-walk" for s in mission.steps)
+    # This used to name m5-0361-walk. The hand-craft cell and building the
+    # plant before the electric drills renumber M5 and put those drills
+    # elsewhere, so the four-drill pocket itself is now covered by
+    # tests/test_simworld.py and tests/test_compiler.py; what stays here is
+    # that the whole of M5 runs, well past the 360 steps the live run made.
+    assert sum(1 for s in mission.steps if s.milestone == "M5") > 361
 
 
 # -- the first steam plant, on the real shoreline --------------------------------

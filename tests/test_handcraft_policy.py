@@ -262,3 +262,14 @@ def test_no_pole_network_means_no_cell_and_hand_crafting():
     assert c.machine_items({"transport-belt": 10}) == {}  # 5 s: under the limit
     c.cfg = co.Config(hand_craft_limit=None)
     assert c.machine_items({"transport-belt": 400}) == {}
+
+
+def test_an_order_waiting_for_machines_keeps_its_ingredients():
+    """With every machine busy, claiming one empties an older order and loads
+    its next round; that round must fetch its own gears, not take the ones
+    the waiting order already holds (model-map M6, offline)."""
+    c, mission = m3_then({"assembling-machine-1": 12, "transport-belt": 300}, cell_machines=1)
+    world, bad = run(mission)
+    assert not bad, bad[:5]
+    assert world.inventory.get("transport-belt", 0) >= 300
+    assert world.inventory.get("assembling-machine-1", 0) >= 12

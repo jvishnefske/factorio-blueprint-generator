@@ -375,6 +375,92 @@ Also seen, not blocking: one "research read failed: factorio exited early (code 
 (the progress oracle on an autosave copy; the next read worked). It shows up in both
 runs, probably an autosave read while it was still being written.
 
+## Hand-craft policy (branch `handcraft-policy`, 2026-12-12): long hand crafts go to an assembler cell
+
+Offline work only; no live game was run (another run had the host). Compiler, simulator and
+CLI; no belts or routing.
+
+**The rule** (`Config.hand_craft_limit`, default **25 s**, `cell_machines` default **8**;
+CLI `--hand-craft-limit S`, `--no-hand-craft-limit`; the mission's `meta.hand_craft` and
+the run report's `plan.hand_craft_limit_s` record it). Until `automation` is researched
+nothing changes: M1-M3 compile step-for-step identically with the policy on or off. After
+it, `supply()` measures each shopping item's hand-craft time (its whole recipe tree, for the
+count asked, net of stock). Above the limit, an item the assembling machine can make goes to
+the **assembler cell**:
+- assembling-machine-1s, four to a 7x6 block around one small pole whose supply area
+  touches all four, next to the M3 lab, wired to the steam plant's poles (`link_pole` adds
+  hops of <= 7.5 tiles when needed). AM2 is not used (it costs steel and automation-2);
+- per order: as many machines as bring the machine time down to about the limit; recipe
+  via `set_recipe` (machines already on that recipe are preferred); ingredients inserted by
+  hand, at most one stack per slot and one output stack per load (bigger orders run in
+  rounds); `wait` for the product in the machine, then `take`;
+- orders are loaded first and emptied after the rest of the shopping list is hand-crafted,
+  so machines and hands overlap. Intermediates go through the same rule (an inserter order
+  makes its circuits in the cell if those are over the limit too). The cell's own machines
+  and poles are always hand-crafted;
+- power: until `power_module()` puts wired boilers on the bus, the cell runs off the
+  hand-fuelled M3 boiler, topped up from a coal ledger (to 30 coal projected, so an
+  overestimate never overfills the 50-coal slot). **M5 now extends the steam plant before
+  the wired electric drills go down**: on the model's ideal grid those drills drained the
+  first boiler, which stalled the cell (and, before the policy, that power was gone anyway).
+
+**Simulator** (`live/simworld.py`): a hand-placed electric machine (lab, assembler) is
+powered only inside a pole's supply area on a wire network that reaches a generator; a
+hand-fed assembler takes nothing without a recipe, only its recipe's ingredients, one stack
+per slot, stops at a full output stack, returns its contents when its recipe changes, and
+draws only its 1/30 drain when idle. Fixed on the way: a machine loaded with an exact number
+of crafts parked at progress 1 - 1e-15 and never finished the last one.
+
+**Numbers** (real seed-424242 map fixture, `tests/data/map-424242-r200.json.gz`, the
+compiled mission executed in the simulator; every step verified in every row). "Hand-craft"
+is the simulator's time spent hand crafting. "+ GUI estimate" adds what the extra steps
+would cost live beyond the simulator's 0.3-0.6 s per action, from the session-3 lab
+measurements: insert +2.1 s, take +0.4 s, set_recipe +2.4 s (assumed, not measured),
+and -2.8 s per craft step saved.
+
+| plan | M3 s | M3 hand-craft s | M5 s | M5 hand-craft s | M5 steps | M5 + GUI estimate | M1-M5 hand-craft s |
+|---|---|---|---|---|---|---|---|
+| before (`bf027e2`, old compiler) | 1354 | 256 | 11004 | 1455 | 2317 | 11004 | 1722 |
+| policy off (`--no-hand-craft-limit`; includes the power-before-drills reorder) | 1354 | 256 | 10765 | 1388 | 2302 | 10765 | 1655 |
+| limit 15 s, 8 machines | 1354 | 256 | 9812 | 350 | 3282 | 10765 | 617 |
+| limit 20 s, 8 machines | 1354 | 256 | 9731 | 441 | 3076 | 10469 | 708 |
+| **limit 25 s, 8 machines (default)** | 1354 | 256 | **9789** | **518** | 2877 | **10333** | **785** |
+| limit 25 s, 4 machines | 1354 | 256 | 9874 | 491 | 2826 | 10360 | 758 |
+| limit 30 s, 8 machines | 1354 | 256 | 9944 | 555 | 2796 | 10420 | 822 |
+| limit 60 s, 8 machines | 1354 | 256 | 10561 | 878 | 2578 | 10819 | 1145 |
+
+M3 cannot change (the policy starts at `automation`, which is researched at the end of M3).
+Against the same plan with the policy off, the default saves 976 s of M5 in the
+simulator (-9.1 %) and about 430 s with the GUI estimate, and cuts M5 hand crafting by 63 %
+(1388 -> 518 s). Against the old compiler: M5 11004 -> 9789 s. Why 25 s: below 20 s the
+extra set_recipe/insert/take steps cost more live than the crafting they save (15 s is
+break-even on the estimate). Above 30 s the long items stay in the hands, and 60 s
+is worse than off on the estimate. 20 s is best in the pure sim; 25 s is best once the GUI
+cost is counted. 4 vs 8 machines is within noise at 25 s. The cell adds ~390 s of
+walking in M5 (it stands at the steam plant, 40-95 tiles from where M5 works); a cell nearer
+the work, on a pole line, is the obvious next gain.
+Measured with `/tmp`-scratch scripts that wrap `SimWorld.do_craft`/`settle` around
+`tests/test_realmap.compile_real`; the bench is the same as `test_m5_on_the_real_map_*`.
+
+Tests: `tests/test_handcraft_policy.py` (16): no M5 hand-craft step above the limit (old
+compiler: 100 s packs, 90 s cable, 73.5 s belts), long items become cell recipes, policy off
+reproduces the old plan, M1-M3 identical, tree timing, stack caps, a 200-belt order executed
+in a powered cell in the simulator, multi-round orders free every machine, an order waiting
+for machines keeps its ingredients, pole hops, the boiler ledger, no poles -> hands, the CLI
+flags and the recorded setting. `tests/test_simworld.py`: pole coverage, a network without
+a generator, ingredient/slot/output rules, recipe-change refund, idle drain, exact loads.
+`test_m5_on_the_real_map_executes_in_the_simulator` no longer names `m5-0361-walk` (M5 is
+renumbered); the four-drill pocket stays covered by its unit tests.
+
+**Not verified live** (nothing here has touched the game): `set_recipe` on an assembling
+machine through the GUI, hand inserts into and takes from an assembler, the memory reader's
+view of an assembler's input/output contents (the cell's `wait`/`insert` read-backs depend
+on it), a placed small pole auto-wiring to the plant poles, the boiler top-up never
+overfilling, the M5 reorder, and the per-action GUI costs used in the estimate
+(set_recipe's 3 s is a guess). An insert that completes a craft on its own (a one-craft load)
+can consume the ingredient before the read-back; live that would need `product` to count the
+work in progress.
+
 ## Next
 
 The m5-0361 walk blocker is gone (session 5). M5 now stops at `m5-0381-wait`: the iron
