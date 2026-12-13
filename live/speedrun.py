@@ -54,6 +54,7 @@ from live.engine import Engine  # noqa: E402
 from live.goals import goal_order  # noqa: E402
 from live.mission import Mission  # noqa: E402
 from live.perf import provenance  # noqa: E402
+from live.runstats import RunStats  # noqa: E402
 from live.simworld import SimMap, SimWorld  # noqa: E402
 from live.stream import STREAM_PORT  # noqa: E402
 
@@ -140,8 +141,15 @@ def cmd_sim(args) -> int:
         sleep=world.advance,
     )
     started = time.time()
-    report = engine.run(mission, resume=args.resume)
+    stats = RunStats(clock=lambda: world.time)
+    report = engine.run(mission, resume=args.resume, on_step=stats.on_step)
+    summary = stats.as_dict(hand_craft_seconds=world.hand_craft_seconds)
     log(report.summary())
+    log(f"milestones (game s): {summary['milestone_end_s']}")
+    log(
+        f"walking {summary['walk_s']:.0f} s, hand crafting {summary['hand_craft_s']:.0f} s, "
+        f"waiting {summary['wait_s']:.0f} s"
+    )
     log(f"game time {world.time / 3600:.2f} h, wall {time.time() - started:.0f} s")
     log(f"researched {len(world.researched)} technologies, {world.rockets_launched} rockets")
     for event in world.events[-10:]:
@@ -157,6 +165,7 @@ def cmd_sim(args) -> int:
                 "rockets_launched": world.rockets_launched,
                 "events": world.events,
                 "bus": {k: round(v, 2) for k, v in sorted(world.bus.items())},
+                "stats": summary,
             },
         )
     return 0 if report.ok else 1
