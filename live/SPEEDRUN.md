@@ -99,7 +99,7 @@ builds every module as individual verified placements until
 ## Where the run actually gets to
 
 Offline, executing the compiled mission against the model (every step
-verified by read-back, `pytest -m slow` - 2 passed, 1 xfailed in 32 min):
+verified by read-back, `pytest -m slow` - 4 passed in 35 min):
 
 | through | steps | modelled time | result |
 |---|---|---|---|
@@ -110,7 +110,7 @@ verified by read-back, `pytest -m slow` - 2 passed, 1 xfailed in 32 min):
 | M8 | ~4400-8700 | 12-17 h | all verified: blue science at rate, 33 technologies, the
   mall built and the first roboport standing |
 | M4 | +~40 | — | all verified: a blueprint stamped and built by construction bots |
-| M10 | ~8900 | — | **strands in M9** (see below) |
+| M10 | 12459 | 17.06 h | **all verified, rocket launched at game time 61411 s** (2026-12-13) |
 
 Live, through the same engine (eight runs, `live/runs/m1/m1-live-runs.json`):
 boot, the tick lock, the pose lock and the M0 attach come up, and **walk, tree
@@ -124,16 +124,23 @@ lessons. insert, take, rotate and the furnace recipe read-back have not yet
 run live; the sensor locks are flaky enough (3 of 8 runs lost one) that a
 multi-hour attempt needs them hardened first.
 
-### The open failure, precisely
+### How M10 was closed (2026-12-13)
 
-M9 waits for 25 iron plates to show up in the monitor chest and times out.
-The *structure* of the end game works - the mall delivers a `rocket-silo` and
-a `space-platform-starter-pack` onto the bus, the roboports are built, the
-blueprint pipeline runs - but the base never has an iron plate spare for hand
-crafting, so the steps that need plates in hand stall.
+M9 used to strand waiting for plates in the monitor chest, and the plan was a
+runtime re-plan of the hand-craft shopping list. Measured from a pickled M9
+snapshot, the strand was not in the shopping list at all (live/PROGRESS.md,
+session 7, has the table):
 
-What the chase down to this point established (each fixed in turn, each
-visible only by executing the mission):
+- the mall made rocket silos and platform foundations until the bus held ten
+  stacks of each, eating every steel plate (now: output limits of one set);
+- the monitor chest showed only the first 16 bus kinds by name, and
+  steel-plate was the 17th (now: the chest is filtered to what the run reads);
+- a stamped module stayed in the projected stock;
+- the bots stopped at the first ghost they had no item for;
+- a silo's rocket parts were invisible to the M10 wait.
+
+Earlier causes, each fixed in turn and each visible only by executing the
+mission:
 
 | cause | symptom |
 |---|---|
@@ -146,13 +153,33 @@ visible only by executing the mission):
 | steel columns not counted as iron consumers | 5 iron plates each; the base ate every plate it made |
 | ore demand not accumulated | the drills only ever grew for the newest module |
 
-What is left is the same shape as the last two rows: the plate budget for
-*hand* crafting competes with the factory's own consumption, and the compiler
-sizes it with a flat one-plate-per-second allowance instead of from the
-mission's own hand-craft bill. The next step is to total that bill while
-compiling (it is already known - every `craft` step's base materials are
-computed) and size the smeltery from it, plus a runtime repair when a craft's
-read-back still comes up short.
+## The build-order planner (`--planner lp`)
+
+The default compiler builds the milestones in a fixed order and researches one
+technology at a time. `live/buildorder.py` replaces everything after M3 with a
+plan from `factorio_bot/buildplan.py`, a time-indexed MILP (HiGHS via
+scipy.optimize.milp) over build actions measured from the compiler's own
+modules:
+
+| action | unit | what the MILP knows about it |
+|---|---|---|
+| science cell (red/green/blue) | one final-stage machine | plate cost and hand seconds (resolved down to plates), entity count x 1.5 s, draw, rates; the bus buffers its intermediates fill once |
+| smelting column (iron/copper/steel) | 1 plate/s (steel 0.25) | as above; runs whenever it stands |
+| drill pair | 2 drills on one ore patch | the patch's ore (finite when the map says so) and drill slots |
+| steam engine | 900 kW | supply |
+| lab | 1 | lab speed, draw |
+| oil, mall, blueprint demo, rocket modules, silo | the default compiler's blocks | cost, buffers, techs, rates |
+
+Periods of 30 min; character time is cumulative (it can craft ahead), with a
+round trip from the base per site visited; research progresses within lab
+capacity as soon as its prerequisites are done and consumes packs as it goes;
+nothing is built before its technologies. The objective is the weighted sum of
+the milestone times (rocket 10, the rest 0.5-2). `order_builds` turns the
+solution into one list: research queued first, then a nearest-neighbour tour,
+producers before consumers. The front-end compiles that list with the same
+primitives and checkpoints, queuing research and waiting only when a build
+needs it. Trade-offs are listed in the module docstring; the comparison with
+the default is in live/PROGRESS.md.
 
 ## Known gaps, in one place
 
@@ -185,6 +212,10 @@ python live/speedrun.py describe --through M3
 
 # execute offline (seconds to minutes)
 python live/speedrun.py sim --through M8 --report live/runs/sim-m8.json
+
+# the MILP build order instead of the fixed one; both side by side
+python live/speedrun.py sim --planner lp --report /tmp/lp.json
+python live/bench_planner.py --through M10        # add --ore iron-ore=600,... for finite ore
 
 # execute against a real game
 python live/speedrun.py live --through M1 --workdir /tmp/fbot-run --mover

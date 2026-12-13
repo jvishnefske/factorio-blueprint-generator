@@ -359,7 +359,10 @@ class Catalogue:
             power=lab["energy_usage"],
             lab_speed=lab["speed"],
             max_units=40,
-            initial=1 if self.c.first_lab is not None else 0,
+            # M3's lab is hand-fed: it never takes a pack off the bus, so it is
+            # no research capacity for the plan (counting it, a finite-ore plan
+            # built no wired lab and its research never ran).
+            initial=0,
             kind="labs",
         )
 
@@ -372,6 +375,7 @@ class Catalogue:
         rates: dict | None = None,
         ref_techs: bool = False,
         draws: bool = False,
+        max_units: int = 1,
     ) -> bp.Action:
         """A one-off block. With `draws`, its modules' plate inputs run for good
         (the rocket modules feed the silo for as long as the run lasts)."""
@@ -415,7 +419,7 @@ class Catalogue:
             rates=rates,
             power=watts,
             techs=(unlocking_techs(self.gd, recipes | set(items)) | techs) - self.base_techs,
-            max_units=1,
+            max_units=max_units,
             kind="block",
             params={"block": key},
         )
@@ -490,7 +494,9 @@ def build_problem(
     # The oil block's chemistry is solved for blue science (as the default M7
     # does), so every recipe of the blue chain must be unlocked when it is built.
     oil_techs = frozenset({"oil-processing"}) | unlocking_techs(gd, [*BLUE_CHAIN, "pumpjack"])
-    actions.append(cat.block("oil", blocks["oil"], techs=oil_techs, rates=oil_out))
+    # A second oil block doubles the plastic: blue science, and so the late
+    # research, is plastic-bound with one (the first full planned run was).
+    actions.append(cat.block("oil", blocks["oil"], techs=oil_techs, rates=oil_out, max_units=2))
     actions.append(
         cat.block(
             "mall",
@@ -669,6 +675,7 @@ class PlannedCompiler(co.Compiler):
         self._source_terrain = terrain
         self.grid = (period, periods, mip_gap)
         self.queued: list[str] = []
+        self.oil_modules: list[co.Module] = []
         self.built_units: dict[str, int] = {}
         self.reached: list[str] = []
 
@@ -731,7 +738,7 @@ class PlannedCompiler(co.Compiler):
         at the pack rates the science cells built so far make - whichever is
         slower, times three. Labs alone timed out construction-robotics with
         its blue packs coming at 0.125/s (the third planned run)."""
-        labs = max(1, self.built_units.get("labs", 0) + (1 if self.first_lab else 0))
+        labs = max(1, self.built_units.get("labs", 0))
         speed = self.gd.labs["lab"]["speed"] * labs
         work = 0.0
         packs: dict[str, float] = {}
@@ -839,7 +846,8 @@ class PlannedCompiler(co.Compiler):
         elif kind == "power":
             self.power_module(self.power_capacity + action.params["watts"] * units)
         elif kind == "block":
-            getattr(self, f"block_{action.params['block']}")()
+            for _ in range(units):
+                getattr(self, f"block_{action.params['block']}")()
         else:  # pragma: no cover - the catalogue only makes the kinds above
             raise co.CompileError(f"unknown action kind {kind!r}")
 
@@ -921,10 +929,18 @@ class PlannedCompiler(co.Compiler):
             inputs=frozenset({*co.PLATES, "iron-ore", "copper-ore", "coal", "stone"}),
             categories=co.CHEMISTRY,
         )
+        n = len(self.oil_modules)
+        if n:
+            oil.name = f"oil-and-chemistry-{n + 1}"
         self.power_module(self.power_for([oil]))
         chest = self.bus_chest()
-        self.build_module(oil, near=(chest[0], chest[1] - 40))
-        self.oil_module = oil
+        self.build_module(oil, near=(chest[0] - 30 * n, chest[1] - 40))
+        self.oil_modules.append(oil)
+        self.oil_module = self.oil_modules[0]
+        # The pumpjacks the trigger needed are sized off the plan's steady
+        # state; the chemistry actually built draws more crude than that.
+        crude_need = sum(mod.inputs.get("crude-oil", 0.0) for mod in self.oil_modules)
+        self.mining_module("crude-oil", max(crude, crude_need))
 
     def block_mall(self) -> None:
         self.build_mall(self._plan)

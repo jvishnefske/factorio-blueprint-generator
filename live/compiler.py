@@ -1275,6 +1275,13 @@ class Compiler:
                 if not count:
                     continue
                 want = int(math.ceil(count * (1 + self.MARGIN))) + 2
+                if self._bus_chest is not None and self.smelter_built.get(plate):
+                    # The bus makes this plate: each craft below takes its own
+                    # off the monitor chest (ensure_item). Harvesting the
+                    # bootstrap pair instead walks to a drill whose few hundred
+                    # ore may be long gone (m5-0381 live; offline with finite
+                    # ore, m6-3313 waited on an exhausted pair beside a full bus).
+                    continue
                 if any(p[2] == plate for p in self.pairs):
                     self.harvest(plate, want)
                 else:

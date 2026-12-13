@@ -169,3 +169,19 @@ def test_a_stamped_limited_module_gets_its_limits_by_hand():
     limited = [s for s in c.steps if s.kind == "set_recipe"]
     assert [s.params["limit"] for s in limited] == [{"iron-gear-wheel": 50}]
     assert (limited[0].params["x"], limited[0].params["y"]) == (41.5, 41.5)
+
+
+def test_once_a_plate_is_on_the_bus_no_bootstrap_pair_is_harvested_for_it():
+    """With finite ore the M2 pairs run dry (m5-0381 live; m6-3313 offline,
+    waiting at an exhausted pair beside 1000 plates on the bus)."""
+    c = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD)
+    mission = c.compile(through="M8")
+    furnaces = {pair[1]: pair[2] for pair in c.pairs}
+    late = [
+        s
+        for s in mission.steps
+        if s.kind == "take"
+        and s.milestone in ("M6", "M7", "M8")
+        and furnaces.get((s.params["x"], s.params["y"])) == s.params["item"]
+    ]
+    assert late == []

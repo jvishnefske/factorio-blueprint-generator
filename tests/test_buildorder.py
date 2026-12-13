@@ -120,7 +120,7 @@ def test_a_finite_patch_is_never_mined_past_its_ore():
                 for a in problem.actions
                 if a.site == site.name
             )
-            assert mined <= site.ore + 1e-6, site.name
+            assert mined <= site.ore * (1 + 1e-4), site.name  # running is rounded to 4 places
 
 
 def test_unlocking_techs():
