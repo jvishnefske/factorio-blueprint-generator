@@ -74,20 +74,17 @@ def test_m8_reaches_blue_science_at_rate():
     assert world.bus.get("roboport", 0) >= 1
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason=(
-        "M9 strands on a hand craft whose ingredients the projected stock "
-        "thought it still had: the compiler's bookkeeping is static and the "
-        "factory's shared pool is not. Everything up to and including M8 "
-        "verifies; the fix is a runtime repair (re-plan the shopping list "
-        "when a craft's read-back shows a shortfall), not more arithmetic. "
-        "See live/SPEEDRUN.md."
-    ),
-)
 @pytest.mark.slow
 def test_m10_launches_a_rocket():
-    """The whole run: every milestone, ending with a rocket off the ground."""
+    """The whole run: every milestone, ending with a rocket off the ground.
+
+    This was an xfail blamed on hand-craft stock drift. The measured causes
+    (tests/test_m9_strand.py, test_simworld.py) were a monitor chest that could
+    not show steel-plate (the 17th kind on a 16-slot chest), a mall making
+    rocket silos until the bus held ten, a stamped module left in the projected
+    stock, construction bots stopping at the first ghost they had no item for,
+    and a silo whose rocket parts the model never reported.
+    """
     mission, world, report, failures = run("M10")
     assert not failures, failures
     assert report.ok, report.summary()
