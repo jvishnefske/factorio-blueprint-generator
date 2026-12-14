@@ -883,6 +883,45 @@ verified steps. Oracle on a copy of its last autosave (tick 785110): the pair dr
 dense ore inside the patch. The depletion point itself is not reached live yet: the recipe
 bug comes first.
 
+## Campaign C3a (2026-12-13): logistics v1, M5's red packs on real belts
+
+**Why:** the simulator's `connected` pool let M5 pass with no belt between any two blocks, and
+the live game has no pool: a live M5 past the recipe bug would have built labs that never see
+a pack.
+
+- `live/beltnet.py` traces what is built: belts (straight on and side-loading), undergrounds
+  paired by placement order within `max_distance` (the game's rule), splitters, inserters
+  (direction = pickup side, reach 1 or 2) and drill outputs turned with the drill. It gives
+  networks, a downstream-reachability relation, each entity's input/output links, and the
+  problems the game would leave dead (an inserter with nothing on one side).
+- `live/simworld.py`: entities placed `belted` take and give items only along those links;
+  items go downstream only, at most the belt's items/s per network, 8 items per belt tile,
+  and an inserter moves only when a pole wired to a generator covers it.
+- `live/beltroute.py`: A* belt routing with underground hops (35 tests, fuzzed).
+  `layout.layout_belts_io` exposes each module's lane ports.
+- Compiler (`Config.belt_logistics`, on by default): M5's red science and a 12-lab row are
+  built belted. The packs ride a routed belt from the assemblers' output lane along the labs
+  into a chest, and **the M5 wait and checkpoint read that chest** (no longer the bus chest).
+  The modules' poles are chained to the plant by `_wire_chain` (a search; `link_pole`'s greedy
+  step stranded behind the smelters). Still on the pool, and marked: *taps* feed the red
+  lanes' plates and the labs' later packs from the bus (a filtered chest and an inserter),
+  each one a layout gap. Live, a tap is a chest nobody fills yet.
+- **Offline, real map, finite ore:** M5 runs in full, with 3105 M5 steps, 0 failures and
+  12239 s (11891 s before). 88 packs were on the lab belt at the end. 17 new tests in
+  `tests/test_beltnet.py` cover the tracer, the flow, power, throughput, the lab, and the
+  compiled M5 chain and its wiring. The checkpoint `M3-run-20261213-223312` still resumes
+  (M1-M3 unchanged, 222 steps kept).
+- **Found by the slow suite (model map), fixed with tests:** (1) the pole chain topped the
+  stock up to one pole per hop and so spent the module's own poles (m5-3050: no pole left);
+  it now acquires its own. (2) The labs' later packs, tapped onto the red belt, jammed it:
+  the bus never backs up, so the tap filled the belt with green packs and red ones could not
+  get on (m8-7281: 12 labs held green and blue packs and no red). Each tapped pack now gets
+  its own dead-end belt south of the labs, which backs up and throttles its tap. M10's
+  `m9-13126-take` failure was already there before this change (baseline run on 0015bec).
+- **Not verified live:** a live M5 still stops at `m5-0333-recipe` first, before any belted
+  module is built. Not checked in the game yet: the inserter direction convention, the
+  facing an underground exit reads back with, and taps.
+
 ## Next
 
 Session 8 (calibration): the simulator's clock is now checked against the game
