@@ -1127,6 +1127,33 @@ def test_insert_counts_across_the_hand_refilling_from_the_inventory():
     assert "dropped 60/60x" in detail
 
 
+def test_a_press_that_shows_late_is_not_pressed_again():
+    """Live x10, run-20261214-150100 m5-1096: 13 of 12 circuits. A press
+    whose count had not shown in memory within 0.3 s was taken for a
+    swallowed one and pressed again. Here each press shows after 0.5 s."""
+    state = FakeState(inventory={"electronic-circuit": 30}, pose=(0.0, 0.0))
+    live, session, _ = backend(state=state)
+    due: list[float] = []
+    original = session.key_up
+
+    def key_up(keysym):
+        original(keysym)
+        if keysym == "z":
+            due.append(live.clock() + 0.5)
+
+    def cursor_stack():
+        while due and due[0] <= live.clock():
+            due.pop(0)
+            state.use_one()
+        return state.cursor
+
+    session.key_up = key_up
+    state.cursor_stack = cursor_stack
+    live.do_insert(step("insert", x=2.0, y=0.0, item="electronic-circuit", count=12))
+    assert session.calls.count(("key_down", "z")) == 12
+    assert state.read_inventory()["electronic-circuit"] == 18
+
+
 def test_insert_gives_up_after_bounded_rounds_and_reports_what_moved():
     state = dropping_state({"coal": 6}, lose_first=10**6)
     live, session = drop_backend(state)
