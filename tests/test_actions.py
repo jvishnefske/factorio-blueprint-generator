@@ -1651,6 +1651,32 @@ def test_a_step_that_failed_twice_is_tried_from_another_side_each_time():
         assert live.clickable(live.screen((14.0, 10.0)))  # the target is on the world from there
 
 
+def test_reapproach_does_not_stand_on_a_belt():
+    """Live m5-0848-belt-coal (run-20261214-095729): building a west-running
+    coal belt from its east end, the third attempt walked to the spot east of
+    the target, (104.5, -19.5), which was on the belt just laid. The belt
+    carried the character to its end at (101.98, -19.6), onto the tile it
+    was to build on; three walks back ended 2.53 short. The next side whose
+    spot is off every belt is taken instead."""
+    belts = [
+        EntityView(ptr=i, cls="TransportBelt", name="transport-belt", x=x, y=-19.5, direction=12)
+        for i, x in enumerate((102.5, 103.5, 104.5, 105.5))
+    ]
+    state = FakeState(pose=(105.27, -18.58), entities=belts)
+    mover = TeleportMover(state)
+    live, _, _ = backend(state=state, mover=mover)
+    place = step("place", entity="transport-belt", x=101.5, y=-19.5, direction=12)
+    keep = 0.5 + actions.APPROACH_DISTANCE
+    assert live.reapproach(place, 3) == (101.5, -19.5 - keep)  # north, not east
+    assert mover.trips == [(101.5, -19.5 - keep)]
+    # West of the belt's end is free ground: attempt 5 goes there as before.
+    assert live.reapproach(place, 5) == (101.5 - keep, -19.5)
+    # A splitter turned east covers two tiles across the line.
+    split = EntityView(ptr=9, cls="Splitter", name="splitter", x=104.5, y=-20.0, direction=4)
+    state.entities = [split]
+    assert live._on_belt((104.5, -20.6)) and not live._on_belt((104.5, -18.4))
+
+
 def test_reapproach_keeps_clear_of_big_things_and_leaves_other_steps_alone():
     state = FakeState(pose=(0.0, 0.0))
     mover = TeleportMover(state)
