@@ -52,6 +52,7 @@ from live.simworld import (
     mining_area,
     offshore_pump_directions,
     rotate_offset,
+    walk_over,
     walled_in,
 )
 
@@ -624,6 +625,9 @@ class Compiler:
         self.first_lab: tuple[float, float] | None = None
         # Tiles under buildings this mission has placed: nobody can stand there.
         self.built: set[tuple[int, int]] = set()
+        # The part of `built` the character walks across (belts and their
+        # kin, simworld.walk_over): no place to stand, but no wall either.
+        self.walk_over: set[tuple[int, int]] = set()
         # Ore tiles in the mining area of a drill this mission placed. The
         # drill spends them at its own pace, so the hands must not plan on
         # them: an electric drill's 5x5 area reaches a tile past its body, and
@@ -730,13 +734,17 @@ class Compiler:
         margin = self.STAND_MARGIN
         for cx in {math.floor(x - margin), math.floor(x + margin)}:
             for cy in {math.floor(y - margin), math.floor(y + margin)}:
-                if self.walk_blocked((cx, cy)):
+                if self.stand_blocked((cx, cy)):
                     return False
         return True
 
+    def stand_blocked(self, tile: tuple[int, int]) -> bool:
+        """Is `tile` under something to keep off (a belt carries the character away)?"""
+        return tile in self.built or tile in self.terrain.water or tile in self.terrain.rocks
+
     def walk_blocked(self, tile: tuple[int, int]) -> bool:
         """Is `tile` under something the character cannot walk through?"""
-        return tile in self.built or tile in self.terrain.water or tile in self.terrain.rocks
+        return self.stand_blocked(tile) and tile not in self.walk_over
 
     def can_reach(self, x: float, y: float) -> bool:
         """Can the character stand at (x, y) *and* walk there from where it is?
@@ -1038,7 +1046,11 @@ class Compiler:
             reach=7.0,
             tol=1.0,
             stand_off=3.0 + max(w, h) / 2,
-            seal=frozenset((tile[0] + i, tile[1] + j) for i in range(w) for j in range(h)),
+            seal=(
+                frozenset()
+                if walk_over(entity)
+                else frozenset((tile[0] + i, tile[1] + j) for i in range(w) for j in range(h))
+            ),
         )
         params: dict = {"entity": entity, "x": cx, "y": cy, "direction": direction}
         if connected:
@@ -1063,7 +1075,10 @@ class Compiler:
             timeout=60.0,
         )
         self.stock[item] = max(0, self.stock.get(item, 0) - 1)
-        self.built.update((tile[0] + i, tile[1] + j) for i in range(w) for j in range(h))
+        footprint = {(tile[0] + i, tile[1] + j) for i in range(w) for j in range(h)}
+        self.built.update(footprint)
+        if walk_over(entity):
+            self.walk_over.update(footprint)
         if entity in self.gd.drills:
             self.drilled.update(mining_area(entity, cx, cy, self.gd))
         if entity in self.gd.poles:

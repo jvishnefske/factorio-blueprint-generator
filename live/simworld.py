@@ -242,6 +242,22 @@ AIM_MARGIN = 0.15
 AIM_GRID = 0.1
 
 
+# Entities the character walks over: their collision mask has no "player"
+# layer (2.0.77 utility-constants default_collision_masks: transport-belt,
+# underground-belt, splitter, loader, linked-belt {floor, meltable, object,
+# transport_belt, water_tile}; pipe-to-ground; the character's own mask is
+# {player, train, is_object}). The live navigator reads those masks from
+# memory and walks across belts; a model that walls the character in with
+# belts fails walks the game makes (model-map m5-4311-walk, CI of PR #26/#27:
+# a stand spot between two belt columns and two underground ends).
+WALK_OVER_SUFFIXES = ("transport-belt", "underground-belt", "splitter", "loader", "pipe-to-ground")
+
+
+def walk_over(name: str) -> bool:
+    """Can the character walk across an entity called `name`?"""
+    return name.endswith(WALK_OVER_SUFFIXES) or name.startswith(("loader", "linked-belt"))
+
+
 def selection_box(name: str) -> tuple[float, float, float, float]:
     """A tree's or rock's selection box around its position (tree by default:
     a map dump without names says every tree is a tree-01)."""
@@ -1830,7 +1846,7 @@ class SimWorld:
 
     def do_walk(self, step: Step) -> str:
         tx, ty = float(step.params["x"]), float(step.params["y"])
-        taken = set(self.occupied())
+        taken = {t for t, ent in self.occupied().items() if not walk_over(ent.name)}
 
         def blocked(tile: tuple[int, int]) -> bool:
             return tile in taken or tile in self.map.water or tile in self.map.rocks
