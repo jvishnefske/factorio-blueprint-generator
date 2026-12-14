@@ -43,7 +43,10 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
       iter 8: m5-4345 fixed offline (x10 sim M5 passes), m5-0556/m5-0397/m5-0609 fixed live (PR #27),
       first boiler row built live; next: carry the live x10 run on past m5-0616;
       iter 9: m5-0724 (chop into the tree in front) fixed + verified live, belts walkable (model m5-4311),
-      PR #31, live 840/5893; next: m5-0848 (carried along its own belt) and model M8/M10 m8-10034 pipe]
+      PR #31, live 840/5893; next: m5-0848 (carried along its own belt) and model M8/M10 m8-10034 pipe;
+      iter 10: m5-0848 (tree box one tile over) + m5-0847 + m5-0890/1034 (belt as goal) verified live,
+      m8-10034 pipes + LP m5-1481 fixed offline, m5-1037 boot coal fixed offline, PR #32, live 1040/5941;
+      next: m5-1037 live, sim fuel-slot cap (model m5-0873 furnace overfuel)]
       memory reads of assembler contents) and record which are real.
 - [ ] C5 M6 (green science, growing mining/smelting) the same way, from the M5 checkpoint.
 - [ ] C6 M7 (oil) and M8 (blue science) as far as the time allows: pipes/fluids layout is the next router.
@@ -310,3 +313,37 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
   belt holds it), and it then blocked its own target tile. Stand spots and walks must keep off belts that are moving,
   and a stuck walk on a belt must step off sideways. Unverified: the walk-over plan live (+40 walks from m5-0601 on),
   m5-0597's one-off placement retry.
+- 2026-12-14 iter 10, C4 (not done; 6 blockers fixed, 3 verified live). PR
+  https://github.com/jvishnefske/factorio-blueprint-generator/pull/32 (branch campaign/c4-trunk-belt-goal =
+  `campaign`, stacked on #31). Commits: c2e5d87 (m8-10034), bebbc66 (tree boxes), bb431ba (re-approach), c88b165
+  (LP), 98b6ce9 (trunk tx/ty), 051eaed (livenav), b4f5bda (boot coal), 6ec7343 (PROGRESS).
+  (1) m8-10034, CI slow job, reproduced by a fast test (34 of 64 pipes): the steam-engine cell order's
+  second round spent the pipe order's pipes. Fix: supply() hides the rest of its list from each order
+  while it is emptied.
+  (2) m5-0848: frames 46:07-46:10 of run-20261214-095729 show "Dead grey trunk is in the way". The trunk at
+  (100.69, -18.94) has a box reaching into tile (101, -20). Iter 9's "carried by the belt" was only attempt
+  3: the re-approach spot was on the belt. Fixes: SimMap.covering (clear_block + sim place), and the
+  re-approach skips belts.
+  (3) LP slow test m5-1481-wait: the red pack wait was emitted before the copper column. Fix:
+  milestone_ready also needs the pack's plates on the bus. The LP mission's M5 now passes in the sim.
+  (4) m5-0847-clear, live: the trunk was 0.48 from the aim, tol 0.45. Fix: tx/ty when the trunk is beyond
+  tol.
+  (5) m5-0890/m5-1034-walk, live: livenav's nearest_free aimed onto the moving coal belt. Fix: belt cells
+  are never the fallback goal.
+  (6) m5-1037-insert, live: the boiler already held 5 coal from its inserter, and only 45 of 50 went in.
+  Fix: boot coal uses fill_to.
+  Live, all x10, NOT pristine:
+  - run-20261214-113419, from M3-run-20261213-223312: 846 verified.
+  - Mid-M5 checkpoints cut from autosaves with checkpoint.write_checkpoint (a new technique):
+    M3-run-20261214-113419 (845 kept) and M3-run-20261214-122215 (1033 kept).
+  - run-20261214-122215: m5-0847 and m5-0849 (the old 0848 belt) verified first try, 1030 verified, 3
+    recoveries.
+  - run-20261214-124344: m5-1034 verified first try, 1040/5941 verified, tick 2315337, then stopped at
+    m5-1037 (old code).
+  Fast suite 1486 passed, cov 95.56%, ruff clean.
+  NEXT: (a) live from checkpoints/M3-run-20261214-122215 --through M5 --fast 10 to verify m5-1037 (b4f5bda).
+  Note: b4f5bda changes the row's boot-insert steps, so resume keeps only up to the first changed one; check
+  with prepare_resume. (b) The sim must cap a burner's fuel slot at one stack. With the cap, model M5 stops at
+  m5-0873-insert (stone furnace overfuelled): give every fuel insert into a possibly fuelled burner a fill_to.
+  UNVERIFIED: local slow suite (started on c2e5d87, unfinished at hand-off, 1 F seen early, likely the LP test
+  fixed later in c88b165); full LP M10 on c88b165 unfinished; m5-1037 fix not run live.
