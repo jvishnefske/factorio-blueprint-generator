@@ -97,6 +97,12 @@ INPUT_BUFFER_RECIPES = 4
 #: Fuel items an inserter keeps in a belted burner machine's fuel slot (the
 #: game's inserters stop topping fuel up at a small count, not a full stack).
 BELT_FUEL_ITEMS = 5.0
+#: Fuel slots of every burner the missions build (boiler, stone and steel
+#: furnace, burner mining drill, burner inserter: one each in 2.0's data;
+#: the data dump has no fuel_inventory_size). A slot holds one stack, so a
+#: hand insert into a burner that already burns some coal moves only the
+#: rest of the stack (live, m5-1037: 45 of 50 went in, the step failed).
+FUEL_SLOTS = 1
 # A machine making one-off hardware to a limit (a mall) holds one craft's
 # ingredients: four crafts of rocket silo is 4000 steel parked in one machine.
 LIMITED_BUFFER_RECIPES = 1
@@ -2174,16 +2180,44 @@ class SimWorld:
             if room <= 0:
                 return f"{ent.name}'s {item} slot is full"
             count = min(count, room)
+        fuel = not (ent.connected and self.is_container(ent.name)) and (
+            self.gd.fuel_value(item) > 0 and self._burns(ent, item)
+        )
+        if fuel:
+            # The game moves what fits the fuel slot and leaves the rest in
+            # the hand; the step's item_delta then sees the shortfall.
+            room = self.fuel_room(ent, item)
+            if room <= 0:
+                self.advance(0.3)
+                return f"{ent.name}'s fuel slot is full ({item} not inserted)"
+            count = min(count, room)
         self._spend(item, count)
         if ent.connected and self.is_container(ent.name):
             self.bus[item] = self.bus.get(item, 0.0) + count
-        elif self.gd.fuel_value(item) > 0 and self._burns(ent, item):
+        elif fuel:
             ent.fuel[item] = ent.fuel.get(item, 0.0) + count
         else:
             ent.inputs[item] = ent.inputs.get(item, 0.0) + count
             self._maybe_set_furnace_recipe(ent, item)
         self.advance(0.3)
         return f"inserted {count}x {item} into {ent.name}"
+
+    def fuel_room(self, ent: SimEntity, item: str) -> int:
+        """Items of `item` a burner's fuel slots still take by hand.
+
+        Each slot holds one stack of one item. The item burning now is out of
+        the slot in the game; here it is the fractional part of the count.
+        """
+        slots = FUEL_SLOTS
+        room = 0
+        for other, held in ent.fuel.items():
+            n = int(held)
+            if n <= 0:
+                continue
+            slots -= 1
+            if other == item:
+                room += self.stack_size(item) - n
+        return max(0, room + max(0, slots) * self.stack_size(item))
 
     def _burns(self, ent: SimEntity, item: str) -> bool:
         """True when this entity burns that fuel category (boiler, burner machine)."""
