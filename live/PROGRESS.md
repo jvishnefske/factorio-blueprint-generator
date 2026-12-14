@@ -6,7 +6,7 @@ milestone counts only when a real run's `report.json` lists it in `milestones_re
 and the checks behind it read game state. Companion docs: `live/ROADMAP.md` (what each
 milestone needs), `live/SPEEDRUN.md` (the engine), `live/DESIGN.md` (lessons).
 
-Last updated: 2026-12-13 (session 8, branch `sim-calibration`: the simulator's clock calibrated
+Last updated: 2026-12-14 (branch `agy/reactive`: added `live/awaiting.py` wait primitives + `WaitLog`, `timed_sleep` timing seam + report `waits` summary + `[boot]` phase timings, and reactive boot readiness with exact-constant fallbacks for Xvfb, `wait_loaded`, and post-boot tick settle; offline-tested with fakes, live verification pending — see `live/REACTIVE.md`). Prior: 2026-12-13 (session 8, branch `sim-calibration`: the simulator's clock calibrated
 against 9 live runs, held-out M1-M3 within -11..+7.7 %, gated in the fast suite; one fresh
 live `--through M3` run, M3 at tick 165830; `live/CALIBRATION.md`. Session 7: a rocket launched **in the simulator** on the model map,
 default compiler, game time 61412 s; an LP build-order planner behind `--planner lp`. Sim only:
