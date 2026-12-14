@@ -618,6 +618,20 @@ def test_m5_grows_the_plant_with_a_belt_fed_boiler_row(m5):
         if s.kind == "insert" and s.params["item"] == "coal"
     }
     assert all((b.x, b.y) in boots for b in boilers)
+    # ...up to a level, not "all 50 leave the hand": the belt's inserter may
+    # have fed the boiler first, and its fuel slot holds one stack (live
+    # m5-1037, run-20261214-124344: 5 coal in it, 45 went in, the step
+    # failed 3 x 4 times on "coal delta -45 > -50").
+    for s in m5.steps:
+        if s.kind == "insert" and (s.params["x"], s.params["y"]) in {(b.x, b.y) for b in boilers}:
+            assert s.params.get("fill_to") == co_row_boot(), s.id
+            assert not [c for c in s.expect if c.kind == "item_delta"], s.id
+
+
+def co_row_boot() -> int:
+    from live import compiler as co
+
+    return co.Compiler.ROW_BOOT_COAL
 
 
 @pytest.mark.parametrize("direction", [0, 4, 8, 12])
