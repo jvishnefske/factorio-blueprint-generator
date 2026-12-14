@@ -913,6 +913,13 @@ def layout_belts(gd: GameData, plan: Plan, max_row: int = 12) -> list[Entity]:
     return entities
 
 
+def layout_belts_io(gd: GameData, plan: Plan, max_row: int = 12):
+    """Like :func:`layout_belts`, plus the lanes' ports: ``{"inputs": {item:
+    {"kind", "tile"}}, "output": {"item", "kind", "tile"}}`` (lanes run south;
+    an input lane's head is its top tile, the output lane's tail its bottom)."""
+    return _layout_belts(gd, plan, max_row)
+
+
 def layout_bots(
     gd: GameData, plan: Plan, roboports: bool = False, max_row: int = 12
 ) -> list[Entity]:
