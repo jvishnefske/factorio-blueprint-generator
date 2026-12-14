@@ -1048,6 +1048,68 @@ held it there. On attempt 3 the character itself stood on the target tile ("foun
 character instead"). Other retries in the run: m5-0679-take and m5-0722-feed-coal (a belt
 on the coal patch: "found coal instead"), each passed on attempt 2.
 
+## Campaign C4 iter 10 (2026-12-14): a dead tree one tile over (m5-0848), pipes, the LP's M5
+
+**m5-0848-belt-coal (run-20261214-095729, frames 46:07-46:10):** the belt preview at the
+target is red, and the game's tooltip reads **"Dead grey trunk is in the way"**. The trunk
+stands at (100.69, -18.94), so the map files it under tile (100, -19). Its collision box
+(oracle: x 100.09..101.29, y -19.54..-18.34) reaches into the belt's tile (101, -20).
+`clear_block` only mined trees filed under the block's own tiles, and the sim checked
+placements the same way, so the sim placed the belt. The character then ended up on its
+own belt because attempt 3's re-approach spot, east of the target at (104.5, -19.5), was on
+the belt just laid. The belt carried it to its end, onto the target tile. Iter 9's reading
+("it was carried along before attempt 1") was wrong: attempts 1-2 were refused by the tree.
+**Fix:** `SimMap.covering(tile)` lists every tree or rock whose box reaches into a tile,
+with a 0.1 inset (what a building's own box stops short of). `natural_in` (so `clear_block`)
+and the sim's `do_place` use it. Maps without oracle boxes are unchanged. `reapproach`
+takes the next side whose spot is off every belt, splitter or loader in memory. The M3
+checkpoint still resumes (222 kept, 0 dropped). The new plan mines the trunk first
+(m5-0847-clear).
+
+**m8-10034 (CI slow job, model M8/M10, "no pipe in the inventory"):** a power row's
+`acquire` asked for 64 pipes and 16 steam engines, and both went to the cell. The pipe
+order was emptied first. The steam-engine order's second round (10 of 16 fit a machine)
+then topped its pipes up from the projected stock, which now held the 64 new pipes, and
+put 30 of them into its machine (m8-9987). The row ran out on its 35th pipe. **Fix:**
+`supply()` hides the rest of its list from each order while that order is emptied. A
+fast test reproduces it: 34 of 64 pipes before the fix.
+
+**LP slow test (CI m5-1472-wait, here m5-1481-wait):** the LP ordered red science before
+the copper column of the same period. `milestone_ready("M5")` only asked for the science
+module and the labs, so the 20-pack wait went out with only iron on the bus (snapshot:
+bus copper 0, the red machines `no-ingredients`) and timed out after an hour. **Fix:** a
+pack milestone is ready only when every plate its recipe tree is made of is on the bus.
+The LP mission's M5 passes in the sim again (game 11431 s to M6).
+
+**Live, all x10 from checkpoints, NOT pristine.**
+- run-20261214-113419, from `M3-run-20261213-223312`: 846/5941 verified (625 new), 0
+  recoveries up to the new m5-0847-clear. That step aimed at the tile centre (100.5, -18.5)
+  with tol 0.45. The live action looks for its target within tol of the aim unless the step
+  names the trunk, and the trunk stands 0.48 off, so "nothing to mine" x 3 x 4 recoveries.
+  **Fix:** the mine carries tx/ty when the trunk is further than tol from the aim, and the
+  sim refuses the old step.
+- That run's newest autosave was cut into a checkpoint with `checkpoint.write_checkpoint`
+  (`checkpoints/M3-run-20261214-113419`; it resumes with 845 kept).
+  run-20261214-122215 from it: **m5-0847-clear verified first try** (the trunk gone from
+  memory), **m5-0849-belt-coal, the belt at (101.5, -19.5), verified first try**, 0
+  recoveries to m5-0889. Then m5-0890-walk: the stand spot read blocked, and livenav's
+  `nearest_free` chose (78.70, -19.70) on the west-running coal belt, which carried the
+  character away (shortfalls at x 76, 72, 69). A supervisor retry got it through. The
+  run reached 1030 verified (tick 2186920, 3 recoveries), then the same thing happened at
+  m5-1034-walk. I stopped it by hand. **Fix:** `LiveNav` keeps the belt cells it reads (belts,
+  splitters, loaders): still walkable for routing, never the fallback goal.
+- `checkpoints/M3-run-20261214-122215` (1033 kept). run-20261214-124344 from it (051eaed):
+  **m5-1034-walk verified first try** (0.91 from the goal). Then m5-1037-insert: the row
+  boiler at (-36.5, -18.0) already held 5 coal from its belt inserter, its fuel slot holds
+  one stack, 45 of 50 went in, and the step wanted all 50 out of the hand. **Fix (offline,
+  not run live):** the boot coal is `fill_to` 50, checked by coal being in the boiler.
+  Stopped by hand at m5-1041 (1040 verified, tick 2315337).
+
+**Not done:** the sim still takes more than one stack into a burner's fuel slot. With that
+cap added, model-map M5 stops at m5-0873-insert ("stone-furnace's fuel slot is full"):
+the compiler overfuels furnaces as well. That is the next sim fix (cap + compiler
+`fill_to` wherever fuel goes into a burner that may already hold some).
+
 ## Next
 
 Session 8 (calibration): the simulator's clock is now checked against the game
