@@ -739,8 +739,49 @@ def error_summary(rows: list[dict], milestones: dict, sim_key: str) -> dict:
                         ),
                     }
                 )
-        out[split] = {"kinds": kind_table(sel, sim_key), "milestones": ms_err}
+        by_ms = defaultdict(list)
+        for r in sel:
+            by_ms[r["milestone"]].append(r)
+        steps_by_ms = {
+            ms: stats([r["live_game_s"] for r in v], [r[sim_key] for r in v])
+            for ms, v in sorted(by_ms.items())
+        }
+        out[split] = {
+            "kinds": kind_table(sel, sim_key),
+            "milestones": ms_err,
+            "steps_by_milestone": steps_by_ms,
+        }
     return out
+
+
+def block_check(run: LiveRun) -> dict | None:
+    """How far the ten-step block estimate is from a run's exact journal ticks.
+
+    The older runs have no journal ticks, so their per-step game time is
+    interpolated (:func:`live_game_seconds`); a run with ticks measures that
+    estimator on the same steps.
+    """
+    if not run.has_ticks or not run.anchors:
+        return None
+    blind = copy.copy(run)
+    blind.has_ticks = False
+    estimate, start = live_game_seconds(blind)
+    by: dict[str, list[tuple[float, float]]] = defaultdict(list)
+    for e, exact, est in zip(run.entries, run.game_s, estimate, strict=True):
+        by[e["kind"]].append((exact, est))
+    kinds = {
+        k: round(100.0 * (sum(b for _, b in v) - sum(a for a, _ in v)) / sum(a for a, _ in v), 1)
+        for k, v in by.items()
+        if sum(a for a, _ in v) > 0
+    }
+    pairs = [p for v in by.values() for p in v]
+    return {
+        "steps": len(pairs),
+        "mae_s": round(sum(abs(a - b) for a, b in pairs) / len(pairs), 2),
+        "kind_total_err_pct": kinds,
+        "start_tick_exact": run.start_tick,
+        "start_tick_estimate": None if start is None else round(start, 1),
+    }
 
 
 def git_head() -> str:
@@ -820,6 +861,9 @@ def run_pipeline(
         "uncalibrated": error_summary(rows, milestones, "sim_game_s"),
         "calibrated": error_summary(rows, milestones, "sim_cal_game_s"),
         "milestones": milestones,
+        "block_check": {
+            p.name: chk for p in paths if (chk := block_check(load_run(p))) is not None
+        },
         "lp_forecast": {
             label: lp_forecast(json.loads(Path(path).read_text()))
             for label, path in (lp_reports or {}).items()
@@ -935,6 +979,32 @@ def markdown(result: dict) -> str:
             )
         out.append("")
     out += [
+        "### Paired step totals per milestone (all paired steps, M5 is run-20261212-112517's "
+        "first 149 M5 steps)",
+        "",
+        "| split | milestone | n | live total s | sim err | cal err | rank corr sim / cal |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for split in ("train", "heldout"):
+        plain = result["uncalibrated"][split].get("steps_by_milestone", {})
+        tuned = result["calibrated"][split].get("steps_by_milestone", {})
+        for ms, p in plain.items():
+            t = tuned.get(ms, {})
+            out.append(
+                f"| {split} | {ms} | {p['n']} | {p['live_mean_s'] * p['n']:.0f} "
+                f"| {_fmt(p.get('total_err_pct'), True)} | {_fmt(t.get('total_err_pct'), True)} "
+                f"| {_fmt(p.get('spearman'))} / {_fmt(t.get('spearman'))} |"
+            )
+    for run_id, chk in (result.get("block_check") or {}).items():
+        kinds = ", ".join(f"{k} {v:+.1f}%" for k, v in sorted(chk["kind_total_err_pct"].items()))
+        out += [
+            "",
+            f"Block estimate vs exact journal ticks ({run_id}, {chk['steps']} steps): "
+            f"MAE {chk['mae_s']} s per step; per-kind totals {kinds}; start tick "
+            f"{chk['start_tick_estimate']} estimated vs {chk['start_tick_exact']} exact.",
+        ]
+    out += [
+        "",
         "### Per milestone (game seconds from the first step, live ticks / 60)",
         "",
         "| run | split | speed | ticks | milestone | live s | sim s | sim err | cal s | cal err |",

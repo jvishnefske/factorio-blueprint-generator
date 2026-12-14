@@ -694,6 +694,10 @@ def test_the_pipeline_fits_on_training_runs_and_reports_the_held_out_ones(tmp_pa
     assert json.loads(constants.read_text())["tolerances"] == cb.DEFAULT_TOLERANCES
     assert (tmp_path / "out" / "heldout" / "run-d.json.gz").exists()
     assert cb.TABLES_BEGIN in md.read_text()
+    chk = result["block_check"]["run-a"]  # exact ticks: the block estimate is measured
+    assert chk["steps"] == 5 and chk["mae_s"] < 1.0
+    assert "run-b" not in result["block_check"]
+    assert "Block estimate vs exact journal ticks (run-a" in md.read_text()
     # the blocks of the run without journal ticks still sum to the live total
     info = result["milestones"]["run-b"]
     assert info["exact_ticks"] is False and info["milestones"]["M1"]["live_game_s"] > 0
