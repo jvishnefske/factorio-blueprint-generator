@@ -783,6 +783,44 @@ def test_mine_resource_walks_into_the_patch_when_reach_is_empty_then_returns():
     assert state.pose.read() == (0.5, 0.5)
 
 
+def test_mine_resource_walks_into_reach_of_a_tile_it_cannot_reach():
+    """Live m5-0223 (run-20261214-025002): the resumed character stood 14
+    tiles east of the copper tile; the fallback aimed the mouse at x=-33 and
+    every attempt died in xdotool. The step now walks to the tile first."""
+    ore = ore_block(24, 104, 3, name="copper-ore")
+    state = FakeState(inventory={}, entities=ore, pose=(39.49, 103.89))
+    mover = TeleportMover(state)
+    live, session, _ = backend(state=state, mover=mover)
+    held = {"down": False}
+    session.mouse_down = lambda b: held.__setitem__("down", True)
+    session.mouse_up = lambda b: held.__setitem__("down", False)
+    real_read = state.read_inventory
+
+    def read():
+        if held["down"]:
+            state.inventory["copper-ore"] = state.inventory.get("copper-ore", 0) + 1
+        return real_read()
+
+    state.read_inventory = read
+    detail = live.do_mine_resource(
+        step("mine_resource", resource="copper-ore", count=3, x=25.5, y=105.5, timeout=300.0)
+    )
+    assert "mined 3x copper-ore" in detail
+    assert mover.trips == [(25.5, 105.5)]  # in, and no "home" 14 tiles off
+    moves = [c for c in session.calls if c[0] == "move"]
+    assert moves and all(c[1] >= 0 and c[2] >= 0 for c in moves)
+
+
+def test_mine_resource_without_a_mover_refuses_a_tile_out_of_reach():
+    state = FakeState(inventory={}, entities=ore_block(24, 104, 3), pose=(39.49, 103.89))
+    live, session, _ = backend(state=state)
+    with pytest.raises(BackendError, match="out of reach"):
+        live.do_mine_resource(
+            step("mine_resource", resource="iron-ore", count=3, x=25.5, y=105.5, timeout=5.0)
+        )
+    assert ("down", 3) not in session.calls
+
+
 def test_mine_resource_gives_up_after_bounded_relocations():
     state = FakeState(inventory={}, entities=ore_block(20, 20, 5), pose=(0.5, 0.5))
     mover = TeleportMover(state)

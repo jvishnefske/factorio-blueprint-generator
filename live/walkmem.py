@@ -38,6 +38,7 @@ import json
 import os
 import struct
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -483,6 +484,44 @@ class WalkMap:
 WIGGLE_S = 0.35  # seconds per direction while harvesting the Surface*
 
 
+def balanced_wiggle(xi, done, half: float = WIGGLE_S, clock=None, sleep=None) -> dict[str, float]:
+    """Step east and west in turn until `done` is set, then even them out.
+
+    The harvest ends whenever the breakpoint hits, usually in the middle of
+    a step. Stopping there left the character up to a whole step east: at
+    game.speed=10 one 0.35 s step is ~13 tiles, and three resumes of the same
+    checkpoint woke 11-15 tiles east of the saved pose (run-20261214-025002:
+    x 39.49 for a saved 24.80), out of reach of the ore the next step mined.
+    So the time each key was held is summed, and the side that is behind is
+    held for the difference before letting go. Wall time, so this only
+    brings the character back to within a few frames' walk; the engine
+    re-walks to the mission's pose on a resume (engine.Engine.run).
+    Returns the seconds each key was held.
+    """
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+    held: set[str] = set()
+    spent = {"d": 0.0, "a": 0.0}
+    key = "d"
+    try:
+        while not done.is_set():
+            held, _ = xi.set_keys({key}, held)
+            t0 = clock()
+            done.wait(half)
+            spent[key] += clock() - t0
+            key = "a" if key == "d" else "d"
+        owe = spent["d"] - spent["a"]
+        if owe:
+            key = "a" if owe > 0 else "d"
+            held, _ = xi.set_keys({key}, held)
+            t0 = clock()
+            sleep(abs(owe))
+            spent[key] += clock() - t0
+    finally:
+        xi.set_keys(set(), held)
+    return spent
+
+
 def harvest_surface_ptr(
     pid: int, exe_path: str | None = None, timeout_s: float = 8.0, log=print, max_hits: int = 3
 ) -> tuple[int, dict]:
@@ -536,18 +575,7 @@ def attach_session(session, xi, pose=None, offsets_cache=None, log=print) -> Wal
     # the method firing and the character where it started.
     done = threading.Event()
 
-    def wiggle() -> None:
-        held: set[str] = set()
-        key = "d"
-        try:
-            while not done.is_set():
-                held, _ = xi.set_keys({key}, held)
-                done.wait(WIGGLE_S)
-                key = "a" if key == "d" else "d"
-        finally:
-            xi.set_keys(set(), held)
-
-    walker = threading.Thread(target=wiggle, daemon=True)
+    walker = threading.Thread(target=balanced_wiggle, args=(xi, done), daemon=True)
     walker.start()
     try:
         # One hit is enough for the pointer; asking for more only waits out

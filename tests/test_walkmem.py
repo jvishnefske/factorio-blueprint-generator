@@ -16,6 +16,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from live import walkmem  # noqa: E402
 from live.walkmem import (  # noqa: E402
     CHUNK_TILES_BYTES,
     ENT_BUCKETS_OFF,
@@ -284,3 +285,85 @@ def test_walkmem_probe_live(tmp_path):
     assert results["water_tiles_in_region"] > 0
     best = max(v["agreement_pct"] for v in results["blocked_agreement"].values())
     assert best >= 99.9
+
+
+class _KeyLog:
+    """An XInput stand-in that logs which keys are down from when (fake clock)."""
+
+    def __init__(self, clock):
+        self.clock = clock
+        self.log = []
+
+    def set_keys(self, want, held):
+        self.log.append((self.clock.now, frozenset(want)))
+        return set(want), None
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, t):
+        self.now += t
+
+
+class _StopAfter:
+    """threading.Event-alike that is set once the fake clock reaches `at`."""
+
+    def __init__(self, clock, at):
+        self.clock, self.at = clock, at
+
+    def is_set(self):
+        return self.clock.now >= self.at
+
+    def wait(self, t):
+        self.clock.now = min(self.clock.now + t, max(self.at, self.clock.now))
+        return self.is_set()
+
+
+def _held_seconds(log, end):
+    out = {"d": 0.0, "a": 0.0}
+    for (t0, keys), (t1, _) in zip(log, [*log[1:], (end, frozenset())], strict=True):
+        for k in keys:
+            out[k] += t1 - t0
+    return out
+
+
+def test_the_harvest_wiggle_ends_where_it_started():
+    """Three resumes of one M3 checkpoint woke 11-15 tiles east of the saved
+    pose: the wiggle stopped half way through an east step, which at
+    game.speed=10 is ~13 tiles. The east and west holds now even out."""
+    clock = _Clock()
+    xi = _KeyLog(clock)
+    spent = walkmem.balanced_wiggle(
+        xi, _StopAfter(clock, 2.5 * 0.35), half=0.35, clock=clock, sleep=clock.sleep
+    )
+    assert spent["d"] == pytest.approx(spent["a"])
+    held = _held_seconds(xi.log, clock.now)
+    assert held["d"] == pytest.approx(held["a"])
+    assert held["d"] == pytest.approx(0.35 + 0.175)
+    assert xi.log[-1][1] == frozenset()  # nothing left held
+
+
+def test_a_wiggle_stopped_on_a_west_step_finishes_it():
+    clock = _Clock()
+    xi = _KeyLog(clock)
+    spent = walkmem.balanced_wiggle(
+        xi, _StopAfter(clock, 1.2 * 0.35), half=0.35, clock=clock, sleep=clock.sleep
+    )
+    assert spent["d"] == pytest.approx(spent["a"]) == pytest.approx(0.35)
+    keys = [k for _, k in xi.log]
+    assert keys == [frozenset("d"), frozenset("a"), frozenset("a"), frozenset()]
+
+
+def test_a_wiggle_stopped_between_steps_adds_nothing():
+    clock = _Clock()
+    xi = _KeyLog(clock)
+    spent = walkmem.balanced_wiggle(
+        xi, _StopAfter(clock, 2 * 0.35), half=0.35, clock=clock, sleep=clock.sleep
+    )
+    assert spent == {"d": pytest.approx(0.35), "a": pytest.approx(0.35)}
+    assert [keys for _, keys in xi.log] == [frozenset("d"), frozenset("a"), frozenset()]

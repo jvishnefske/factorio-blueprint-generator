@@ -44,6 +44,7 @@ so a wrong constant fails the step loudly instead of silently doing nothing.
 from __future__ import annotations
 
 import contextlib
+import math
 import struct
 import time
 from pathlib import Path
@@ -829,6 +830,15 @@ class LiveBackend:
         deadline = self.game_clock() + float(step.timeout or 120.0)
         self.clear_hand()
         home = self.pose()
+        if math.hypot(center[0] - home[0], center[1] - home[1]) > RESOURCE_REACH:
+            # Not where the mission's walk left us (live, m5-0223: a resume
+            # woke 14 tiles east and the mouse was sent to x=-33). Clicking
+            # from here mines nothing; walk to the tile first.
+            if self.mover is None:
+                raise BackendError(f"{resource} at {center} is out of reach of {home}")
+            self.log(f"[actions] {resource} at {center} is out of reach of {home}; walking there")
+            self.mover.goto(center[0], center[1], tol=1.0)
+            home = self.pose()
         tried = moves = 0
         try:
             while True:
