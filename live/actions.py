@@ -926,6 +926,18 @@ class LiveBackend:
         self.clear_hand()  # a stack left on the cursor is not in the count below
         have = self.state.read_inventory().get(item, 0)
         want = int(step.params.get("count") or have)
+        if step.params.get("fill_to") is not None:
+            # Top up to a level, read off the entity now: what a boiler burnt
+            # since the last visit depends on game time, which the plan
+            # cannot know (live, m5-0454: the M3 boiler's 40 coal ran out at
+            # x10 under idle drain the compiler never charged).
+            fill_to = int(step.params["fill_to"])
+            held = self.observe().holds(center[0], center[1], item)
+            if held is None:
+                raise BackendError(f"cannot read the {item} held at {center}")
+            if held >= fill_to:
+                return f"the entity at {center} already holds {item}={held}>={fill_to}"
+            want = min(want, fill_to - held) if step.params.get("count") else fill_to - held
         if have < 1:
             raise BackendError(f"no {item} in the inventory")
         if want >= have:

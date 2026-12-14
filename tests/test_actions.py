@@ -871,6 +871,48 @@ def test_insert_of_part_of_a_stack_drops_exactly_that_many():
     assert ("key", "q") in session.calls  # the rest of the stack goes back
 
 
+def boiler_holding(coal):
+    return EntityView(ptr=7, cls="Boiler", name="boiler", x=2.0, y=0.0, fuel={"coal": coal})
+
+
+def test_a_fill_to_insert_tops_up_only_what_the_boiler_is_missing():
+    """Live m5-0454 (run-20261214-041136): the boiler ran dry because the plan
+    could not know what it burnt. A top-up reads the boiler and puts in the
+    difference to `fill_to`, at most `count`."""
+    state = dropping_state({"coal": 30})
+    state.entities = [boiler_holding(35)]
+    live, session = drop_backend(state)
+    detail = live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=30, fill_to=40))
+    assert session.calls.count(("key_down", "z")) == 5
+    assert state.inventory["coal"] == 25
+    assert "dropped 5/5x coal" in detail
+
+
+def test_a_fill_to_insert_never_puts_in_more_than_its_count():
+    state = dropping_state({"coal": 50})
+    state.entities = [boiler_holding(0)]
+    live, session = drop_backend(state)
+    live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=30, fill_to=40))
+    assert session.calls.count(("key_down", "z")) == 30
+
+
+def test_a_full_boiler_gets_nothing():
+    state = dropping_state({"coal": 30})
+    state.entities = [boiler_holding(44)]
+    live, session = drop_backend(state)
+    detail = live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=30, fill_to=40))
+    assert "already holds coal=44>=40" in detail
+    assert ("key_down", "z") not in session.calls and ("key_down", "ctrl") not in session.calls
+    assert state.inventory["coal"] == 30
+
+
+def test_a_fill_to_insert_without_a_readable_target_is_a_backend_error():
+    state = dropping_state({"coal": 30})
+    live, _ = drop_backend(state)
+    with pytest.raises(BackendError, match="cannot read"):
+        live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=30, fill_to=40))
+
+
 def test_every_drop_press_happens_inside_the_precise_context_and_nothing_else_does():
     """Fast mode slows the game to speed 1 for exactly the drop-key presses
     (a press hands over 0 or 2 items at speed >= 4, live/fastmode.py)."""
