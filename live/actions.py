@@ -113,7 +113,11 @@ CRAFT_FILTER_SETTLE = 0.6  # name typed -> the filtered result is drawn
 CRAFT_CLICK_GAP = 0.1  # between two clicks on the recipe
 DROP_HOLD = 0.09  # seconds the drop key stays down: longer than one frame
 DROP_GAP = 0.11  # and up for as long again, so every press is its own event
-DROP_SETTLE = 0.3  # seconds a press may take to show in the cursor count
+# Seconds a press may take to show in memory before it counts as swallowed
+# and is pressed again. 0.3 s let a late count read as a miss: the extra
+# press put one item too many in (run-20261214-150100, m5-1096: 13 of 12
+# circuits, and the second drill assembler made 3 of its 4 drills).
+DROP_SETTLE = 1.0
 INSERT_ROUNDS = 4  # re-count and top up this many times before giving up
 CRAFT_STALL = 45.0  # seconds without a new item before a craft wait gives up
 MINE_STALL = 6.0  # seconds without a new item before a resource tile counts as empty
@@ -1142,6 +1146,8 @@ class LiveBackend:
             carried = self._carried(item)
             if carried == before:
                 misses += 1
+            elif before - carried != 1:
+                self.log(f"[actions] one drop press moved {before - carried}x {item}")
         self.sleep(AFTER_CLICK)
 
     def _carried(self, item: str) -> int:
