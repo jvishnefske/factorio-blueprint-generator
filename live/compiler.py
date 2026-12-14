@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from factorio_bot import gamedata, layout, lp, solver, techstate
 from factorio_bot.blueprint import Entity, assemble, encode
 from factorio_bot.gamedata import GameData
+from live import beltnet, beltroute
 from live import mission as m
 from live import routeopt
 from live.goals import goal_order
@@ -74,6 +75,9 @@ CHEMISTRY = (
 )
 
 FUEL = "coal"
+
+#: 16-way direction -> unit tile step (y grows south).
+STEP_OF = beltnet.STEP
 LAUNCH_CARGO = "space-platform-starter-pack"
 
 
@@ -325,6 +329,18 @@ class Module:
     # limited output chest). One-off hardware must not be made forever: the
     # mall otherwise eats the steel the rest of the run needs.
     output_limits: dict[str, int] = field(default_factory=dict)
+    # Logistics v1 (campaign C3): the layout's belt ports in module
+    # coordinates - input item -> lane head tile (items enter it flowing
+    # `port_dir`), and the output lane's tail tile.
+    in_ports: dict[str, tuple[int, int]] = field(default_factory=dict)
+    out_port: tuple[int, int] | None = None
+    port_dir: int = 8
+    # Chests (module-coordinate centres) feeding items from the shared bus
+    # onto the module's belts through an inserter, because nothing routes
+    # them there yet: each one is a layout gap. Centre -> the items.
+    tap_chests: dict[tuple[float, float], list[str]] = field(default_factory=dict)
+    # A chest the output belt ends in (module coordinates): the observable end.
+    sink: tuple[int, int] | None = None
 
     def as_dict(self) -> dict:
         return {
@@ -388,6 +404,11 @@ class Config:
     #: M5 from 11004 s to ~10200 s; 30 s saved less, 10-15 s added more GUI
     #: steps than they saved (live/PROGRESS.md, "hand-craft policy").
     hand_craft_limit: float | None = 25.0
+    #: Logistics v1 (campaign C3): M5's red science and labs are belted - the
+    #: red packs ride a routed belt to the labs and on into a chest the run
+    #: watches, the modules' poles are wired to the plant, and only the
+    #: plates still come off the shared bus through taps (layout gaps).
+    belt_logistics: bool = True
     #: Assembling machines the cell may grow to (built four to a pole).
     cell_machines: int = 8
     #: Route-aware reordering of build layers (live/routeopt.py, campaign C10 step 2).
@@ -479,6 +500,11 @@ class Compiler:
         self.built: set[tuple[int, int]] = set()
         # Every pole this mission placed (centres), for wiring new ones in.
         self.poles: list[tuple[float, float]] = []
+        # The poles really on a wire to the plant: everything but the legacy
+        # ``connected`` modules' own poles (whose power the sim assumes).
+        self.wired_poles: list[tuple[float, float]] = []
+        # Logistics v1: belts routed between modules (place steps emitted).
+        self.routes: list[dict] = []
         # The assembler cell: machines with the recipe they are set to and
         # whether an order is loaded in them; orders started and not taken.
         self.cell: list[dict] = []
@@ -790,6 +816,9 @@ class Compiler:
         connected: bool = False,
         recipe: str | None = None,
         tag: str = "place",
+        belted: bool = False,
+        kind: str | None = None,
+        filters: list[str] | None = None,
     ) -> tuple[float, float]:
         """Place `entity` with its top-left footprint tile on `tile`.
 
@@ -806,6 +835,12 @@ class Compiler:
         params: dict = {"entity": entity, "x": cx, "y": cy, "direction": direction}
         if connected:
             params["connected"] = True
+        if belted:
+            params["belted"] = True
+        if kind:
+            params["type"] = kind
+        if filters is not None:
+            params["filters"] = list(filters)
         self.emit(
             "place",
             params,
@@ -823,6 +858,8 @@ class Compiler:
         self.built.update((tile[0] + i, tile[1] + j) for i in range(w) for j in range(h))
         if entity in self.gd.poles:
             self.poles.append((cx, cy))
+            if not connected:
+                self.wired_poles.append((cx, cy))
         if recipe is not None:
             self.set_recipe((cx, cy), recipe)
         return (cx, cy)
@@ -1869,6 +1906,82 @@ class Compiler:
             self.place(CELL_POLE, tile, tag="cell-pole")
         raise CompileError(f"pole line to {target} did not converge")
 
+    def _wire_chain(
+        self, targets: list[tuple[float, float]], avoid: set[tuple[int, int]] = frozenset()
+    ) -> None:
+        """The fewest poles from the wired network to within reach of a target.
+
+        A search over free tiles (not the greedy step of :meth:`link_pole`,
+        which strands behind the first building in the way): each hop is one
+        pole within wire reach of the last. Poles go on any tile nothing stands
+        on (`avoid`: tiles about to be built on), reserved or not: a module's
+        own margin is where its wire usually comes in.
+        """
+        import heapq
+
+        reach = self.gd.poles[CELL_POLE]["wire_reach"]
+        if not self.wired_poles:
+            raise CompileError(f"no wired pole to reach {targets[0]} from")
+
+        def gap(a: tuple[float, float], b: tuple[float, float]) -> float:
+            return math.hypot(a[0] - b[0], a[1] - b[1])
+
+        def near_target(c: tuple[float, float]) -> bool:
+            return any(gap(c, t) <= reach for t in targets)
+
+        src, target = min(
+            ((p, t) for p in self.wired_poles for t in targets), key=lambda pt: gap(*pt)
+        )
+        if gap(src, target) <= reach:
+            return
+        pad = 12
+        x0 = int(min(src[0], target[0])) - pad
+        x1 = int(max(src[0], target[0])) + pad
+        y0 = int(min(src[1], target[1])) - pad
+        y1 = int(max(src[1], target[1])) + pad
+        r = int(reach)
+        hops = [
+            (dx, dy)
+            for dx in range(-r, r + 1)
+            for dy in range(-r, r + 1)
+            if (dx or dy) and math.hypot(dx, dy) <= reach
+        ]
+        frontier: list = []
+        came: dict[tuple[int, int], tuple[int, int] | None] = {}
+        for p in self.wired_poles:
+            if x0 <= p[0] <= x1 and y0 <= p[1] <= y1:
+                t = (int(math.floor(p[0])), int(math.floor(p[1])))
+                came[t] = None
+                heapq.heappush(frontier, (gap(p, target) / reach, 0, t))
+        goal = None
+        while frontier:
+            _f, g, t = heapq.heappop(frontier)
+            if came[t] is not None and near_target((t[0] + 0.5, t[1] + 0.5)):
+                goal = t
+                break
+            for dx, dy in hops:
+                n = (t[0] + dx, t[1] + dy)
+                if n in came or not (x0 <= n[0] <= x1 and y0 <= n[1] <= y1):
+                    continue
+                if n in self.built or n in avoid or n in self.terrain.water:
+                    continue
+                came[n] = t
+                h = gap((n[0] + 0.5, n[1] + 0.5), target) / reach
+                heapq.heappush(frontier, (g + 1 + h, g + 1, n))
+        if goal is None:
+            raise CompileError(f"cannot wire a pole line from {src} to {target}")
+        chain = []
+        t = goal
+        while came[t] is not None:
+            chain.append(t)
+            t = came[t]
+        for tile in reversed(chain):
+            if not self.sites.blocked(tile, avoid_resources=False):
+                self.sites.reserve_tiles([tile])
+            self.clear_block(tile[0], tile[1], 1, 1)
+            self.ensure_item(CELL_POLE, 1)
+            self.place(CELL_POLE, tile, tag="wire-pole")
+
     def machine_only(self, items: dict[str, int]) -> dict[str, int]:
         """The part of a shopping list the character cannot hand-craft at all."""
         tech = techstate.TechState(gd=self.gd, researched=frozenset(self.researched))
@@ -2162,7 +2275,7 @@ class Compiler:
             self.gd, tech, target, rate, inputs=inputs, machine_overrides=machine_overrides
         )
         try:
-            entities = layout.layout_belts(self.gd, plan)
+            entities, io = layout.layout_belts_io(self.gd, plan)
         except layout.LayoutError as exc:
             # The layout engine has limits (pole coverage on wide blocks, more
             # than one fluid ingredient). Falling back to a machine grid keeps
@@ -2182,6 +2295,16 @@ class Compiler:
             outputs={target: rate},
             layout_complete=True,
             note=f"{target} at {rate:g}/s, {len(entities)} entities",
+            in_ports={
+                item: (int(port["tile"][0]), int(port["tile"][1]))
+                for item, port in io["inputs"].items()
+                if port["kind"] == "belt"
+            },
+            out_port=(
+                (int(io["output"]["tile"][0]), int(io["output"]["tile"][1]))
+                if io["output"]["kind"] == "belt"
+                else None
+            ),
         )
 
     def module_from_lines(self, name: str, lines, width: int = 26) -> Module:
@@ -2225,8 +2348,15 @@ class Compiler:
             counts[item] = counts.get(item, 0) + 1
         return counts
 
-    def build_module(self, mod: Module, near: tuple[float, float] | None = None) -> Module:
-        """Find ground, get the materials, then build every entity, verified."""
+    def build_module(
+        self, mod: Module, near: tuple[float, float] | None = None, belted: bool = False
+    ) -> Module:
+        """Find ground, get the materials, then build every entity, verified.
+
+        `belted` (logistics v1): the module takes and gives items only through
+        its own belts and inserters, and its poles are wired to the plant;
+        otherwise it is a legacy ``connected`` module on the ideal shared pool.
+        """
         min_x, min_y, w, h = self.module_bbox(mod)
         origin = self.sites.reserve(w, h, near=near or self.pos, avoid_resources=True)
         mod.origin = (origin[0] - min_x, origin[1] - min_y)
@@ -2239,7 +2369,9 @@ class Compiler:
         # Stamping a blueprint only helps once there are bots to build the
         # ghosts: before the first roboport, a stamped module stays a field of
         # ghosts forever (seen offline). Hand-placing always works.
-        if (
+        if belted:
+            self._place_module(mod, belted=True)
+        elif (
             self.cfg.use_blueprints
             and self.has_roboport
             and "construction-robotics" in self.researched
@@ -2249,23 +2381,145 @@ class Compiler:
             self._place_module(mod)
         return mod
 
-    def _place_module(self, mod: Module) -> None:
+    def _place_module(self, mod: Module, belted: bool = False) -> None:
         """One verified placement per entity: works from minute one of a run."""
         dx, dy = mod.origin
+        taps = mod.tap_chests if belted else {}
+        poles = [e for e in mod.entities if e.name in self.gd.poles]
+        if belted and poles:
+            # The layout wires its own poles together; one wire to the plant
+            # (to whichever of them is easiest to reach) powers them all.
+            used = {
+                (tx + dx, ty + dy) for e in mod.entities for tx, ty in _entity_tiles(self.gd, e)
+            }
+            self._wire_chain([(p.x + dx, p.y + dy) for p in poles], avoid=used)
         for ent in mod.entities:
             tiles = _entity_tiles(self.gd, ent)
             tile = (min(t[0] for t in tiles) + dx, min(t[1] for t in tiles) + dy)
+            tap = taps.get((ent.x, ent.y))
             pos = self.place(
                 ent.name,
                 tile,
                 direction=ent.direction,
-                connected=True,
+                connected=not belted or tap is not None,
                 tag=f"build-{mod.name}",
+                belted=belted,
+                kind=ent.extra.get("type"),
+                filters=tap,
             )
             if ent.recipe:
                 self.set_recipe(pos, ent.recipe, self.recipe_limit(mod, ent.recipe))
             elif mod.smelt_recipe and _is_furnace(self.gd, ent.name):
                 self.seed_furnace(pos, mod.smelt_recipe)
+
+    # -- logistics v1 (campaign C3) ------------------------------------------
+
+    def add_taps(self, mod: Module, items: list[str]) -> None:
+        """Feed these input ports from the shared bus: a chest (filtered to the
+        item) and an inserter onto the lane head, and a pole for the inserter.
+
+        A tap is the honest marker of a link nothing routes yet - offline the
+        chest shows the bus, live it is a chest someone has to fill - so each
+        one is recorded as a layout gap.
+        """
+        sx, sy = STEP_OF[mod.port_dir]
+        for item in items:
+            hx, hy = mod.in_ports[item]
+            ins = (hx - sx, hy - sy)
+            chest = (hx - 2 * sx, hy - 2 * sy)
+            # The inserter faces its pickup (the chest), see layout.inserter.
+            mod.entities.append(
+                Entity("inserter", ins[0] + 0.5, ins[1] + 0.5, (mod.port_dir + 8) % 16)
+            )
+            mod.entities.append(Entity(self.cfg.monitor_chest, chest[0] + 0.5, chest[1] + 0.5))
+            # A pole beside the chest powers the inserter (5x5 supply area).
+            px, py = chest[0] + abs(sy), chest[1] + abs(sx)
+            mod.entities.append(Entity(CELL_POLE, px + 0.5, py + 0.5))
+            mod.tap_chests[(chest[0] + 0.5, chest[1] + 0.5)] = [item]
+            self.layout_gaps.append(f"{mod.name}: {item} tapped from the bus")
+
+    def lab_row(self, count: int, pack: str, tapped: list[str]) -> Module:
+        """`count` labs fed off one belt that ends in a chest.
+
+        The belt enters at (0, 0) flowing east; each lab has an inserter off
+        it and a small pole in the gap after it; the last inserter empties the
+        belt into the chest, which is what the run watches. `tapped`: packs
+        that come from the bus through a tap side-loading the belt (made by
+        modules not belted yet).
+        """
+        ents: list[Entity] = []
+        for i in range(count):
+            bx = 4 * i
+            ents.append(Entity("lab", bx + 1.5, 3.5))
+            ents.append(Entity("inserter", bx + 1.5, 1.5, 0))  # picks (bx+1, 0)
+            ents.append(Entity(CELL_POLE, bx + 3.5, 1.5))
+        end = 4 * count
+        ents += [Entity("transport-belt", x + 0.5, 0.5, 4) for x in range(end)]
+        ents.append(Entity("inserter", end + 0.5, 0.5, 12))  # picks (end-1, 0)
+        ents.append(Entity(self.cfg.monitor_chest, end + 1.5, 0.5))
+        mod = Module(
+            name="labs",
+            entities=ents,
+            layout_complete=True,
+            note=f"{count} labs on one belt",
+            in_ports={pack: (0, 0)},
+            port_dir=4,
+            sink=(end + 1, 0),
+        )
+        if tapped:
+            # Side-load at (1, 0) from the north: chest (1, -2), inserter (1, -1).
+            ents.append(Entity("inserter", 1.5, -0.5, 0))
+            ents.append(Entity(self.cfg.monitor_chest, 1.5, -1.5))
+            mod.tap_chests[(1.5, -1.5)] = sorted(tapped)
+            self.layout_gaps.append(f"labs: {', '.join(sorted(tapped))} tapped from the bus")
+        return mod
+
+    def route_link(self, src: Module, dst: Module, item: str) -> list[Entity]:
+        """Lay a belt from `src`'s output lane into `dst`'s input port for `item`."""
+        if src.out_port is None or item not in dst.in_ports:
+            raise CompileError(f"no belt port from {src.name} to {dst.name} for {item}")
+        ox, oy = src.origin
+        sx, sy = STEP_OF[src.port_dir]
+        start = (src.out_port[0] + ox + sx, src.out_port[1] + oy + sy)
+        hx, hy = dst.in_ports[item]
+        dx, dy = STEP_OF[dst.port_dir]
+        goal = (hx + dst.origin[0] - dx, hy + dst.origin[1] - dy)
+
+        def blocked(tile: tuple[int, int]) -> bool:
+            return tile in self.built or tile in self.terrain.water
+
+        try:
+            pieces = beltroute.route_belt(start, goal, blocked, end_dir=dst.port_dir)
+        except beltroute.RouteError as exc:
+            raise CompileError(f"belt {src.name} -> {dst.name} ({item}): {exc}") from exc
+        tiles = sorted(beltroute.belt_tiles(pieces))
+        self.sites.reserve_tiles([t for t in tiles if not self.sites.blocked(t, False)])
+        counts: dict[str, int] = {}
+        for piece in pieces:
+            counts[piece.name] = counts.get(piece.name, 0) + 1
+        self.acquire(counts)
+        for piece in pieces:
+            tile = (int(math.floor(piece.x)), int(math.floor(piece.y)))
+            self.clear_block(tile[0], tile[1], 1, 1)
+            self.place(
+                piece.name,
+                tile,
+                direction=piece.direction,
+                belted=True,
+                kind=piece.extra.get("type"),
+                tag=f"belt-{item}",
+            )
+        self.routes.append(
+            {
+                "from": src.name,
+                "to": dst.name,
+                "item": item,
+                "start": start,
+                "goal": goal,
+                "pieces": len(pieces),
+            }
+        )
+        return pieces
 
     def recipe_limit(self, mod: Module, recipe: str) -> dict[str, int] | None:
         """The output limit a machine of `mod` on `recipe` gets, if any."""
@@ -2696,7 +2950,15 @@ class Compiler:
             "red-science", "automation-science-pack", rate, inputs=frozenset(PLATES)
         )
         smelters = self.smeltery(plan)
-        labs = self.module_from_lines("labs", [(None, "lab", self.cfg.labs)])
+        belted = self.cfg.belt_logistics and red.out_port is not None
+        if belted:
+            self.add_taps(red, sorted(red.in_ports))
+            later = {
+                p for entry in plan.order for p in self.gd.techs[entry.tech].packs if p != pack
+            }
+            labs = self.lab_row(self.cfg.labs, pack, sorted(later))
+        else:
+            labs = self.module_from_lines("labs", [(None, "lab", self.cfg.labs)])
         watts = self.power_for([red, labs, *smelters], extra_watts=1.0e6)
 
         self.mining_module(FUEL, 1.0 + watts / 4.0e6, drill="burner-mining-drill")
@@ -2707,18 +2969,24 @@ class Compiler:
         self.supply_ore(smelters)
         for mod in smelters:
             self.build_module(mod, near=(chest[0] + 10, chest[1] - 30))
-        self.build_module(red, near=(chest[0] + 10, chest[1]))
-        self.build_module(labs, near=(chest[0] + 10, chest[1] + 30))
+        self.build_module(red, near=(chest[0] + 10, chest[1]), belted=belted)
+        if belted:
+            ox, oy = red.origin
+            tail = (red.out_port[0] + ox, red.out_port[1] + oy)
+            self.build_module(labs, near=(tail[0] + 4, tail[1] + 8), belted=True)
+            self.route_link(red, labs, pack)
+            # The packs the labs do not take end up in the row's chest.
+            watch = (labs.sink[0] + labs.origin[0] + 0.5, labs.sink[1] + labs.origin[1] + 0.5)
+        else:
+            self.build_module(labs, near=(chest[0] + 10, chest[1] + 30))
+            watch = chest
         self.wait_for(
-            [m.entity_contains(chest[0], chest[1], "automation-science-pack", 20)],
+            [m.entity_contains(watch[0], watch[1], pack, 20)],
             timeout=3600.0,
             poll=30.0,
         )
-        self.rate_check("automation-science-pack", rate)
-        self.checkpoint(
-            "m5-red-automated",
-            [m.entity_contains(chest[0], chest[1], "automation-science-pack", 20)],
-        )
+        self.rate_check(pack, rate)
+        self.checkpoint("m5-red-automated", [m.entity_contains(watch[0], watch[1], pack, 20)])
         self.research_available(plan, {"automation-science-pack"})
 
     def smeltery(self, plan) -> list[Module]:
