@@ -238,9 +238,15 @@ class Checkpointer:
     clock: object = time.time
     pending: list[tuple[str, float]] = field(default_factory=list)
     written: dict[str, Path] = field(default_factory=dict)
+    #: False until this process plays a step. A resumed run announces the
+    #: milestones it adopts from the journal before that; those were reached
+    #: (and checkpointed) by an earlier process.
+    playing: bool = False
 
     def observe(self, event: str, step, result=None) -> None:
-        if event == "milestone" and step.milestone not in self.written:
+        if event == "step":
+            self.playing = True
+        if event == "milestone" and self.playing and step.milestone not in self.written:
             self.pending.append((step.milestone, self.clock()))
         self.poll()
 

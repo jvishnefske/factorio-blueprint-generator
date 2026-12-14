@@ -77,6 +77,7 @@ def test_a_checkpoint_waits_for_the_first_autosave_after_the_milestone(tmp_path)
     cp = ck.Checkpointer(
         run, tmp_path / "ckpt", info={"fast": 10}, log=lambda *_: None, clock=clock
     )
+    cp.observe("step", craft("m1-b", "M1"))
     cp.observe("milestone", craft("m1-b", "M1"))
     clock.t = 125
     cp.observe("result", craft("m2-a", "M2"))
@@ -122,6 +123,7 @@ def test_flush_waits_for_the_autosave_after_the_last_milestone(tmp_path):
     run = make_run(tmp_path, {"m1-a": 100, "m1-b": 110})
     clock = Clock(111)
     cp = ck.Checkpointer(run, tmp_path / "ckpt", log=lambda *_: None, clock=clock)
+    cp.observe("step", craft("m1-b", "M1"))
     cp.observe("milestone", craft("m1-b", "M1"))
     slept = []
 
@@ -139,9 +141,21 @@ def test_flush_gives_up_after_its_timeout_and_says_so(tmp_path):
     run = make_run(tmp_path, {"m1-a": 100, "m1-b": 110})
     lines = []
     cp = ck.Checkpointer(run, tmp_path / "ckpt", log=lines.append, clock=Clock(111))
+    cp.observe("step", craft("m1-b", "M1"))
     cp.observe("milestone", craft("m1-b", "M1"))
     cp.flush(timeout=4, sleep=lambda s: None, step=2.0)
     assert cp.written == {} and any("no autosave after it" in x for x in lines)
+
+
+def test_milestones_adopted_from_the_journal_are_not_checkpointed_again(tmp_path):
+    """A resumed run announces its adopted milestones before it plays a step."""
+    run = make_run(tmp_path, {"m1-a": 100, "m1-b": 110})
+    make_save(run / "game" / "saves" / "_autosave1.zip", 200)
+    cp = ck.Checkpointer(run, tmp_path / "ckpt", log=lambda *_: None, clock=Clock(150))
+    cp.observe("milestone", craft("m1-b", "M1"))  # adopted
+    cp.observe("step", craft("m2-a", "M2"))
+    cp.observe("result", craft("m2-a", "M2"))
+    assert cp.pending == [] and cp.written == {}
 
 
 def test_prune_keeps_the_newest_checkpoint_of_each_milestone(tmp_path):
