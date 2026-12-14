@@ -9,7 +9,6 @@ entitles us to debug it (/proc/<pid>/mem reading) under Yama ptrace scope 1.
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -19,38 +18,15 @@ FACTORIO = Path(
 )
 FACTORIO_DATA = FACTORIO.parent.parent / "share" / "factorio" / "data"
 
-_TOOL_FALLBACKS = {
-    "xdotool": "/nix/store/fdwpk3dyvlf95v6vnnj5nd11qaqisjq4-xdotool-3.20211022.1/bin/xdotool",
-    "import": "/nix/store/djbqhqsbmrhcaa7dx8048cyay0hg281k-imagemagick-7.1.2-34/bin/import",
-    "magick": "/nix/store/djbqhqsbmrhcaa7dx8048cyay0hg281k-imagemagick-7.1.2-34/bin/magick",
-    "Xvfb": "Xvfb",
-}
+# External tools (xdotool, imagemagick, Xvfb, ...) come from the flake's dev
+# shell: see devshell.py. driver is imported both as `live.driver` and, from
+# scripts in live/, as `driver`.
+try:
+    from live.devshell import tool
+except ImportError:
+    from devshell import tool
 
-
-def tool(name: str) -> str:
-    found = shutil.which(name)
-    if found:
-        return found
-    fallback = _TOOL_FALLBACKS.get(name)
-    if fallback and (fallback == name or Path(fallback).exists()):
-        return fallback
-    probe = subprocess.run(
-        [
-            "nix-shell",
-            "-p",
-            {"import": "imagemagick", "Xvfb": "xorg.xorgserver"}.get(name, name),
-            "--run",
-            f"command -v {name}",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=600,
-    )
-    path = probe.stdout.strip().splitlines()[-1] if probe.stdout.strip() else ""
-    if not path:
-        raise RuntimeError(f"cannot find tool {name}")
-    _TOOL_FALLBACKS[name] = path
-    return path
+__all__ = ["FACTORIO", "FACTORIO_DATA", "GameSession", "tool"]
 
 
 # -- GUI state from pixels ------------------------------------------------------
