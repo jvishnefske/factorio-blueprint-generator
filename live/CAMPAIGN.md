@@ -27,9 +27,9 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
 - [x] C2 FINITE ORE: carry per-tile ore amounts into the compiler and simworld; drills are placed/relocated on
       remaining ore and the bootstrap pairs hand over before depletion (the live m5-0381 stall: drill at (65,15) exhausted).
       Sim M5 on the real map with finite ore must pass; then prove it live from the M3 checkpoint.
-- [~] C3 LOGISTICS v1 (M5): split. C3a DONE (iter 3, see log): traced belts in the sim, red science -> labs ->
-      chest on a routed belt, poles chained to the plant. Left: C3b route smelter output lanes into the red lanes and
-      drills into the smelters (fuel on the ore lane), removing the taps; C3c live check (blocked by m5-0333-recipe).
+- [~] C3 LOGISTICS v1 (M5): split. C3a DONE (iter 3), C3b DONE (iter 5, PR #23: smelters -> red lanes, drills
+      -> smelters, coal on its own drilled lane, plate taps gone). Left: C3c live check, BLOCKED on C4's m5-0223
+      (no live M5 gets past its first step); do it as part of C4's next live run (labs' green/blue taps stay).
       Original text: route belts from electric drills to the smelter columns and between blocks (smelters ->
       red science -> labs), power poles reaching every block; emit them as ordinary place steps with a sim that models
       belt/inserter flow and REFUSES what the game refuses. No more "connected pool" for M5's chain. Verify live: items
@@ -104,3 +104,19 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
   Fix: settle/re-walk to the mission pose on resume and walk into reach instead of falling back to an unreachable
   tile; then rerun to verify m5-0444. Dev-shell gap: reactivex (main's [rx] extra) is not in the flake; tests ran with
   PYTHONPATH=/tmp/rxlib (uv pip --target).
+- 2026-12-14 iter 5, C3b DONE (offline). PR https://github.com/jvishnefske/factorio-blueprint-generator/pull/23
+  (branch campaign/c3-logistics-v1 = C3a + C3b, stacked on #16/#17; on `campaign`: 1835715 36237dc faec2ac).
+  Red science's plates no longer come through taps: each plate lane gets a belted stone-furnace column sized for red
+  alone (smelting-*-red), its plates routed into the lane; electric drill columns (SiteBook.drill_column: drills
+  facing east onto one collector, poles beside, chained to the plant) belt ore and coal into its lanes; the column
+  sits at the geometric median of port/ore/coal (coal is 60-90 tiles from both ore patches; beside the ore it cost
+  250 more belt pieces). Sim: belted burners' inserters load fuel off the belt (before: a belted furnace never
+  burned). Found + fixed: hand mining named a tile inside a feeder drill's 5x5 area that the drill had emptied
+  (m5-4055 out of reach) -> Compiler.drilled. Offline real map + finite ore: M5 0 failures, 5099 steps, 15807 s
+  (12239 s with taps), 735 red packs, all 5 belted furnaces + 4 red assemblers working. 7 new tests (all fail on
+  old code). Fast suite 1482 passed (2 test_perf fails: matplotlib missing from the dev shell, CI has it),
+  cov 95.48%, ruff clean; slow: both real-map M5, model M5, model M8 (43.5 min), M5 goal window, calibration pass. M3-run-20261213-223312
+  still resumes (222 kept; 4878 M5 steps on the live map, was ~3678: ~500 extra belt pieces = live time).
+  Also merged fbg/main into #16/#17 (PROGRESS.md doc conflict, both sides kept, fast suite green) - all of
+  #16 #17 #23 now MERGEABLE. NO live run. Next blocker: C4 m5-0223 resume pose (see iter 4), then C3c live check.
+
