@@ -67,9 +67,16 @@ class Stats:
 
 
 class NetClient:
-    def __init__(self, server: tuple[str, int], username: str = "netbot", log=print):
+    def __init__(
+        self,
+        server: tuple[str, int],
+        username: str = "netbot",
+        log=print,
+        download_map: bool = True,
+    ):
         self.server = server
         self.username = username.encode()
+        self.download_map = download_map
         self.log = log
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
@@ -254,6 +261,13 @@ class NetClient:
                 f"tick {self.map_ready.tick}"
             )
             self._set_state("ConnectedDownloadingMap")
+            if not self.download_map:  # probe: report the states without fetching a block
+                for st in (
+                    "ConnectedLoadingMap",
+                    "TryingToCatchUp",
+                    "WaitingForCommandToStartSendingTickClosures",
+                ):
+                    self._set_state(st)
         elif name == "ClientShouldStartSendingTickClosures" and s.peer == self.peer_id:
             self.start_tick = s.data[0]
             self.next_closure_tick = self.start_tick
@@ -342,7 +356,7 @@ class NetClient:
 
     def _pump_download(self) -> None:
         m = self.map_ready
-        if m is None or self.map_bytes is not None:
+        if m is None or self.map_bytes is not None or not self.download_map:
             return
         now = time.monotonic()
         outstanding = [b for b, t in self.block_asked.items() if b not in self.blocks]
