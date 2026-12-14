@@ -212,12 +212,15 @@ def test_join_stay_act_against_stub(stub):
     ]
     assert len(confirms) == 1 and confirms[0].data[1] == 2
     gap_start = confirms[0].data[0]
-    expected = [t for t in range(ticks[0], max(ticks) + 1) if not gap_start <= t < gap_start + 2]
+    skips = [s for hb in stub.c2s for s in hb.sync_actions if s.name == "SkippedTickClosureConfirm"]
+    assert len(skips) == 1
+    # Ticks the client must never send: the latency gap and each skip-confirm tick
+    # (as the real client does: capture never sends 2772 and 3003).
+    never = {gap_start, gap_start + 1, skips[0].data[0]}
+    expected = [t for t in range(ticks[0], max(ticks) + 1) if t not in never]
     uniq = list(dict.fromkeys(ticks))  # the resent heartbeat repeats old closures
     assert uniq == expected
     assert ticks[0] == stub.start_tick
-    skips = [s for hb in stub.c2s for s in hb.sync_actions if s.name == "SkippedTickClosureConfirm"]
-    assert len(skips) == 1
     assert c.stats.resent_on_request == 1
     assert [hb.sequence for hb in stub.c2s].count(resend) == 2
     walks = [(cl.tick, a.data) for hb in stub.c2s for cl in hb.closures for a in cl.actions]

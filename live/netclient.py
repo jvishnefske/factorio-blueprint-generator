@@ -45,6 +45,9 @@ EMPTY_STARTUP_SETTINGS = bytes([5, 0, 0, 0, 0, 0])  # PropertyTree: empty dictio
 TICK_SECONDS = 1 / 60
 MAX_OUTSTANDING_BLOCKS = 64
 BLOCK_RETRY_S = 0.3
+#: Keep heartbeats small after a stall: the rest goes out in the next heartbeats.
+MAX_CLOSURES_PER_HEARTBEAT = 60
+MAX_SYNC_PER_HEARTBEAT = 32
 
 
 class JoinError(RuntimeError):
@@ -101,7 +104,7 @@ class NetClient:
         self.pending_actions: list[P.InputAction] = []
         self.sent_actions: list[tuple[int, P.InputAction]] = []
         self.disconnected_reason: str | None = None
-        self.confirm_skip = False
+        self.pending_skips = 0
         self.trace: deque = deque(maxlen=400)
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
@@ -257,11 +260,13 @@ class NetClient:
             self.log(f"[net] start sending tick closures at {self.start_tick}")
             self._set_state("InGame")
         elif name == "SkippedTickClosure":
-            # The server ran a tick without our closure (it came late). The real client
-            # keeps its closure sequence and confirms with the first tick it will send
-            # after the current heartbeat (capture: skip 2768 -> closure 2771 + confirm 2772).
+            # The server ran one of our ticks without our closure (it came late). The
+            # client answers each skip by NOT sending one future tick and naming it:
+            # SkippedTickClosureConfirm(t) for its next unsent tick t (capture: skip 2768 ->
+            # closure 2771 + confirm 2772, and 2772 is never sent; the server keeps
+            # expecting consecutive closures otherwise).
             self.stats.skipped_closures += 1
-            self.confirm_skip = True
+            self.pending_skips += 1
             self._trace("skipped", s.data, s.peer)
         elif name == "ChangeLatency":
             # Latency (ticks our closures run ahead) changed. On an increase by n the
@@ -295,7 +300,9 @@ class NetClient:
         hb = P.Heartbeat(s2c=False, sequence=self.seq)
         if self.next_closure_tick is not None and self.last_server_tick is not None:
             target = self.last_server_tick + self.latency + 1
-            while self.next_closure_tick <= target:
+            while (
+                self.next_closure_tick <= target and len(hb.closures) < MAX_CLOSURES_PER_HEARTBEAT
+            ):
                 tc = P.TickClosure(self.next_closure_tick)
                 if self.pending_actions:
                     tc.actions = sorted(self.pending_actions, key=lambda a: a.player)
@@ -305,11 +312,14 @@ class NetClient:
                 self.next_closure_tick += 1
                 self.stats.closures_sent += 1
         hb.next_server_tick = (self.last_server_tick or 0) + 1
-        if self.confirm_skip and self.next_closure_tick is not None:
+        while self.pending_skips and self.next_closure_tick is not None:
+            if len(self.sync_out) >= MAX_SYNC_PER_HEARTBEAT:
+                break
             self.sync_out.append(
                 P.SyncAction(P.SYNC["SkippedTickClosureConfirm"], (self.next_closure_tick,))
             )
-            self.confirm_skip = False
+            self.next_closure_tick += 1  # that tick is never sent
+            self.pending_skips -= 1
         hb.sync_actions, self.sync_out = self.sync_out, []
         hb.requests = list(self.requests_out)
         data = self._send(P.Header(P.C2S_HEARTBEAT), hb)

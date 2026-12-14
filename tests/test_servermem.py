@@ -61,3 +61,71 @@ def test_scan_finds_fake_character_in_own_process():
 def test_character_vptr_needs_the_game_binary():
     with pytest.raises(RuntimeError):
         S.character_vptr(os.getpid())  # this python has no _ZTV9Character
+
+
+def test_decode_item_stacks():
+    raw = (
+        struct.pack("<IHxx16x", 5, 7)
+        + struct.pack("<IHxx16x", 0, 9)
+        + struct.pack("<IHxx16x", 3, 7)
+    )
+    assert S.decode_item_stacks(raw) == {7: 8}
+
+
+def test_plausible_name():
+    assert S.plausible_name(b"iron-plate")
+    assert S.plausible_name(b"tree-04")
+    assert not S.plausible_name(b"123")
+    assert not S.plausible_name(b"Iron")
+    assert not S.plausible_name(b"")
+
+
+def _fake_object(buf_size=0x500):
+    buf = ctypes.create_string_buffer(buf_size)
+    addr = ctypes.addressof(buf)
+    pad = (-addr) % 16
+    return buf, addr + pad
+
+
+def test_proto_name_inline_and_heap():
+    keep = []
+    buf, addr = _fake_object(0x200)
+    keep.append(buf)
+    # SSO string at +0x20: ptr -> addr+0x30, len 4, inline bytes
+    ctypes.memmove(addr + 0x20, struct.pack("<qq", addr + 0x30, 4) + b"wood", 20)
+    name_buf = ctypes.create_string_buffer(b"iron-gear-wheel")
+    keep.append(name_buf)
+    buf2, addr2 = _fake_object(0x200)
+    keep.append(buf2)
+    ctypes.memmove(addr2 + 0x8, struct.pack("<qq", ctypes.addressof(name_buf), 15), 16)
+    with S.ServerMemory(os.getpid(), vptr=1) as mem:
+        assert S._proto_name(mem, addr) == "wood"
+        assert S._proto_name(mem, addr2) == "iron-gear-wheel"
+        assert S._proto_name(mem, 8) is None
+
+
+def test_character_inventory_reads_slots():
+    keep = []
+    slots = ctypes.create_string_buffer(8 + 3 * S.ITEM_STACK_BYTES + 16)
+    keep.append(slots)
+    base = ctypes.addressof(slots)
+    base += (-base) % 8
+    arr = base + 8
+    ctypes.memmove(base, struct.pack("<Q", 3), 8)
+    ctypes.memmove(arr, struct.pack("<IH", 2, 11), 6)
+    ctypes.memmove(arr + 2 * S.ITEM_STACK_BYTES, struct.pack("<IH", 4, 11), 6)
+    buf, char = _fake_object(S.CHARACTER_MAIN_INV_OFF + 0x40)
+    keep.append(buf)
+    ctypes.memmove(char + S.CHARACTER_MAIN_INV_OFF + S.INV_SLOTS_OFF, struct.pack("<Q", arr), 8)
+    with S.ServerMemory(os.getpid(), vptr=1) as mem:
+        assert S.character_inventory(mem, char) == {11: 6}
+        ctypes.memmove(base, struct.pack("<Q", 10**6), 8)
+        with pytest.raises(RuntimeError):
+            S.character_inventory(mem, char)
+
+
+def test_vtable_ptr_errors():
+    with pytest.raises(RuntimeError):
+        S.vtable_ptr(os.getpid(), "_ZTV9Character")
+    with S.ServerMemory(os.getpid(), vptr=1) as mem, pytest.raises(RuntimeError):
+        S.prototype_ids(mem, S.SYM_ITEM_INDEX)

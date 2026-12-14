@@ -25,6 +25,7 @@ from pathlib import Path
 from live.elfsym import SymTab, load_base, min_load_vaddr
 
 CHARACTER_VTABLE = "_ZTV9Character"
+TREE_VTABLE = "_ZTV4Tree"
 VPTR_ADJUST = 16
 ENT_PROTO_OFF = 0x48
 ENT_POS_OFF = 0x50
@@ -69,16 +70,20 @@ def plausible_position(rx: int, ry: int) -> bool:
     return abs(rx) < (1 << 30) and abs(ry) < (1 << 30)
 
 
-def character_vptr(pid: int) -> int:
-    """Runtime value of a Character's vtable pointer in process `pid`."""
+def vtable_ptr(pid: int, vtable_symbol: str) -> int:
+    """Runtime value of the vtable pointer objects of a class carry in process `pid`."""
     exe = str(Path(f"/proc/{pid}/exe").resolve())
     base = load_base(Path(f"/proc/{pid}/maps").read_text(), exe, min_load_vaddr(exe))
     if base is None:
         raise RuntimeError(f"cannot find the game binary in /proc/{pid}/maps")
-    sym = SymTab.load(exe).lookup(CHARACTER_VTABLE)
+    sym = SymTab.load(exe).lookup(vtable_symbol)
     if sym is None:
-        raise RuntimeError(f"{CHARACTER_VTABLE} not in the symbol table of {exe}")
+        raise RuntimeError(f"{vtable_symbol} not in the symbol table of {exe}")
     return base + sym.value + VPTR_ADJUST
+
+
+def character_vptr(pid: int) -> int:
+    return vtable_ptr(pid, CHARACTER_VTABLE)
 
 
 class ServerMemory:
@@ -115,8 +120,12 @@ class ServerMemory:
 
     def characters(self) -> list[tuple[int, float, float]]:
         """``(address, x, y)`` of every plausible Character entity, in tiles."""
+        return self.entities(self.character_vptr)
+
+    def entities(self, vptr: int) -> list[tuple[int, float, float]]:
+        """``(address, x, y)`` of every plausible entity whose vtable pointer is `vptr`."""
         out = []
-        for addr in self._scan(self.character_vptr):
+        for addr in self._scan(vptr):
             try:
                 head = self.read(addr, ENT_POS_OFF + 8)
             except OSError:
@@ -128,11 +137,86 @@ class ServerMemory:
             out.append((addr, rx / FIXED_SCALE, ry / FIXED_SCALE))
         return out
 
-    def position(self, addr: int) -> tuple[float, float] | None:
-        """Re-read one character's position; None if it no longer looks like one."""
+    def position(self, addr: int, vptr: int | None = None) -> tuple[float, float] | None:
+        """Re-read one entity's position; None if it no longer carries `vptr`
+        (default: the Character vtable)."""
         head = self.read(addr, ENT_POS_OFF + 8)
-        (vptr,) = struct.unpack_from("<Q", head, 0)
-        if vptr != self.character_vptr:
+        (got,) = struct.unpack_from("<Q", head, 0)
+        if got != (self.character_vptr if vptr is None else vptr):
             return None
         rx, ry = struct.unpack_from("<ii", head, ENT_POS_OFF)
         return rx / FIXED_SCALE, ry / FIXED_SCALE
+
+
+# --- inventory and prototype names (layouts from live/STATE.md R1, same binary) ---------
+
+CHARACTER_MAIN_INV_OFF = 0x3C0  # InventoryWithFilters embedded in Character
+INV_SLOTS_OFF = 0x8  # Inventory+8 -> ItemStack[]; u64 slot count at array-8
+ITEM_STACK_BYTES = 24  # +0 u32 count, +4 u16 item id
+SYM_ITEM_INDEX = "_ZN13PrototypeListI13ItemPrototypeE16indexToPrototypeE"
+SYM_RECIPE_INDEX = "_ZN13PrototypeListI15RecipePrototypeE16indexToPrototypeE"
+_NAME_CHARS = frozenset(b"abcdefghijklmnopqrstuvwxyz0123456789-_")
+
+
+def decode_item_stacks(raw: bytes) -> dict[int, int]:
+    """item id -> total count over a packed ItemStack array."""
+    out: dict[int, int] = {}
+    for off in range(0, len(raw) - ITEM_STACK_BYTES + 1, ITEM_STACK_BYTES):
+        count, item = struct.unpack_from("<IH", raw, off)
+        if item and count:
+            out[item] = out.get(item, 0) + count
+    return out
+
+
+def plausible_name(b: bytes) -> bool:
+    return 0 < len(b) <= 64 and set(b) <= _NAME_CHARS and any(97 <= c <= 122 for c in b)
+
+
+def _proto_name(mem: ServerMemory, ptr: int) -> str | None:
+    """std::string name field of a prototype: probe the first fields (as walkmem does)."""
+    try:
+        raw = mem.read(ptr, 0x80 + 32)
+    except OSError:
+        return None
+    for off in range(0x8, 0x80, 8):
+        sptr, slen = struct.unpack_from("<qq", raw, off)
+        if not 0 < slen <= 64:
+            continue
+        try:
+            s = raw[off + 16 : off + 16 + slen] if sptr == ptr + off + 16 else mem.read(sptr, slen)
+        except (OSError, OverflowError, ValueError):
+            continue
+        if plausible_name(s):
+            return s.decode()
+    return None
+
+
+def prototype_ids(mem: ServerMemory, symbol: str, limit: int = 4096) -> dict[str, int]:
+    """name -> id for one prototype kind (index 0 is the empty id)."""
+    exe = str(Path(f"/proc/{mem.pid}/exe").resolve())
+    base = load_base(Path(f"/proc/{mem.pid}/maps").read_text(), exe, min_load_vaddr(exe))
+    sym = SymTab.load(exe).lookup(symbol)
+    if base is None or sym is None:
+        raise RuntimeError(f"cannot resolve {symbol}")
+    (arr,) = struct.unpack("<Q", mem.read(base + sym.value, 8))
+    out: dict[str, int] = {}
+    blob = mem.read(arr, 8 * limit)
+    for i in range(1, limit):
+        (ptr,) = struct.unpack_from("<Q", blob, 8 * i)
+        if not ptr:
+            break
+        name = _proto_name(mem, ptr)
+        if name is None:
+            break
+        out.setdefault(name, i)
+    return out
+
+
+def character_inventory(mem: ServerMemory, character: int) -> dict[int, int]:
+    """item id -> count in a Character's main inventory."""
+    inv = character + CHARACTER_MAIN_INV_OFF
+    (arr,) = struct.unpack("<Q", mem.read(inv + INV_SLOTS_OFF, 8))
+    (slots,) = struct.unpack("<Q", mem.read(arr - 8, 8))
+    if not 0 < slots <= 1000:
+        raise RuntimeError(f"implausible inventory size {slots}")
+    return decode_item_stacks(mem.read(arr, slots * ITEM_STACK_BYTES))

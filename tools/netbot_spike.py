@@ -26,7 +26,113 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from live import netproto as P  # noqa: E402
 from live.netclient import NetClient  # noqa: E402
 from live.netserver import PristineServer  # noqa: E402
-from live.servermem import ServerMemory  # noqa: E402
+from live.servermem import (  # noqa: E402
+    FIXED_SCALE,
+    SYM_ITEM_INDEX,
+    TREE_VTABLE,
+    ServerMemory,
+    character_inventory,
+    prototype_ids,
+    vtable_ptr,
+)
+
+
+def walk_vector(dx: float, dy: float) -> tuple[float, float]:
+    """Unit direction scaled just under 1: the game rejects longer vectors
+    ("Bad InputAction::StartWalking. Walking vector can't be longer than 1")."""
+    d = (dx * dx + dy * dy) ** 0.5
+    return (dx / d * 0.9999, dy / d * 0.9999)
+
+
+def mine_nearest_tree(client: NetClient, mem: ServerMemory, char: int) -> dict:
+    """Walk toward the nearest tree (closed loop on the server's memory), select it,
+    BeginMining, and check the wood count in the character's inventory."""
+    tree_vptr = vtable_ptr(mem.pid, TREE_VTABLE)
+    trees = [(x, y) for _a, x, y in mem.entities(tree_vptr)]
+    pos = mem.position(char)
+    if not trees or pos is None:
+        return {"ok": False, "why": "no tree or no character"}
+    out: dict = {"start": pos, "trees_seen": len(trees)}
+
+    def nearest(p):
+        return min(trees, key=lambda t: (t[0] - p[0]) ** 2 + (t[1] - p[1]) ** 2)
+
+    t0 = time.monotonic()
+    walking = None
+    last, last_t = pos, time.monotonic()
+    while time.monotonic() - t0 < 30:
+        p = mem.position(char)
+        tx, ty = nearest(p)
+        dx, dy = tx - p[0], ty - p[1]
+        if dx * dx + dy * dy < 2.5**2:
+            break
+        if abs(p[0] - last[0]) + abs(p[1] - last[1]) > 0.05:
+            last, last_t = p, time.monotonic()
+        elif walking and time.monotonic() - last_t > 1.0:
+            break  # blocked (by other trees): try to mine from here
+        vec = walk_vector(dx, dy)
+        if walking is None or abs(vec[0] - walking[0]) + abs(vec[1] - walking[1]) > 0.2:
+            client.act(P.ACTION["StartWalking"], vec)
+            walking = vec
+        time.sleep(0.05)
+    client.act(P.ACTION["StopWalking"])
+    time.sleep(0.3)
+    p = mem.position(char)
+    tx, ty = nearest(p)
+    out.update(
+        reached=p,
+        tree=(tx, ty),
+        walk_s=round(time.monotonic() - t0, 2),
+        distance=round(((tx - p[0]) ** 2 + (ty - p[1]) ** 2) ** 0.5, 2),
+    )
+    wood = prototype_ids(mem, SYM_ITEM_INDEX)["wood"]
+    inv0 = character_inventory(mem, char)
+    client.act(
+        P.ACTION["SelectedEntityChanged"], (round(tx * FIXED_SCALE), round(ty * FIXED_SCALE))
+    )
+    client.act(P.ACTION["BeginMining"])
+    t1 = time.monotonic()
+    inv1 = inv0
+    while time.monotonic() - t1 < 10:
+        time.sleep(0.25)
+        inv1 = character_inventory(mem, char)
+        if inv1.get(wood, 0) > inv0.get(wood, 0):
+            break
+    client.act(P.ACTION["StopMining"])
+    out["wood"] = [inv0.get(wood, 0), inv1.get(wood, 0)]
+    out["mine_s"] = round(time.monotonic() - t1, 2)
+    out["tree_gone"] = all(abs(x - tx) + abs(y - ty) > 0.01 for _a, x, y in mem.entities(tree_vptr))
+    out["ok"] = inv1.get(wood, 0) > inv0.get(wood, 0)
+    return out
+
+
+def _probe(args, client: NetClient, server: PristineServer, report: dict) -> int:
+    """One protocol experiment; the verdict is what the server did, not pass/fail."""
+    if args.probe_crc:
+        tick = client.last_server_tick or 0
+        client.act(P.ACTION["CheckCRC"], (0, tick))
+        report["probe"] = f"sent CheckCRC(crc=0, tick={tick})"
+    else:
+        client.stop_background()
+        t0 = time.monotonic()
+        time.sleep(args.probe_stall)
+        report["probe"] = f"no heartbeats for {time.monotonic() - t0:.1f} s"
+        client.start_background()
+    time.sleep(5.0)
+    report["disconnected_reason"] = client.disconnected_reason
+    report["latency_events"] = [t for t in client.trace if t[1] != "send"]
+    client.stop_background()
+    if client.disconnected_reason is None:
+        client.leave()
+    time.sleep(1.0)
+    server.stop()
+    report["server_log_tail"] = [
+        ln.strip()
+        for ln in server.log_text().splitlines()
+        if "Warning" in ln or "disconnect" in ln.lower() or "JOIN" in ln or "LEAVE" in ln
+    ][:20]
+    print(json.dumps(report, indent=1, default=str))
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -34,6 +140,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--stay", type=float, default=30.0)
     ap.add_argument("--walk", type=float, default=1.0)
     ap.add_argument("--name", default="netbot")
+    ap.add_argument(
+        "--probe-crc",
+        action="store_true",
+        help="after joining, send a CheckCRC action and report how the server reacts",
+    )
+    ap.add_argument(
+        "--probe-stall",
+        type=float,
+        default=0.0,
+        help="after joining, stop heartbeating for this many seconds, then resume",
+    )
     args = ap.parse_args(argv)
 
     report: dict = {"stay_s": args.stay, "walk_s": args.walk}
@@ -57,6 +174,8 @@ def main(argv: list[str] | None = None) -> int:
         if len(chars) != 1:
             raise RuntimeError(f"expected exactly one character after joining, found {chars}")
         addr = chars[0][0]
+        if args.probe_crc or args.probe_stall:
+            return _probe(args, client, server, report)
         t_stay = time.monotonic()
         positions = []
         while time.monotonic() - t_stay < args.stay and client.disconnected_reason is None:
@@ -86,6 +205,7 @@ def main(argv: list[str] | None = None) -> int:
             "dx_tiles": None if not (before and after) else round(after[0] - before[0], 4),
             "dy_tiles": None if not (before and after) else round(after[1] - before[1], 4),
         }
+        report["mine"] = mine_nearest_tree(client, mem, addr)
         report["our_actions_sent"] = [(t, a.name, a.data) for t, a in client.sent_actions]
         report["our_actions_echoed"] = [
             e for e in client.stats.echoed_actions if e[2] in ("StartWalking", "StopWalking")
@@ -139,7 +259,8 @@ def main(argv: list[str] | None = None) -> int:
     moved = report.get("walk", {}).get("dx_tiles")
     report["verdict"] = (
         "PASS"
-        if moved is not None
+        if report.get("mine", {}).get("ok")
+        and moved is not None
         and moved > 1.0
         and report["pristine"] is True
         and not report.get("disconnected_reason")
