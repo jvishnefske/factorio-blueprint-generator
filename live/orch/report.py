@@ -20,6 +20,7 @@ from pathlib import Path
 from live.orch import db as D
 
 KV_PID = "daemon_pid"
+KV_SLOTS = "slots"
 KV_HEARTBEAT = "heartbeat"
 KV_DRAIN = "drain"
 
@@ -107,9 +108,13 @@ def daemon_info(db: D.DB, slots_total: int | None, now: float | None = None) -> 
     except ValueError:
         hb_age = None
     used = len(db.runs(state=D.RUN_RUNNING))
+    running = pid is not None and _pid_alive(pid)
+    live_slots = db.get(KV_SLOTS)
+    if running and live_slots and live_slots.isdigit():
+        slots_total = int(live_slots)  # what the running daemon uses (daemon --slots)
     return {
         "pid": pid,
-        "running": pid is not None and _pid_alive(pid),
+        "running": running,
         "heartbeat_age": hb_age,
         "slots_used": used,
         "slots_total": slots_total,
