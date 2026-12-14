@@ -1,0 +1,1760 @@
+{
+  "mission": "speedrun-m3",
+  "complete": true,
+  "rocket_launched": false,
+  "rockets_launched": 0,
+  "total_steps": 211,
+  "verified_steps": 211,
+  "counts": {
+    "verified": 211
+  },
+  "milestones_reached": [
+    "M1",
+    "M2",
+    "M3"
+  ],
+  "furthest_milestone": "M3",
+  "milestone_ticks": {
+    "M1": 46016,
+    "M2": 125806,
+    "M3": 462812
+  },
+  "stopped_at": null,
+  "stop_reason": "",
+  "recoveries": [],
+  "sensor_relocks": 0,
+  "game_restarts": 0,
+  "wall_seconds": 925.3,
+  "game_ticks": 458216,
+  "last_tick": 462855,
+  "steps": [
+    {
+      "step": "m1-0001-walk",
+      "kind": "walk",
+      "status": "verified",
+      "attempts": 1,
+      "verdict": "pass",
+      "checks": [
+        {
+          "cond": {
+            "kind": "near",
+            "args": {
+              "x": 18.83,
+              "y": -41.05,
+              "tol": 1.5
+            }
+          },
+          "verdict": "pass",
+          "detail": "0.24 <= 1.5 from (18.83, -41.05)"
+        }
+      ],
+      "delta": {
+        "entities": {
+          "added": [
+            {
+              "name": "big-rock",
+              "x": 3.875,
+              "y": -47.3125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "big-rock",
+              "x": 5.0625,
+              "y": -56.5,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "big-rock",
+              "x": 5.25,
+              "y": -54.5,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "character",
+              "x": 19.0625,
+              "y": -40.9765625,
+              "direction": null,
+              "recipe": null,
+              "contents": {
+                "burner-mining-drill": 1,
+                "stone-furnace": 1,
+                "wood": 1
+              },
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-03",
+              "x": 4.0625,
+              "y": -58.75,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-03",
+              "x": 6.4375,
+              "y": -59.3125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 8.5,
+              "y": -60.625,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 9.75,
+              "y": -59.125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 10.125,
+              "y": -57.25,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 10.1875,
+              "y": -62.625,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 11.5625,
+              "y": -47.1875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 11.6875,
+              "y": -62.75,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 12.25,
+              "y": -54.5,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 13.3125,
+              "y": -62.4375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 13.875,
+              "y": -55.125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 14.625,
+              "y": -64.5625,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 15.25,
+              "y": -50.125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 15.375,
+              "y": -51.6875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 15.875,
+              "y": -46.5625,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 16.0,
+              "y": -54.1875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 17.1875,
+              "y": -52.9375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 18.5,
+              "y": -54.625,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 18.6875,
+              "y": -44.625,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 19.1875,
+              "y": -42.375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 20.125,
+              "y": -46.625,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 20.1875,
+              "y": -58.6875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 20.375,
+              "y": -63.6875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 21.4375,
+              "y": -59.0,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 21.4375,
+              "y": -52.125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 21.6875,
+              "y": -61.9375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 21.8125,
+              "y": -57.25,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 22.1875,
+              "y": -41.375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 22.9375,
+              "y": -61.75,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 23.0625,
+              "y": -52.75,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 23.75,
+              "y": -42.5,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 23.875,
+              "y": -57.875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 24.375,
+              "y": -60.6875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 25.0,
+              "y": -46.9375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 25.4375,
+              "y": -57.0,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 26.0,
+              "y": -62.0625,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 26.0,
+              "y": -43.125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 26.3125,
+              "y": -60.5,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 26.5625,
+              "y": -48.125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 27.3125,
+              "y": -58.3125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 27.875,
+              "y": -51.25,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 28.0625,
+              "y": -46.75,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 28.25,
+              "y": -56.4375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 28.4375,
+              "y": -42.3125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 28.75,
+              "y": -54.375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 28.8125,
+              "y": -48.5,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 29.0,
+              "y": -39.9375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 30.5,
+              "y": -52.4375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 31.4375,
+              "y": -59.4375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 31.5625,
+              "y": -57.6875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 31.625,
+              "y": -50.4375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 32.375,
+              "y": -41.6875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 33.0,
+              "y": -59.1875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 33.5625,
+              "y": -44.125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 33.875,
+              "y": -40.9375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 34.5625,
+              "y": -45.4375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 36.8125,
+              "y": -48.5,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 40.75,
+              "y": -39.875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 42.0625,
+              "y": -37.1875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 42.75,
+              "y": -39.625,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            }
+          ],
+          "removed": [
+            {
+              "name": "character",
+              "x": 0.7421875,
+              "y": 0.0,
+              "direction": null,
+              "recipe": null,
+              "contents": {
+                "burner-mining-drill": 1,
+                "stone-furnace": 1,
+                "wood": 1
+              },
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "crash-site-fire-flame",
+              "x": -11.890625,
+              "y": -3.60546875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "crash-site-spaceship",
+              "x": -5.0,
+              "y": -6.0,
+              "direction": null,
+              "recipe": null,
+              "contents": {
+                "firearm-magazine": 8
+              },
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "crash-site-spaceship-wreck-medium-2",
+              "x": -14.9609375,
+              "y": -3.56640625,
+              "direction": null,
+              "recipe": null,
+              "contents": {
+                "iron-plate": 1
+              },
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "crash-site-spaceship-wreck-medium-3",
+              "x": -18.0859375,
+              "y": 0.015625,
+              "direction": null,
+              "recipe": null,
+              "contents": {
+                "iron-plate": 2
+              },
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "crash-site-spaceship-wreck-small-5",
+              "x": -20.2578125,
+              "y": -1.96484375,
+              "direction": 0,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "crash-site-spaceship-wreck-small-6",
+              "x": -18.6171875,
+              "y": -2.8359375,
+              "direction": 0,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            }
+          ]
+        }
+      },
+      "duration": 13.65,
+      "detail": "at (19.06, -40.98)",
+      "milestone": "M1"
+    },
+    {
+      "step": "m1-0002-chop",
+      "kind": "mine",
+      "status": "verified",
+      "attempts": 1,
+      "verdict": "pass",
+      "checks": [
+        {
+          "cond": {
+            "kind": "no_entity_at",
+            "args": {
+              "x": 19.5,
+              "y": -42.5,
+              "tol": 0.45,
+              "name": "tree-01"
+            }
+          },
+          "verdict": "pass",
+          "detail": "nothing within 0.45 of (19.5, -42.5)"
+        },
+        {
+          "cond": {
+            "kind": "item_delta",
+            "args": {
+              "item": "wood",
+              "at_least": 1
+            }
+          },
+          "verdict": "pass",
+          "detail": "wood delta +4"
+        }
+      ],
+      "delta": {
+        "inventory": {
+          "wood": 4
+        },
+        "entities": {
+          "added": [
+            {
+              "name": "tree-07-stump",
+              "x": 19.1875,
+              "y": -42.375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            }
+          ],
+          "removed": [
+            {
+              "name": "tree-07",
+              "x": 19.1875,
+              "y": -42.375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            }
+          ]
+        }
+      },
+      "duration": 8.3,
+      "detail": "mined out at (661, 287)",
+      "milestone": "M1"
+    },
+    {
+      "step": "m1-0003-craft",
+      "kind": "craft",
+      "status": "verified",
+      "attempts": 1,
+      "verdict": "pass",
+      "checks": [
+        {
+          "cond": {
+            "kind": "item_delta",
+            "args": {
+              "item": "wooden-chest",
+              "at_least": 1
+            }
+          },
+          "verdict": "pass",
+          "detail": "wooden-chest delta +1"
+        },
+        {
+          "cond": {
+            "kind": "has_item",
+            "args": {
+              "item": "wooden-chest",
+              "at_least": 1
+            }
+          },
+          "verdict": "pass",
+          "detail": "wooden-chest=1>=1"
+        }
+      ],
+      "delta": {
+        "inventory": {
+          "wood": -2,
+          "wooden-chest": 1
+        }
+      },
+      "duration": 51.033,
+      "detail": "crafted 1x wooden-chest (1 crafts)",
+      "milestone": "M1"
+    },
+    {
+      "step": "m1-0004-walk",
+      "kind": "walk",
+      "status": "verified",
+      "attempts": 1,
+      "verdict": "pass",
+      "checks": [
+        {
+          "cond": {
+            "kind": "near",
+            "args": {
+              "x": 5.55,
+              "y": 1.16,
+              "tol": 1.0
+            }
+          },
+          "verdict": "pass",
+          "detail": "0.30 <= 1.0 from (5.55, 1.16)"
+        }
+      ],
+      "delta": {
+        "entities": {
+          "added": [
+            {
+              "name": "character",
+              "x": 5.3515625,
+              "y": 0.9375,
+              "direction": null,
+              "recipe": null,
+              "contents": {
+                "wooden-chest": 1,
+                "burner-mining-drill": 1,
+                "stone-furnace": 1,
+                "wood": 3
+              },
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "crash-site-spaceship",
+              "x": -5.0,
+              "y": -6.0,
+              "direction": null,
+              "recipe": null,
+              "contents": {
+                "firearm-magazine": 8
+              },
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "crash-site-spaceship-wreck-medium-2",
+              "x": -14.9609375,
+              "y": -3.56640625,
+              "direction": null,
+              "recipe": null,
+              "contents": {
+                "iron-plate": 1
+              },
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "crash-site-spaceship-wreck-medium-3",
+              "x": -18.0859375,
+              "y": 0.015625,
+              "direction": null,
+              "recipe": null,
+              "contents": {
+                "iron-plate": 2
+              },
+              "fuel": {},
+              "status": null
+            }
+          ],
+          "removed": [
+            {
+              "name": "big-rock",
+              "x": 3.875,
+              "y": -47.3125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "big-rock",
+              "x": 5.0625,
+              "y": -56.5,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "big-rock",
+              "x": 5.25,
+              "y": -54.5,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "character",
+              "x": 19.0625,
+              "y": -40.9765625,
+              "direction": null,
+              "recipe": null,
+              "contents": {
+                "wooden-chest": 1,
+                "burner-mining-drill": 1,
+                "stone-furnace": 1,
+                "wood": 3
+              },
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-03",
+              "x": 4.0625,
+              "y": -58.75,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-03",
+              "x": 6.4375,
+              "y": -59.3125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 8.5,
+              "y": -60.625,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 9.75,
+              "y": -59.125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 10.125,
+              "y": -57.25,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 10.1875,
+              "y": -62.625,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 11.5625,
+              "y": -47.1875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 11.6875,
+              "y": -62.75,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 12.25,
+              "y": -54.5,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 13.3125,
+              "y": -62.4375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 13.875,
+              "y": -55.125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 14.625,
+              "y": -64.5625,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 15.25,
+              "y": -50.125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 15.375,
+              "y": -51.6875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 15.875,
+              "y": -46.5625,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 16.0,
+              "y": -54.1875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 17.1875,
+              "y": -52.9375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 18.5,
+              "y": -54.625,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 18.6875,
+              "y": -44.625,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 20.125,
+              "y": -46.625,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 20.1875,
+              "y": -58.6875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 20.375,
+              "y": -63.6875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 21.4375,
+              "y": -59.0,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 21.4375,
+              "y": -52.125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 21.6875,
+              "y": -61.9375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 21.8125,
+              "y": -57.25,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 22.1875,
+              "y": -41.375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 22.9375,
+              "y": -61.75,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 23.0625,
+              "y": -52.75,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 23.75,
+              "y": -42.5,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 23.875,
+              "y": -57.875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 24.375,
+              "y": -60.6875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 25.0,
+              "y": -46.9375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 25.4375,
+              "y": -57.0,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 26.0,
+              "y": -62.0625,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 26.0,
+              "y": -43.125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 26.3125,
+              "y": -60.5,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 26.5625,
+              "y": -48.125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 27.3125,
+              "y": -58.3125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 27.875,
+              "y": -51.25,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 28.0625,
+              "y": -46.75,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 28.25,
+              "y": -56.4375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 28.4375,
+              "y": -42.3125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 28.75,
+              "y": -54.375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 28.8125,
+              "y": -48.5,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 29.0,
+              "y": -39.9375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 30.5,
+              "y": -52.4375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 31.4375,
+              "y": -59.4375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 31.5625,
+              "y": -57.6875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 31.625,
+              "y": -50.4375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 32.375,
+              "y": -41.6875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 33.0,
+              "y": -59.1875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 33.5625,
+              "y": -44.125,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 33.875,
+              "y": -40.9375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 34.5625,
+              "y": -45.4375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 36.8125,
+              "y": -48.5,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 40.75,
+              "y": -39.875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 42.0625,
+              "y": -37.1875,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07",
+              "x": 42.75,
+              "y": -39.625,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            },
+            {
+              "name": "tree-07-stump",
+              "x": 19.1875,
+              "y": -42.375,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            }
+          ]
+        }
+      },
+      "duration": 77.917,
+      "detail": "at (5.35, 0.94)",
+      "milestone": "M1"
+    },
+    {
+      "step": "m1-0005-place",
+      "kind": "place",
+      "status": "verified",
+      "attempts": 1,
+      "verdict": "pass",
+      "checks": [
+        {
+          "cond": {
+            "kind": "entity_at",
+            "args": {
+              "name": "wooden-chest",
+              "x": 4.5,
+              "y": 4.5,
+              "tol": 0.6
+            }
+          },
+          "verdict": "pass",
+          "detail": "wooden-chest at (4.5, 4.5)"
+        },
+        {
+          "cond": {
+            "kind": "item_delta",
+            "args": {
+              "item": "wooden-chest",
+              "at_most": -1
+            }
+          },
+          "verdict": "pass",
+          "detail": "wooden-chest delta -1"
+        }
+      ],
+      "delta": {
+        "inventory": {
+          "wooden-chest": -1
+        },
+        "entities": {
+          "added": [
+            {
+              "name": "wooden-chest",
+              "x": 4.5,
+              "y": 4.5,
+              "direction": null,
+              "recipe": null,
+              "contents": {},
+              "fuel": {},
+              "status": null
+            }
+          ]
+        }
+      },
+      "duration": 44.283,
+      "detail": "clicked (599, 531) for wooden-chest at (4.5, 4.5)",
+      "milestone": "M1"
+    }
+  ],
+  "git_commit": null,
+  "git_dirty": false,
+  "seed": 424242,
+  "through": "M3",
+  "argv": [
+    "live/speedrun.py",
+    "--through",
+    "M3",
+    "--fast",
+    "10"
+  ],
+  "plan": {
+    "asked_through": "M3",
+    "planned_through": "M3",
+    "plan_shortfall": null
+  },
+  "workdir": "/home/j/.hermes/cache/scratch/fbot/runs/run-20261212-202530",
+  "game_state": {
+    "source": "newest autosave, read through the oracle on a copy",
+    "ticks": 461226,
+    "researched": [
+      "automation",
+      "automation-science-pack",
+      "electric-mining-drill",
+      "electronics",
+      "steam-power"
+    ],
+    "researching": null,
+    "rockets_launched": 0,
+    "finished": false
+  },
+  "game_boots": 1,
+  "gui_state_source": "memory",
+  "vision_check": {
+    "enabled": false,
+    "reason": "vision check is off"
+  },
+  "clock": {
+    "speed": 10.0,
+    "game_s": 8428.919,
+    "frozen_s": 94.64086583000608
+  },
+  "fast": 10,
+  "pristine": false,
+  "fast_mode": {
+    "command": "/c game.speed=10",
+    "commands_sent": 80,
+    "slowdowns": 39,
+    "ups_before": 60.0,
+    "achieved_ups": 595.0,
+    "target_ups": 600,
+    "boots": [
+      {
+        "ups_before": 60.0,
+        "ups": 595.0,
+        "sent": 2
+      }
+    ]
+  },
+  "video": {
+    "dir": "/home/j/Videos/factorio-speedrun/run-20261212-202530",
+    "error": null,
+    "parts": [
+      {
+        "ok": true,
+        "path": "/home/j/Videos/factorio-speedrun/run-20261212-202530/run.mp4",
+        "codec": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 1280,
+        "height": 720,
+        "frames": 10074,
+        "duration_s": 1007.4,
+        "bytes": 84847875,
+        "error": null
+      }
+    ],
+    "capture": {
+      "frames": 10074,
+      "dropped": 0,
+      "exit": 0
+    }
+  }
+}

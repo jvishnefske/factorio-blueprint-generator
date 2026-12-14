@@ -1,0 +1,22 @@
+20:44:25 [speedrun] run directory /home/j/.hermes/cache/scratch/fbot/runs/run-20261212-204425
+20:44:25 [speedrun] progress log /home/j/.hermes/cache/scratch/fbot/runs/run-20261212-204425/run.log, report /home/j/.hermes/cache/scratch/fbot/runs/run-20261212-204425/report.json
+20:44:26 [speedrun] reading the map through the oracle (on a copy of the save)
+20:44:29 [video] recording to /home/j/Videos/factorio-speedrun/run-20261212-204425/run.mp4 (10 fps)
+20:44:29 [rig] booting the game on :97 from game-save.zip
+20:45:20 [state] parsing symtab of /nix/store/abpw0vjyakaln493j027lqhjp5r3scwq-factorio-space-age-2.0.77/bin/.factorio-wrapped
+20:45:21 [hw] exec breakpoint @ 0x56fbc7292f90 armed on 91 threads
+20:45:22 [hw] exec breakpoint @ 0x56fbc7e1bf00 armed on 91 threads
+20:45:27 [rig] pose from the character entity: (0.59375, 0.0)
+20:45:53 [gui] GUI state comes from memory (self-test passed: none -> controller -> none)
+20:45:53 [speedrun] starting inventory, from memory: {'burner-mining-drill': 1, 'stone-furnace': 1, 'wood': 1}
+20:45:53 [speedrun] compiling the run through M3 (minutes for M10)
+21:32:01 [progress] M3 210/211 steps verified (99.5%), 0 recoveries, tick 165818
+21:32:01 [engine] m3-0211-checkpoint checkpoint(name='m3-first-research')
+21:32:02 [progress] MILESTONE M3 REACHED (all its steps verified), tick 165851
+21:32:02 [progress] M3 211/211 steps verified (100.0%), 0 recoveries, tick 165851
+21:32:02 [engine] speedrun-m3: 211 verified, 0 failed, 0 unverified, 0 blocked, 0 skipped
+21:32:02 [supervisor] speedrun-m3: 211/211 steps verified, furthest milestone M3, 0 recoveries, rocket launched: no
+21:32:02 [speedrun] speedrun-m3: 211/211 steps verified, furthest milestone M3, 0 recoveries, rocket launched: no
+21:32:03 [speedrun] pristine: no console commands in the logs, vanilla + DLC only
+21:32:04 [video] /home/j/Videos/factorio-speedrun/run-20261212-204425/run.mp4: h264 1280x720, 28534 frames, 2853.4 s, 209.3 MB
+21:32:04 [speedrun] report written to /home/j/.hermes/cache/scratch/fbot/runs/run-20261212-204425/report.json
