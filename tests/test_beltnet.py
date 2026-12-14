@@ -282,6 +282,12 @@ def test_m5_red_packs_ride_a_belt_from_the_assemblers_to_the_lab_chest(m5):
         # The tapped packs come on belts of their own: they cannot jam the red one.
         assert sum(1 for link in links if link.net == red_net) == 1
         assert len({link.net for link in links}) == len(links)
+    # No tap may put anything on the red belt (a tap there jammed it, m8-7281).
+    taps = [e for e in world.entities if e.belted and e.connected]
+    assert len(taps) == 4  # iron, copper into red science; green, blue into the labs
+    for tap in taps:
+        for link in net.feeds[id(tap)]:
+            assert link.net != red_net
 
 
 def test_m5_belted_machines_are_powered_by_poles_wired_to_the_plant(m5):
