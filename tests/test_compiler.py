@@ -909,3 +909,53 @@ def test_a_chop_aims_at_the_tree_when_its_tile_centre_misses_the_tree():
     assert "nothing to mine" in world.do_mine(miss)
     hit = Step(id="b", kind="mine", params={"x": -30.6875, "y": -43.0, "tol": 0.45})
     assert "mined" in world.do_mine(hit) and world.inventory.get("wood", 0) == 4
+
+
+def test_a_chop_aims_clear_of_the_tree_drawn_in_front_of_it():
+    """Live m5-0724-chop (run-20261214-090852, frame 41:10): the cursor on the
+    trunk of the tree-04 at (116.94, -11.31) was inside the selection box of
+    the tree-04 in front of it at (116.375, -9.625) (a tree's box reaches 2.2
+    tiles above its trunk). The game selected that one (out of reach), 3 x
+    90 s of mining got no wood, and the check (no *tree-01* there) passed
+    because the map dump names no tree."""
+
+    def tree(x, y):
+        return {
+            "x": x,
+            "y": y,
+            "x0": x - 0.3984,
+            "y0": y - 0.3984,
+            "x1": x + 0.3984,
+            "y1": y + 0.3984,
+        }
+
+    db = {"trees": [tree(116.9375, -11.3125), tree(116.375, -9.625)]}
+    terrain = SimMap.from_oracle(db)
+    back, front = (116, -12), (116, -10)
+    ax, ay = terrain.aim(back)
+    # Inside its own selection box, clear of the front tree's by the margin.
+    assert 116.9375 - 0.9 < ax < 116.9375 + 0.9 and -11.3125 - 2.2 < ay < -11.3125 + 0.6
+    assert not (116.375 - 1.05 <= ax <= 116.375 + 1.05 and -9.625 - 2.35 <= ay <= -9.625 + 0.75)
+    assert terrain.selected((ax, ay)) == back
+    assert terrain.selected((116.9375, -11.3125)) == front  # what the old aim hit
+    assert terrain.aim(front) == (116.5, -9.5)  # its tile centre, as live m5-0728 mined it
+
+    comp = co.Compiler(terrain=terrain, gd=GD)
+    comp.pos = (117.4, -13.1)
+    comp.chop_wood(4)
+    (chop,) = [s for s in comp.steps if s.kind == "mine"]
+    assert (chop.params["tx"], chop.params["ty"]) == (116.9375, -11.3125)
+    assert (chop.params["x"], chop.params["y"]) == (ax, ay)
+    gone = chop.expect[0]
+    assert gone.kind == "no_entity_at" and "name" not in gone.args
+    assert (gone.args["x"], gone.args["y"]) == (116.9375, -11.3125)
+
+    # The simulator refuses what the game refused, and mines the new aim.
+    world = SimWorld(gd=GD, sim_map=SimMap.from_oracle(db))
+    world.x, world.y = 117.4, -13.1
+    old = Step(id="a", kind="mine", params={"x": 116.9375, "y": -11.3125, "tol": 0.45})
+    assert "is selected there" in world.do_mine(old)
+    assert world.inventory.get("wood", 0) == 0
+    new = Step(id="b", kind="mine", params=dict(chop.params))
+    assert "mined" in world.do_mine(new) and world.inventory.get("wood", 0) == 4
+    assert back not in world.map.trees and front in world.map.trees
