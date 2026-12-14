@@ -60,11 +60,14 @@ a generator. M5's red science and labs are built this way (`Config.belt_logistic
 the red packs ride a belt routed by `live/beltroute.py` from the assemblers'
 output lane along a row of 12 labs into a chest, which is what the M5 wait and
 checkpoint read, and every belted module's poles are chained to the plant
-(`Compiler._wire_chain`). What still comes off the pool is marked: a *tap* (a
-chest on the bus filtered to the item, plus an inserter onto the lane) feeds
-the red assemblers' plates and the labs' later packs, and each tap is a layout
-gap. Live, a tap is a chest nobody fills yet; routing the smelters and drills
-into those lanes is the next step.
+(`Compiler._wire_chain`). Red science's plates come by belt too (C3b): each
+plate lane has its own belted stone-furnace column sized for red science alone
+(`smelting-*-red`), whose ore and coal lanes are fed by columns of electric
+drills (`SiteBook.drill_column`, `Compiler.belted_feed`); a belted burner's
+inserters load its fuel slot off the belt. What still comes off the pool is
+marked: a *tap* (a chest on the bus filtered to the item, plus an inserter onto
+the lane) feeds the labs' later packs (green, blue), and each tap is a layout
+gap. Live, a tap is a chest nobody fills.
 Its clock is calibrated against live runs (`live/CALIBRATION.md`,
 `speedrun.py sim --calibrated`): as it stands it is about 27 % short of the
 game at M3 because it leaves out the bot's per-action GUI time. A connected
