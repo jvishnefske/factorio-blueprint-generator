@@ -222,6 +222,16 @@ class LiveRig:
         self.boots += 1
         self.xi = XInput(self.session.display)
 
+        # Post-boot chunk generation makes the first seconds bursty, and the tick
+        # scan below breaks its rate band if it runs inside them. Waiting for the
+        # tick to be steady AFTER the scan (an earlier version of this change)
+        # let the scan lock a wrong counter in 1 of 3 live boots (tick=86, 6 UPS,
+        # then "game speed 10 not reached"), so the settle stays before it, fixed.
+        # Making it reactive needs a signal that exists before the tick is found.
+        t0 = time.monotonic()
+        timed_sleep("rig.boot.settle", POST_BOOT_SETTLE_S, sleep=time.sleep)
+        _phase("settle", time.monotonic() - t0)
+
         t0 = time.monotonic()
         self.session.close_guis()
         self.state = State.attach(
@@ -245,19 +255,6 @@ class LiveRig:
             self.session, prepare=self.session.close_guis, log=self.log, speed=self.speed
         )
         _phase("tick acquire", time.monotonic() - t0)
-
-        # Post-boot chunk generation settles once the tick counter runs at
-        # >= 0.8x nominal UPS over 0.5 s wall time (8 s upper-bound fallback).
-        t0 = time.monotonic()
-        wait_tick_steady(
-            self.tick,
-            speed=self.speed,
-            alive=self.alive,
-            clock=time.monotonic,
-            sleep=time.sleep,
-            log=self.log,
-        )
-        _phase("settle", time.monotonic() - t0)
 
         self.state.tick = self.tick
         self.suite = SensorSuite(
