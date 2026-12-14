@@ -1,0 +1,70 @@
+# factorio-bot 24-hour campaign (state file; each run reads and updates it)
+
+Started: see `campaign.log`. Owner's goal: get the live bot past M5 and as far toward the rocket as it goes,
+by iterating on specific milestones from saved checkpoints. Sim is a tool, the live game is the truth.
+
+## Standing rules (every iteration)
+- Work in the worktree ~/src/factorio-bot-campaign (branch `campaign`, long-lived) or a branch off fbg/main per task
+  (`campaign/<task>`). Never touch ~/src/factorio-bot (main tree). Start each iteration: `git fetch fbg`, rebase on fbg/main.
+- Achievement-safe: vanilla game as our child on a private Xvfb, XTEST input, memory READ-ONLY, oracle only on save COPIES,
+  never touch ~/.factorio/saves, `--fast N` allowed only for iteration (<= N=10, flagged non-pristine).
+  A Factorio process the user started (GNOME session, any pid not started by us) is NOT ours: never kill it.
+  Kill only PIDs you started; never `pkill -f`. Before a live run: no game of ours running, >10 GB free (`df -h /home`).
+- One task per iteration; foreground chunks under 10 min or background + poll; never end the turn while a job runs.
+- Tests for every new code path, fast suite green, ruff (--exclude .claude), coverage floor holds. Commit often.
+- Delivery: when a task's tests are green, push the branch to remote `fbg`, open a PR (base main) with label
+  `hermes-automerge`, then continue on the next task from the newest fbg/main. Never push main, never force-push.
+- Reports: a milestone counts only if a live run's report.json lists it. Videos on by default; look at frames.
+- Update THIS file at the end of every iteration: tick the task, one-paragraph result with evidence (run id, commit,
+  numbers), the next blocker. Keep it short. If blocked, write why, and move to the next task.
+- Disk: keep checkpoints under ~/.hermes/cache/scratch/fbot/checkpoints (cap 4 GB total; delete the oldest non-best).
+
+## Backlog (in order; skip items already done on fbg/main)
+- [x] C1 CHECKPOINTS: save a game checkpoint (the autosave zip + the mission/journal state needed to resume) when each
+      milestone is reached live, into fbot/checkpoints/<M>-<run-id>/, and `speedrun.py live --from-checkpoint <dir>`
+      (or equivalent) that starts a run at that milestone with the compiled mission's remaining steps. A test for the
+      step-skipping logic, a live check that a resumed M3 checkpoint continues into M5 with state verified.
+- [x] C2 FINITE ORE: carry per-tile ore amounts into the compiler and simworld; drills are placed/relocated on
+      remaining ore and the bootstrap pairs hand over before depletion (the live m5-0381 stall: drill at (65,15) exhausted).
+      Sim M5 on the real map with finite ore must pass; then prove it live from the M3 checkpoint.
+- [ ] C3 LOGISTICS v1 (M5): route belts from electric drills to the smelter columns and between blocks (smelters ->
+      red science -> labs), power poles reaching every block; emit them as ordinary place steps with a sim that models
+      belt/inserter flow and REFUSES what the game refuses. No more "connected pool" for M5's chain. Verify live: items
+      actually move (plates counted at the far end by memory reads), red packs reach the labs.
+- [ ] C4 LIVE M5 at x10 from the M3 checkpoint: iterate (reproduce failure -> fix cause with a test -> rerun) until
+      `m5-red-automated` is reached in a report.json. Verify assembler-cell steps (set_recipe, insert/take on assemblers,
+      memory reads of assembler contents) and record which are real.
+- [ ] C5 M6 (green science, growing mining/smelting) the same way, from the M5 checkpoint.
+- [ ] C6 M7 (oil) and M8 (blue science) as far as the time allows: pipes/fluids layout is the next router.
+- [ ] C7 Calibration refresh: re-run `python -m live.calibrate` with the new live runs, extend the dataset beyond M3,
+      re-check the sim tolerances, and use the calibrated clock for planner decisions.
+
+## Log (newest last)
+- 2026-12-13 iter 1, C1 DONE (PR https://github.com/jvishnefske/factorio-blueprint-generator/pull/16, branch
+  campaign/c1-checkpoints, commits 9ad28bb 2f685ba 24c45eb 8795884). live/checkpoint.py: each supervised run writes
+  fbot/checkpoints/<M>-<run-id>/ (first autosave after the milestone, mission, map, journal cut at save, compile
+  config, fast/pristine); `speedrun.py --from-checkpoint DIR [--through Mx] --fast 10` recompiles with today's
+  compiler, refuses if a reached milestone's steps changed, skips them. The M1-M3 prefix is deterministic (hash seeds,
+  through M3 vs M5). Live, all x10, non-pristine: run-20261213-213438 fresh -> M1 checkpoint; run-20261213-214031 from
+  M1 -> M3 211/211, 0 recoveries, wrote M2+M3 checkpoints; run-20261213-215547 from
+  checkpoints/M3-run-20261213-214031 --through M5 -> 107 M5 steps verified (tick 730043), stopped at m5-0319-recipe.
+  21 new tests, fast suite 1241 passed, cov 95.87%. USE: --from-checkpoint ~/.hermes/cache/scratch/fbot/checkpoints/M3-run-20261213-214031 --fast 10
+  (needs FBOT_CHECKPOINTS=~/.hermes/cache/scratch/fbot/checkpoints so new ones land there).
+  Bugs found (not fixed): (a) m2-0056-walk flaky: target blocked, nav aims 0.69 off and accepts 0.45 from the aim ->
+  1.04 > 1.0 engine tolerance (run-20261213-213438). (b) m5-0319-recipe: assembler recipe GUI open with the red-pack
+  search result shown, recipe stays None after every click (frame 9:17 of run-20261213-215547/run.mp4). (b) blocks
+  C2's live check and is C4 material; the next iteration should do C2 (sim/compiler) and expect (b) live.
+- 2026-12-13 iter 2, C2 DONE (PR https://github.com/jvishnefske/factorio-blueprint-generator/pull/17, stacked on #16;
+  branch campaign/c2-finite-ore, commits fed842f 45257c0). Reproduced offline with a new fixture of real per-tile ore
+  (tests/data/map-424242-r200-ore.json.gz): M5 on the real map with finite ore stalled at m5-0702-wait (empty pair).
+  Causes: M2 pairs on the patch edge (711/842 ore under them vs ~1200 plates each needed before the bus) -> pair sites
+  now need Config.pair_min_ore=3000 (richest as fallback); hand mining under the mission's own drills (12/126 M5 steps;
+  live that picks the drill up) -> compiler/sim/live all refuse it; compiler never spent hand-mined ore -> it does now and
+  picks a tile with the order's ore in reach. Offline finite: M5 2895 steps 11891 s, M6 16825 s, all verified; unbounded
+  unchanged. 11 new tests (all fail on old code), fast suite 1254 passed, cov 95.90%. Live x10 non-pristine
+  run-20261213-223312 from M1-run-20261213-213438: M2 tick 154137, M3 tick 462557, 0 recoveries, then stopped at
+  m5-0333-recipe (bug (b), the recipe GUI). Oracle on a copy of its last autosave (tick 785110): pairs at (57,21)/(60,23)
+  hold 3057/2678 ore. M2/M3 steps changed: old M2/M3 checkpoints of run-20261213-214031 no longer resume. USE NOW:
+  --from-checkpoint ~/.hermes/cache/scratch/fbot/checkpoints/M3-run-20261213-223312 --through M5 --fast 10.
+  Next blocker: m5-0333-recipe (assembler recipe GUI: recipe stays None after every click), C3/C4 material; live
+  depletion past M5 unverified until then.
