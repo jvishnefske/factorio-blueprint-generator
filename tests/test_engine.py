@@ -344,3 +344,32 @@ def test_recover_failure_does_not_kill_the_run():
     )
     assert report.ok
     assert any("recover raised" in line for line in logs)
+
+
+class TickingBackend(FakeBackend):
+    """A backend whose clock advances 10 ticks per look, like a live game."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.tick = 100
+
+    def observe(self) -> m.WorldView:
+        view = super().observe()
+        self.tick += 10
+        view.tick = self.tick
+        return view
+
+
+def test_the_journal_records_the_game_ticks_at_the_first_and_last_look(tmp_path):
+    backend = TickingBackend(inventory={"stone": 5}, script=[{"stone": -5, "stone-furnace": 1}])
+    journal = tmp_path / "journal.jsonl"
+    res = eng.Engine(backend, journal=journal, log=lambda *_: None).run_step(craft_step())
+    assert (res.tick0, res.tick1) == (110, 120)
+    entry = json.loads(journal.read_text())
+    assert (entry["tick0"], entry["tick1"]) == (110, 120)
+
+
+def test_a_backend_without_a_tick_leaves_the_tick_keys_out():
+    backend = FakeBackend(inventory={"stone": 5}, script=[{"stone": -5, "stone-furnace": 1}])
+    res = eng.Engine(backend, log=lambda *_: None).run_step(craft_step())
+    assert "tick0" not in res.as_dict() and "tick1" not in res.as_dict()
