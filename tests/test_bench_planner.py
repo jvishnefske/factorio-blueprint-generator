@@ -89,3 +89,8 @@ def test_parse_ore_and_finite_terrain():
 
     terrain = speedrun.load_terrain(Args())
     assert terrain.amount((28, -4)) == 900
+
+
+def test_the_sim_command_can_ask_for_calibrated_timings(tmp_path):
+    assert "--calibrated" in bench.sim_command("lp", "M5", tmp_path / "r.json", None, True)
+    assert "--calibrated" not in bench.sim_command("lp", "M5", tmp_path / "r.json", None)

@@ -630,9 +630,13 @@ class PlannedCompiler(co.Compiler):
         for name in wanted[:3]:
             getattr(self, f"milestone_{name.lower()}")()
         self.build_plan = None
+        self.plan_starts_after: str | None = None
         if len(wanted) > 3:
             self._plan = plan
             self.m5_head()
+            # The MILP's clock starts here: its goal times are seconds after this
+            # step (live/calibrate.lp_forecast puts them on the run's clock).
+            self.plan_starts_after = self.steps[-1].id if self.steps else None
             ref = co.Compiler(terrain=self._source_terrain, gd=self.gd, config=self.cfg)
             mark_milestones(ref)
             ref.compile(through="M10")
@@ -658,6 +662,7 @@ class PlannedCompiler(co.Compiler):
                 "milestones": wanted,
                 "layout_gaps": sorted(set(self.layout_gaps)),
                 "build_plan": None if self.build_plan is None else self.build_plan.as_dict(),
+                "plan_starts_after": self.plan_starts_after,
                 "hand_craft": {"hand_seconds": round(self.hand_seconds, 1)},
                 "modules": [mod.as_dict() for mod in self.modules],
                 "notes": self.notes,

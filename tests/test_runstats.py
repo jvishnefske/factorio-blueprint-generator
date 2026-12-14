@@ -42,3 +42,17 @@ def test_the_sim_command_reports_the_stats(tmp_path):
     stats = json.loads(report.read_text())["stats"]
     assert stats["milestone_end_s"]["M1"] > 0
     assert stats["walk_s"] > 0 and stats["hand_craft_s"] > 0
+
+
+def test_the_calibrated_sim_command_takes_longer_than_the_idealised_one(tmp_path):
+    plain, tuned = tmp_path / "p.json", tmp_path / "c.json"
+    assert speedrun.main(["sim", "--through", "M1", "--report", str(plain)]) == 0
+    assert speedrun.main(["sim", "--through", "M1", "--report", str(tuned), "--calibrated"]) == 0
+    fast = tmp_path / "f.json"
+    argv = ["sim", "--through", "M1", "--report", str(fast), "--calibrated", "--speed", "10"]
+    assert speedrun.main(argv) == 0
+
+    def m1(path):
+        return json.loads(path.read_text())["stats"]["milestone_end_s"]["M1"]
+
+    assert m1(plain) < m1(tuned) < m1(fast)

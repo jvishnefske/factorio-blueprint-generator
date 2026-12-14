@@ -20,7 +20,9 @@ ROOT = Path(__file__).resolve().parent.parent
 PLANNERS = ("default", "lp")
 
 
-def sim_command(planner: str, through: str, report: Path, ore: str | None) -> list[str]:
+def sim_command(
+    planner: str, through: str, report: Path, ore: str | None, calibrated: bool = False
+) -> list[str]:
     cmd = [
         sys.executable,
         str(ROOT / "live" / "speedrun.py"),
@@ -34,6 +36,8 @@ def sim_command(planner: str, through: str, report: Path, ore: str | None) -> li
     ]
     if ore:
         cmd += ["--ore", ore]
+    if calibrated:
+        cmd += ["--calibrated"]
     return cmd
 
 
@@ -99,6 +103,9 @@ def main(argv=None) -> int:
     ap.add_argument("--through", default="M10")
     ap.add_argument("--out", default="/tmp/fbot-bench-planner")
     ap.add_argument("--ore", help="finite ore on the model map, e.g. iron-ore=600,copper-ore=600")
+    ap.add_argument(
+        "--calibrated", action="store_true", help="live-calibrated timings (live/CALIBRATION.md)"
+    )
     args = ap.parse_args(argv)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -108,7 +115,7 @@ def main(argv=None) -> int:
         log = (out / f"{planner}.log").open("w")
         procs[planner] = (
             subprocess.Popen(
-                sim_command(planner, args.through, report, args.ore),
+                sim_command(planner, args.through, report, args.ore, args.calibrated),
                 stdout=log,
                 stderr=subprocess.STDOUT,
             ),

@@ -220,6 +220,9 @@ class Engine:
         handler = getattr(self.backend, f"do_{step.kind}", None)
         if handler is None:
             raise BackendError(f"backend cannot perform {step.kind!r}")
+        prepare = getattr(self.backend, "prepare", None)
+        if prepare is not None:  # time the backend spends before the action lands
+            prepare(step)
         detail = handler(step)
         settle = getattr(self.backend, "settle", None)
         if settle is not None:
