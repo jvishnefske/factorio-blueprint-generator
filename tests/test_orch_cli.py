@@ -224,12 +224,13 @@ def test_status_table_and_json(root, mission_file, capsys):
     db.put(R.KV_PID, str(os.getpid()))
     db.put(R.KV_HEARTBEAT, repr(db.clock() - 2.0))
     db.put(R.KV_DRAIN, "1")
+    db.put(R.KV_SLOTS, "7")  # the running daemon's own slot count wins over config.json
     db.close()
 
     assert run(root, "status") == 0
     out = capsys.readouterr().out.splitlines()
     assert out[0].startswith(f"daemon: pid {os.getpid()}, heartbeat ")
-    assert "slots 1/" in out[0] and "draining" in out[0]
+    assert "slots 1/7" in out[0] and "draining" in out[0]
     assert out[1].split() == [
         "job",
         "name",

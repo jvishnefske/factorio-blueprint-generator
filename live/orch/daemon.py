@@ -591,6 +591,7 @@ class Daemon:
             # that was killed mid-drain must not stop this one at once.
             self.db.put("drain", None)
             self.db.put("daemon_pid", str(os.getpid()))
+            self.db.put("slots", str(self.cfg.slots))
             self.recover()
             while True:
                 if self.draining_requested:
