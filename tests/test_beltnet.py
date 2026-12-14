@@ -200,6 +200,39 @@ def test_a_belted_lab_researches_from_packs_on_its_belt():
     assert src.inputs.get("automation-science-pack", 0) < 10
 
 
+def furnace_line(with_coal: bool):
+    """ore (and coal) chest -> inserter -> belt -> inserter -> stone furnace."""
+    src = ent("wooden-chest", (0, 0))
+    src.inputs["iron-ore"] = 40.0
+    if with_coal:
+        src.inputs["coal"] = 10.0
+    furnace = ent("stone-furnace", (3, 4), recipe="iron-plate")
+    parts = [src, ent("inserter", (0, 1), N), *belts(0, 3, 2), ent("inserter", (3, 3), N), furnace]
+    return parts, furnace
+
+
+def test_a_belted_furnace_burns_the_coal_its_inserter_brings():
+    """Campaign C3b: a belted stone furnace has no bus to pull coal from; its
+    inserter loads the fuel slot from the belt, as the game's inserters do.
+    The old model only ever moved recipe ingredients, so it never smelted."""
+    parts, furnace = furnace_line(with_coal=True)
+    world = powered_world(parts, poles=((1, 1), (5, 3)))
+    assert world.belt_problems() == []
+    world.advance(60.0)
+    assert furnace.outputs.get("iron-plate", 0) >= 5
+    assert 0 < sum(furnace.fuel.values()) <= sw.BELT_FUEL_ITEMS + 1e-9
+    assert world.bus == {}
+
+
+def test_a_belted_furnace_without_coal_on_its_belt_stays_cold():
+    parts, furnace = furnace_line(with_coal=False)
+    world = powered_world(parts, poles=((1, 1), (5, 3)))
+    world.bus["coal"] = 100.0  # a belted furnace cannot reach the bus
+    world.advance(60.0)
+    assert furnace.outputs.get("iron-plate", 0) == 0
+    assert furnace.status == sw.NO_FUEL
+
+
 def test_placing_belted_reads_the_mission_params():
     world = sw.SimWorld(gd=GD, sim_map=sw.SimMap(), inventory={"underground-belt": 1})
     step = m.Step(
@@ -284,7 +317,7 @@ def test_m5_red_packs_ride_a_belt_from_the_assemblers_to_the_lab_chest(m5):
         assert len({link.net for link in links}) == len(links)
     # No tap may put anything on the red belt (a tap there jammed it, m8-7281).
     taps = [e for e in world.entities if e.belted and e.connected]
-    assert len(taps) == 4  # iron, copper into red science; green, blue into the labs
+    assert len(taps) == 2  # green, blue into the labs (C3b belts red science's plates)
     for tap in taps:
         for link in net.feeds[id(tap)]:
             assert link.net != red_net
@@ -319,9 +352,110 @@ def test_m5_taps_are_the_only_bus_links_and_are_recorded_as_gaps():
         if s.kind == "place" and s.params.get("belted") and s.params.get("connected")
     ]
     items = sorted(i for s in taps for i in s.params["filters"])
-    assert "iron-plate" in items and "copper-plate" in items
-    assert any("tapped from the bus" in g for g in comp.layout_gaps)
-    assert comp.routes and comp.routes[0]["item"] == "automation-science-pack"
+    # Live a tap is a chest nobody fills: red science's plates must not be one.
+    assert items == ["chemical-science-pack", "logistic-science-pack"]
+    assert [g for g in comp.layout_gaps if "tapped" in g] == [
+        "labs: chemical-science-pack, logistic-science-pack tapped from the bus"
+    ]
+    assert not any(g.startswith("red-science") for g in comp.layout_gaps)
+    routed = {(r["from"], r["item"]) for r in comp.routes}
+    assert ("red-science", "automation-science-pack") in routed
+    assert ("smelting-iron-plate-red", "iron-plate") in routed
+    assert ("smelting-copper-plate-red", "copper-plate") in routed
+    assert ("drills-iron-ore", "iron-ore") in routed
+    assert ("drills-copper-ore", "copper-ore") in routed
+    assert sum(1 for r in comp.routes if r["item"] == "coal") == 2
+
+
+def test_m5_red_science_runs_on_belts_from_the_drills(m5):
+    """Campaign C3b: every plate red science uses is mined, smelted and
+    carried by belts the mission builds. Each red-science assembler that
+    takes plates draws them off a belt a belted furnace feeds; each such
+    furnace draws ore and coal off belts belted drills feed. The old M5 put
+    a chest on the bus at both plate lanes instead (a chest nobody fills
+    live), and no belted furnace or drill existed."""
+    world = built_world(m5, milestone="M5")
+    for s in m5.steps:
+        if s.kind == "set_recipe" and s.milestone == "M5":
+            world.entity_at(s.params["x"], s.params["y"]).recipe = s.params["recipe"]
+    assert world.belt_problems() == []
+    net = world._belts
+    by_id = {id(e): e for e in world.entities}
+
+    def feeding(kind):
+        return [
+            link.tile
+            for i, links in net.feeds.items()
+            if by_id[i].name == kind and by_id[i].belted
+            for link in links
+            if link.tile
+        ]
+
+    drills, furnaces = feeding("electric-mining-drill"), feeding("stone-furnace")
+    assert len(drills) >= 4 and furnaces  # iron x2, copper, coal x2
+
+    def fed_from(ent, sources):
+        return [
+            link
+            for link in net.draws.get(id(ent), [])
+            if link.tile and any(net.reaches(t, link.tile) for t in sources)
+        ]
+
+    belted_furnaces = [e for e in world.entities if e.name == "stone-furnace" and e.belted]
+    assert belted_furnaces
+    for furnace in belted_furnaces:
+        assert fed_from(furnace, drills), (furnace.x, furnace.y)
+    plate_users = [
+        e
+        for e in world.entities
+        if e.belted and e.recipe in ("iron-gear-wheel", "automation-science-pack")
+    ]
+    assert plate_users
+    for asm in plate_users:
+        assert fed_from(asm, furnaces), (asm.recipe, asm.x, asm.y)
+
+
+def test_a_drill_column_drops_every_drill_onto_one_collector():
+    """Sites.drill_column: drills facing east at (x0, y0 + 3k), collector
+    down x0 + 3 to one tile past the last output, poles in x0 - 1."""
+    from live import compiler as co
+
+    ore = {(x, y): "iron-ore" for x in range(10) for y in range(20)}
+    sites = co.SiteBook(terrain=sw.SimMap(resources=ore))
+    x0, y0 = sites.drill_column(GD, "iron-ore", "electric-mining-drill", 3, near=(0, 0))
+    drills = [ent("electric-mining-drill", (x0, y0 + 3 * k), E) for k in range(3)]
+    collector = [ent("transport-belt", (x0 + 3, y0 + j), S) for j in range(1, 8)]
+    net = trace([*drills, *collector])
+    for d in drills:
+        (link,) = net.feeds[id(d)]
+        assert net.reaches(link.tile, (x0 + 3, y0 + 7))
+    assert (x0 + 3, y0 + 8) in sites.reserved  # where the onward belt starts
+    assert (x0 - 1, y0 + 1) in sites.reserved
+    # A second column keeps off the first one's tiles.
+    first = set(sites.reserved)
+    x1, y1 = sites.drill_column(GD, "iron-ore", "electric-mining-drill", 3, near=(0, 0))
+    assert not {(x1 + i, y1 + j) for i in range(3) for j in range(9)} & first
+
+
+def test_a_drill_column_that_does_not_fit_is_refused():
+    from live import compiler as co
+
+    ore = {(x, y): "iron-ore" for x in range(3) for y in range(5)}
+    sites = co.SiteBook(terrain=sw.SimMap(resources=ore))
+    with pytest.raises(co.CompileError):
+        sites.drill_column(GD, "iron-ore", "electric-mining-drill", 2, near=(0, 0))
+
+
+def test_the_median_of_three_points_is_nearer_than_any_corner():
+    from live import compiler as co
+
+    pts = [(0.0, 0.0), (100.0, 0.0), (50.0, 80.0)]
+    mx, my = co._median(pts)
+
+    def total(x, y):
+        return sum(((x - a) ** 2 + (y - b) ** 2) ** 0.5 for a, b in pts)
+
+    assert total(mx, my) < min(total(*p) for p in pts) - 10
 
 
 def test_belt_logistics_off_keeps_the_legacy_pool():
