@@ -92,6 +92,9 @@ WALK_ATTEMPTS = 3
 #: a goal moved off a tree by a fraction of a tile is still reached.
 FINAL_TOLERANCE = 0.25
 MINE_RESOURCE_BATCH = 1000  # the most ore one mining pass asks for
+#: The tick a fresh game is set up at (see HeadlessBackend.new_game): a boot pauses
+#: within ~0.3 s (~15 ticks) on an idle host; 10 s of margin for a loaded one.
+START_TICK = 600
 MINE_RELOCATIONS = 3  # walks to thicker ore before a mining order gives up (as LiveBackend)
 
 
@@ -200,8 +203,18 @@ local function steer()
     game.ticks_to_run = 0
   end
 end
+local function record()
+  local tr = storage.trace
+  if tr then
+    local c = storage.char
+    local ws = c.walking_state
+    tr[#tr + 1] = {game.tick, c.position.x, c.position.y, ws.walking and ws.direction or -1,
+      c.crafting_queue_size, c.mining_state.mining and 1 or 0}
+  end
+end
 script.on_event(defines.events.on_tick, function()
   local ok, err = pcall(steer)
+  if ok then ok, err = pcall(record) end
   if not ok then
     storage.tick_error = tostring(err)
     game.ticks_to_run = 0
@@ -355,8 +368,17 @@ class HeadlessBackend:
         self.start_tick = int(getattr(console, "tick", 0))
         #: Walks taken to bring a target into reach: [(step id or "", tiles)].
         self.approaches: list[tuple[str, float]] = []
+        #: Trigger technologies granted for hand-crafts: [(step id, tech)].
+        self.triggers: list[tuple[str, str]] = []
         self._step_id = ""
         self.trace: list[str] = []
+
+    #: A save of this backend holds the game at an exact tick and pose, so an
+    #: Engine resuming on it needs no walk back (live/orch uses Engine.run's
+    #: ``start_at``).
+    exact_resume = True
+    #: Columns of a per-tick trace record (see :meth:`trace_on`).
+    TRACE_FIELDS = ("tick", "x", "y", "walk_dir", "craft_queue", "mining")
 
     # -- construction ---------------------------------------------------------
 
@@ -377,6 +399,86 @@ class HeadlessBackend:
             raise
         return backend
 
+    @classmethod
+    def boot(
+        cls,
+        run_dir: Path,
+        save: Path,
+        root: Path,
+        log=print,
+        state: dict | None = None,
+        die_with_parent: bool = True,
+    ) -> HeadlessBackend:
+        """Boot a server in `run_dir` on a copy of `save`.
+
+        Without `state`, `save` is a fresh map and the freeplay start is set up.
+        With `state` (from :meth:`state` at the time `save` was taken), the game
+        continues exactly where it was saved: the tick handler, which a save
+        does not hold, is installed again, and the backend's own counters are
+        restored. `die_with_parent`: the game dies with this process.
+        """
+        from live import headless_server as hs
+
+        run_dir = hs.init_run_dir(run_dir, root)
+        server = hs.HeadlessServer(run_dir, save, root=root, die_with_parent=die_with_parent)
+        server.start()
+        backend = cls(server, log=log, checkpoint_dir=run_dir / "checkpoints")
+        try:
+            if state is None:
+                backend.new_game()
+            else:
+                backend.restore(state)
+        except BaseException:
+            server.stop()
+            raise
+        return backend
+
+    def state(self) -> dict:
+        """What a checkpoint needs besides the save to continue this backend exactly."""
+        return {
+            "tick": int(self.console.tick),
+            "start_tick": self.start_tick,
+            "approaches": [list(a) for a in self.approaches],
+            "triggers": [list(t) for t in self.triggers],
+            "step_id": self._step_id,
+        }
+
+    def restore(self, state: dict) -> None:
+        """Continue from a save taken at `state` (see :meth:`boot`)."""
+        tick = int(self.console.tick)
+        if tick != int(state["tick"]):
+            raise BackendError(f"the save is at tick {tick}, its state says {state['tick']}")
+        got = self.console.query(
+            "R.char = storage.char ~= nil and storage.char.valid "
+            "R.walk = storage.walk and storage.walk.state or 'none'"
+        )
+        if not got.get("char"):
+            raise BackendError("the save has no character of this backend (storage.char)")
+        if got.get("walk") == "walking":
+            raise BackendError("the save was taken in the middle of a walk")
+        self.console.query(TICK_HANDLER_LUA)
+        self.start_tick = int(state["start_tick"])
+        self.approaches = [(str(a[0]), float(a[1])) for a in state.get("approaches", [])]
+        self.triggers = [(str(t[0]), str(t[1])) for t in state.get("triggers", [])]
+        self._step_id = str(state.get("step_id", ""))
+
+    # -- per-tick trace -----------------------------------------------------------
+
+    def trace_on(self) -> None:
+        """Record one row per simulated tick (TRACE_FIELDS) in the game's storage.
+
+        The rows live in the save until :meth:`trace_drain` takes them, so a
+        checkpoint taken right after a drain carries an empty buffer and the
+        trace of a resumed run continues without a gap or a repeat.
+        """
+        self.console.query("storage.trace = storage.trace or {} R.ok = true")
+
+    def trace_drain(self) -> list[list]:
+        """The rows recorded since the last drain (and empties the buffer)."""
+        got = self.console.query("R.rows = storage.trace or {} storage.trace = {}")
+        rows = got.get("rows") or []
+        return rows if isinstance(rows, list) else []
+
     def __enter__(self) -> HeadlessBackend:
         return self
 
@@ -388,8 +490,26 @@ class HeadlessBackend:
         if stop is not None:
             stop()
 
-    def new_game(self) -> dict:
-        """The freeplay start: a character with the start kit on charted terrain."""
+    def new_game(self, start_tick: int | None = None) -> dict:
+        """The freeplay start: a character with the start kit on charted terrain.
+
+        A fresh server runs unpaused from its boot until the first console
+        command pauses it, a few ticks that depend on wall-clock timing (13 or
+        17 in two otherwise identical runs). So the game is first run on to a
+        fixed `start_tick` (default :data:`START_TICK`): every fresh game then
+        starts from the same tick and state, which the orchestrator's
+        determinism proof (two runs of one mission, identical tick by tick)
+        relies on.
+        """
+        start_tick = START_TICK if start_tick is None else start_tick
+        tick = int(getattr(self.console, "tick", 0))
+        if tick < start_tick:
+            self.console.run_ticks(start_tick - tick)
+        elif tick > start_tick:
+            self.log(
+                f"[headless] the server booted past tick {start_tick} (at {tick}): "
+                "this game's start is not tick-identical to other runs"
+            )
         info = self.console.query(SETUP_LUA)
         self.console.query(TICK_HANDLER_LUA)
         self.start_tick = int(getattr(self.console, "tick", 0))
@@ -615,6 +735,7 @@ storage.walk = {{state = "walking", pts = {lua_literal([list(p) for p in route])
         return f"{verdict} ({px:.2f}, {py:.2f}): {detail}"
 
     def do_craft(self, step: Step) -> str:
+        self._step_id = step.id
         item, count = step.params["item"], int(step.params["count"])
         recipe = step.params.get("recipe") or item
         info = self.gd.recipes.get(recipe)
@@ -645,7 +766,49 @@ storage.watch = {{craft = c.crafting_queue_size > 0}}
                 f"queued {queued} crafts of {item} but {after['left']} still queued "
                 f"after {ran / 60:.0f}s"
             )
-        return f"crafted {made}x {item} ({queued} crafts, {ran / 60:.1f}s)"
+        granted = self._craft_triggers(item, made)
+        extra = f"; trigger research {', '.join(granted)}" if granted else ""
+        return f"crafted {made}x {item} ({queued} crafts, {ran / 60:.1f}s){extra}"
+
+    def _craft_triggers(self, item: str, made: int) -> list[str]:
+        """Grant the craft-item trigger technologies a player's hand-craft would.
+
+        The game counts a *player's* crafting towards ``craft-item`` research
+        triggers (automation-science-pack: craft a lab); this backend's
+        character has no player, so its hand-crafts never count, while machine
+        crafting does (the furnaces' plates grant steam-power and electronics).
+        The backend keeps a per-item hand-craft tally in the save and grants a
+        trigger technology whose prerequisites are done once the tally reaches
+        its count. Every grant is recorded in :attr:`triggers`.
+        """
+        if made <= 0:
+            return []
+        got = self.console.query(
+            _PRELUDE
+            + f"""
+storage.handcrafted = storage.handcrafted or {{}}
+local n = (storage.handcrafted[{lua_literal(item)}] or 0) + {int(made)}
+storage.handcrafted[{lua_literal(item)}] = n
+R.granted = {{}}
+for name, t in pairs(f.technologies) do
+  local tr = t.prototype.research_trigger
+  if tr and tr.type == "craft-item" and not t.researched then
+    local it = type(tr.item) == "table" and tr.item.name or tr.item
+    local ready = true
+    for _, pre in pairs(t.prerequisites) do
+      if not pre.researched then ready = false end
+    end
+    if it == {lua_literal(item)} and ready and n >= (tr.count or 1) then
+      t.researched = true
+      table.insert(R.granted, name)
+    end
+  end
+end
+"""
+        )
+        granted = sorted(str(g) for g in _as_list(got.get("granted")))
+        self.triggers.extend((self._step_id, g) for g in granted)
+        return granted
 
     def do_place(self, step: Step) -> str:
         entity = step.params["entity"]

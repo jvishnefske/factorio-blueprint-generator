@@ -550,3 +550,24 @@ def test_engine_observer_errors_are_logged_and_never_fail_the_step():
         .run(m.Mission(name="t", steps=[craft_step()]))
         .ok
     )
+
+
+def test_an_exact_resume_starts_at_its_step_and_does_not_walk_back(tmp_path):
+    """live/orch checkpoints hold the game at a step boundary: steps before it
+    were played (even the failed ones), and the pose in the save is exact."""
+    journal = tmp_path / "journal.jsonl"
+    steps = [walk_step("w1", 5.0, 5.0), craft_step("c1"), craft_step("c2"), craft_step("c3")]
+    again = WalkingBackend(pose=(5.0, 5.0), script=[{"stone-furnace": 1}])
+    report = eng.Engine(again, journal=journal, log=lambda *_: None).run(
+        m.Mission(name="t", steps=steps), resume=True, start_at="c3"
+    )
+    assert again.calls == ["c3"]
+    assert [r.status for r in report.results] == [eng.SKIPPED] * 3 + [eng.VERIFIED]
+    assert report.results[1].detail == "played before the resume point"
+
+
+def test_an_exact_resume_point_must_be_a_step():
+    with pytest.raises(ValueError, match="not a step"):
+        eng.Engine(FakeBackend(), log=lambda *_: None).run(
+            m.Mission(name="t", steps=[craft_step("a")]), start_at="zz"
+        )

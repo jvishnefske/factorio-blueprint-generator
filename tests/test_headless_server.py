@@ -140,7 +140,10 @@ class FakeProc:
         line = data.decode()
         self.sent.append(line)
         if self.ignore_first and len(self.sent) == 1:
-            return  # the achievements warning: the first command is not run
+            # the achievements warning: the first command is not run
+            with self.server.stdout_log.open("a") as log:
+                log.write(f"[WARNING] Using Lua console commands ... {hs.REPEAT_MARKER}.\n")
+            return
         if self.fail_with:
             with self.server.stdout_log.open("a") as log:
                 log.write(f"... Cannot execute command. Error: {self.fail_with}\n")
@@ -166,6 +169,15 @@ def test_the_first_query_is_sent_twice_and_later_ones_once(server):
     assert len(server.proc.sent) == 3
     line = server.proc.sent[0]
     assert line.startswith("/c local R = {} ") and line.endswith("\n") and line.count("\n") == 1
+
+
+def test_a_save_that_is_already_tainted_runs_the_first_query_once(server):
+    # A checkpoint save already saw console use: the server runs the first
+    # command at once, and sending it twice would run it twice.
+    server.proc = FakeProc(server, ignore_first=False)
+    assert server.query("R.a = 1") == {"echo": 1}
+    assert server.query("R.b = 2") == {"echo": 2}
+    assert len(server.proc.sent) == 2 and server.proc.sent[0] != server.proc.sent[1]
 
 
 def test_a_reply_file_is_consumed(server):
@@ -257,8 +269,8 @@ def test_start_boots_the_copy_not_the_template(server, monkeypatch, tmp_path):
         def wait(self, timeout=None):
             return 0
 
-    def fake_start(save, workdir, port):
-        booted.update(save=save, workdir=workdir, port=port)
+    def fake_start(save, workdir, port, die_with_parent=False):
+        booted.update(save=save, workdir=workdir, port=port, die=die_with_parent)
         return Proc(server, ignore_first=True), server.stdout_log
 
     monkeypatch.setattr(hs.oracle, "start_server", fake_start)
@@ -278,7 +290,9 @@ def test_start_boots_the_copy_not_the_template(server, monkeypatch, tmp_path):
 def test_a_failed_boot_stops_the_server(server, monkeypatch):
     server.template.write_bytes(b"x")
     stopped = []
-    monkeypatch.setattr(hs.oracle, "start_server", lambda *a: (FakeProc(server), server.stdout_log))
+    monkeypatch.setattr(
+        hs.oracle, "start_server", lambda *a, **k: (FakeProc(server), server.stdout_log)
+    )
     monkeypatch.setattr(
         hs.oracle, "wait_in_game", lambda *a, **k: (_ for _ in ()).throw(TimeoutError("never"))
     )
@@ -286,3 +300,79 @@ def test_a_failed_boot_stops_the_server(server, monkeypatch):
     with pytest.raises(TimeoutError):
         server.start()
     assert stopped and server.proc is None
+
+
+def test_the_pid_is_the_server_process(server):
+    assert server.pid is None
+    server.proc = FakeProc(server)
+    server.proc.pid = 4242
+    assert server.pid == 4242
+
+
+class SavingProc(FakeProc):
+    """Answers server_save by writing a zip (optionally in two growing chunks)."""
+
+    def __init__(self, server, payload=b"level", corrupt=False, moved=False):
+        super().__init__(server, ignore_first=False)
+        self.payload = payload
+        self.corrupt = corrupt
+        self.moved = moved
+
+    def write(self, data: bytes):
+        import zipfile
+
+        line = data.decode()
+        m = re.search(r'game.server_save\("([\w-]+)"\)', line)
+        if m:
+            path = self.server.run_dir / "saves" / f"{m.group(1)}.zip"
+            if self.corrupt:
+                path.write_bytes(b"not a zip")
+            else:
+                with zipfile.ZipFile(path, "w") as zf:
+                    zf.writestr("level.dat0", self.payload)
+            name = re.search(r'write_file\("(q\d+\.json)"', line).group(1)
+            self.server.script_output.mkdir(parents=True, exist_ok=True)
+            tick = self.server.tick + (1 if self.moved else 0)
+            (self.server.script_output / name).write_text(json.dumps({"tick": tick}))
+            return
+        super().write(data)
+
+
+def test_save_returns_a_verified_zip_at_the_current_tick(server):
+    import zipfile
+
+    server.tick = 77
+    server.proc = SavingProc(server)
+    path = server.save_game("ck-1")
+    assert path == server.run_dir / "saves" / "ck-1.zip"
+    assert zipfile.ZipFile(path).read("level.dat0") == b"level"
+
+
+def test_save_refuses_a_bad_name(server):
+    with pytest.raises(hs.HeadlessError, match="bad save name"):
+        server.save_game('x"); game.print("y')
+
+
+def test_save_that_never_becomes_a_valid_zip_times_out(server):
+    server.proc = SavingProc(server, corrupt=True)
+    with pytest.raises(hs.HeadlessError, match="did not appear complete"):
+        server.save_game("ck", timeout=0.3)
+
+
+def test_save_notices_a_game_that_ran_while_saving(server):
+    server.proc = SavingProc(server, moved=True)
+    with pytest.raises(hs.HeadlessError, match="moved while saving"):
+        server.save_game("ck")
+
+
+def test_save_notices_a_server_that_died(server):
+    class Dying(SavingProc):
+        def write(self, data):
+            super().write(data)
+            if b"server_save" in data:
+                (self.server.run_dir / "saves" / "ck.zip").unlink()
+                self.returncode = 1
+
+    server.proc = Dying(server)
+    with pytest.raises(hs.HeadlessError, match="exited while saving"):
+        server.save_game("ck")

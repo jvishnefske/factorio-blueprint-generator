@@ -65,7 +65,10 @@ class Console:
 
 @pytest.fixture
 def con() -> Console:
-    return Console()
+    console = Console()
+    # hand-craft trigger bookkeeping (see test_a_hand_craft_grants_its_trigger_technology)
+    console.when("storage.handcrafted", {"granted": {}}, first=False)
+    return console
 
 
 @pytest.fixture
@@ -192,8 +195,21 @@ def test_new_game_installs_the_start_and_the_tick_handler(con, backend):
     con.when("script.on_event", {"installed": True})
     info = backend.new_game()
     assert info["kit"] == {"wood": 1}
-    assert backend.start_tick == 35
+    # a fresh game is run on to the fixed start tick first, whatever the boot left
+    assert con.ticks == [hb.START_TICK - 35]
+    assert backend.start_tick == hb.START_TICK
     assert "freeplay" in con.queries[0] and "on_tick" in con.queries[1]
+
+
+def test_a_game_booted_past_the_start_tick_says_so(con):
+    said = []
+    late = hb.HeadlessBackend(con, log=said.append)
+    con.tick = hb.START_TICK + 5
+    con.when("get_created_items", {"x": 0.0, "y": 0.0, "kit": {}})
+    con.when("script.on_event", {"installed": True})
+    late.new_game()
+    assert con.ticks == [] and late.start_tick == hb.START_TICK + 5
+    assert "not tick-identical" in said[0]
 
 
 def test_close_stops_the_console(con, backend):
@@ -241,6 +257,20 @@ def test_the_engine_reports_a_kind_the_backend_lacks(con, backend):
 
 
 # -- craft -----------------------------------------------------------------
+
+
+def test_a_hand_craft_grants_its_trigger_technology(con, backend):
+    """automation-science-pack is granted by crafting a lab; a character with no
+    player does not count, so the backend grants it (and records that it did)."""
+    con.when("begin_crafting", {"before": 0, "queued": 1, "size": 1})
+    con.when("R.now", {"now": 1, "left": 0})
+    con.when("storage.handcrafted", {"granted": ["automation-science-pack"]})
+    out = backend.do_craft(m.Step(id="c-lab", kind="craft", params={"item": "lab", "count": 1}))
+    assert out.endswith("; trigger research automation-science-pack")
+    assert backend.triggers == [("c-lab", "automation-science-pack")]
+    lua = con.last("storage.handcrafted")
+    assert '["lab"] or 0) + 1' in lua and 'it == "lab"' in lua
+    assert backend.state()["triggers"] == [["c-lab", "automation-science-pack"]]
 
 
 def test_craft_counts_crafts_not_items_and_waits_for_the_queue(con, backend):
@@ -768,3 +798,93 @@ def test_a_mission_runs_through_the_unmodified_engine(con, backend):
     assert report.ok, report.summary()
     assert report.results[0].delta["inventory"] == {"iron-gear-wheel": 2}
     assert report.results[0].duration > 0  # game seconds, from the backend's clock
+
+
+# -- checkpoint support: state, restore, boot, trace ----------------------------------
+
+
+def test_state_and_restore_round_trip_the_backends_own_counters(con, backend):
+    con.tick = 900
+    backend.start_tick = 600
+    backend.approaches = [("s1", 3.5)]
+    backend.triggers = [("c-lab", "automation-science-pack")]
+    backend._step_id = "s2"
+    state = backend.state()
+    assert state == {
+        "tick": 900,
+        "start_tick": 600,
+        "approaches": [["s1", 3.5]],
+        "triggers": [["c-lab", "automation-science-pack"]],
+        "step_id": "s2",
+    }
+    fresh = hb.HeadlessBackend(con, log=lambda *_: None)
+    con.when("R.char = storage.char", {"char": True, "walk": "done"})
+    con.when("script.on_event", {"installed": True})
+    fresh.restore(json.loads(json.dumps(state)))
+    assert fresh.state() == state
+    assert "on_tick" in con.queries[-1]  # the handler a save does not hold, installed again
+    assert fresh.time == 5.0
+
+
+@pytest.mark.parametrize(
+    "reply, tick, message",
+    [
+        ({"char": True, "walk": "idle"}, 901, "save is at tick 901"),
+        ({"char": False, "walk": "none"}, 900, "no character"),
+        ({"char": True, "walk": "walking"}, 900, "middle of a walk"),
+    ],
+)
+def test_restore_refuses_a_save_it_cannot_continue_exactly(con, backend, reply, tick, message):
+    con.tick = tick
+    con.when("R.char = storage.char", reply)
+    with pytest.raises(BackendError, match=message):
+        backend.restore({"tick": 900, "start_tick": 600})
+
+
+def test_trace_rows_are_drained_from_the_save(con, backend):
+    con.when("storage.trace = storage.trace or", {"ok": True})
+    backend.trace_on()
+    con.when("R.rows = storage.trace", {"rows": [[601, 0.5, 0.5, -1, 0, 0]]})
+    assert backend.trace_drain() == [[601, 0.5, 0.5, -1, 0, 0]]
+    con.when("R.rows = storage.trace", {"rows": {}})
+    assert backend.trace_drain() == []
+    assert "record" in hb.TICK_HANDLER_LUA and len(hb.HeadlessBackend.TRACE_FIELDS) == 6
+
+
+def test_boot_starts_fresh_or_restores_and_stops_the_server_on_failure(tmp_path, monkeypatch):
+    from live import headless_server as hs
+
+    made = []
+
+    class Server:
+        def __init__(self, run_dir, save, root, die_with_parent):
+            self.run_dir, self.save, self.die = run_dir, save, die_with_parent
+            self.tick = 600
+            self.stopped = False
+            made.append(self)
+
+        def start(self):
+            return self
+
+        def stop(self):
+            self.stopped = True
+
+    monkeypatch.setattr(hs, "HeadlessServer", Server)
+    calls = []
+    monkeypatch.setattr(hb.HeadlessBackend, "new_game", lambda self: calls.append("new"))
+    monkeypatch.setattr(hb.HeadlessBackend, "restore", lambda self, st: calls.append(st))
+    root = tmp_path.resolve()
+    b = hb.HeadlessBackend.boot(root / "run", root / "s.zip", root, log=lambda *_: None)
+    assert calls == ["new"] and made[0].die is True
+    assert (root / "run" / "TAINTED.txt").exists() and (root / "run" / "saves").is_dir()
+    assert b.checkpoint_dir == root / "run" / "checkpoints"
+    hb.HeadlessBackend.boot(root / "run2", root / "s.zip", root, state={"tick": 600})
+    assert calls[-1] == {"tick": 600}
+
+    def boom(self, st):
+        raise BackendError("bad save")
+
+    monkeypatch.setattr(hb.HeadlessBackend, "restore", boom)
+    with pytest.raises(BackendError):
+        hb.HeadlessBackend.boot(root / "run3", root / "s.zip", root, state={"tick": 600})
+    assert made[-1].stopped
