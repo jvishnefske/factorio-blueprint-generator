@@ -190,6 +190,11 @@ class SiteBook:
             raise CompileError(f"only {len(out)}/{count} {drill} sites fit on the {resource} patch")
         return out
 
+    #: How much further than the nearest column that fits a richer one may
+    #: stand (tiles). Unbounded, the richest fallback took the real map's far
+    #: coal patch, 300 tiles of belt away.
+    COLUMN_REACH = 32.0
+
     def drill_column(
         self,
         gd: GameData,
@@ -197,6 +202,8 @@ class SiteBook:
         drill: str,
         count: int,
         near: tuple[float, float],
+        need: float = 0.0,
+        exclude: set[tuple[int, int]] | frozenset = frozenset(),
     ) -> tuple[int, int]:
         """The top-left tile of a column of `count` drills facing east onto
         one collector belt, nearest `near` first, and reserve it.
@@ -205,6 +212,34 @@ class SiteBook:
         the collector runs south down column x0 + 3 from y0 + 1 to one tile
         past the last drill's output (where the onward belt starts), and the
         drills' poles stand in column x0 - 1 beside each drill's middle row.
+        `need` and `exclude`: see find_column.
+        """
+        site, _held, tiles = self.find_column(gd, resource, drill, count, near, need, exclude)
+        self.reserve_tiles(tiles)
+        return site
+
+    def find_column(
+        self,
+        gd: GameData,
+        resource: str,
+        drill: str,
+        count: int,
+        near: tuple[float, float],
+        need: float = 0.0,
+        exclude: set[tuple[int, int]] | frozenset = frozenset(),
+    ) -> tuple[tuple[int, int], float, list[tuple[int, int]]]:
+        """drill_column's site without reserving it: (top-left, the ore its
+        drills can mine, its tiles).
+
+        The column should be able to mine `need` ore: what its drills' mining
+        areas hold. It never shares ore with the tiles in `exclude` (other
+        drills mine those: two columns on one area drain it twice as fast)
+        unless no column that fits keeps clear of them.
+        The nearest column that does wins; if none within COLUMN_REACH of the
+        nearest one that fits does, the richest of those. Nearest alone put a
+        power row's coal drills on the patch edge, overlapping the previous
+        row's column, and the calibrated x10 sim ran every boiler dry at
+        m5-4345.
         """
         w, h = gd.entity_size(drill)
         if (w, h) != (3, 3):
@@ -213,14 +248,32 @@ class SiteBook:
         if not patch:
             raise CompileError(f"no {resource} on this map")
         patch_set = set(patch)
+        excluded = set(exclude)
         last = 3 * (count - 1) + 2  # collector rows y0+1 .. y0+last
 
         def free(t: tuple[int, int]) -> bool:
             return t not in self.reserved and t not in self.terrain.water
 
-        for x0, y0 in sorted(
-            patch, key=lambda t: ((t[0] - near[0]) ** 2 + (t[1] - near[1]) ** 2, t)
-        ):
+        def ore(x0: int, y0: int) -> tuple[float, bool]:
+            """What the column can mine that no other drill does, and whether
+            it shares any ore with one."""
+            area: set[tuple[int, int]] = set()
+            for k in range(count):
+                cx, cy = gd.entity_center(drill, x0, y0 + 3 * k)
+                area.update(mining_area(drill, cx, cy, gd))
+            shared = {t for t in area if t in excluded and t in patch_set}
+            held = sum(self.terrain.amount(t) for t in area - shared if t in patch_set)
+            return held, bool(shared)
+
+        def dist(t: tuple[int, int]) -> float:
+            return math.hypot(t[0] - near[0], t[1] - near[1])
+
+        # A column sharing ore only when no other fits (a small patch).
+        best: tuple[bool, float, tuple[int, int], list[tuple[int, int]]] | None = None
+        first = None
+        for x0, y0 in sorted(patch, key=lambda t: (dist(t), t)):
+            if first is not None and dist((x0, y0)) > first + self.COLUMN_REACH:
+                break
             drills = [(x0 + i, y0 + j) for i in range(3) for j in range(3 * count)]
             belt = [(x0 + 3, y0 + j) for j in range(1, last + 1)]
             poles = [(x0 - 1, y0 + 3 * k + 1) for k in range(count)]
@@ -228,9 +281,16 @@ class SiteBook:
                 continue
             if not all(free(t) for t in belt + poles):
                 continue
-            self.reserve_tiles(drills + belt + poles)
-            return (x0, y0)
-        raise CompileError(f"no column of {count} {drill} fits on the {resource} patch")
+            if first is None:
+                first = dist((x0, y0))
+            held, shared = ore(x0, y0)
+            if held >= need and not shared:
+                return (x0, y0), held, drills + belt + poles
+            if best is None or (not shared, held) > best[:2]:
+                best = (not shared, held, (x0, y0), drills + belt + poles)
+        if best is None:
+            raise CompileError(f"no column of {count} {drill} fits on the {resource} patch")
+        return best[2], best[1], best[3]
 
 
 def _median(points: list[tuple[float, float]], rounds: int = 50) -> tuple[float, float]:
@@ -444,6 +504,11 @@ class Config:
     #: edge (~700 ore under a 2x2): live, m5-0381 waited at a drill with none
     #: left, and offline with finite ore M5 stalled at m5-0702.
     pair_min_ore: int = 3000
+    #: Game seconds of ore a belted feed's drill column must stand on (at
+    #: the rate its consumer uses, on tiles no other drill mines). M5 alone
+    #: takes ~133000 game s at the live x10 clock (calibrated sim): a power
+    #: row's coal column on the patch edge ran dry at m5-4345, 115000 s in.
+    feed_horizon_s: float = 200_000.0
     #: Hand-made red science for the first research: None is what the two
     #: technologies need (10 + 25 units, one pack each) and a few spare, a number
     #: overrides it.
@@ -2636,18 +2701,40 @@ class Compiler:
         )
         return pieces
 
-    def belted_feed(self, resource: str, count: int, dst: Module, item: str) -> None:
+    def belted_feed(
+        self, resource: str, count: int, dst: Module, item: str, rate: float = 0.0
+    ) -> None:
         """Electric drills on `resource` belted into `dst`'s `item` port.
 
         A column of drills (Sites.drill_column) nearest the port drops onto
         one collector, which a routed belt carries into the lane head; the
         drills' poles are chained to the plant. These drills feed only `dst`:
-        they are not bus mining capacity.
+        they are not bus mining capacity. `rate` (items/s `dst` uses) sizes
+        the ore the column must stand on: `cfg.feed_horizon_s` of it, on
+        tiles no other drill mines.
         """
         drill = "electric-mining-drill"
         hx, hy = dst.in_ports[item]
         port = (hx + dst.origin[0], hy + dst.origin[1])
-        x0, y0 = self.sites.drill_column(self.gd, resource, drill, count, near=port)
+        # A longer column stands on more ore: add drills (up to twice as many
+        # and two more) until one near the port holds the horizon's worth.
+        need = rate * self.cfg.feed_horizon_s
+        found = None
+        for n in range(count, 2 * count + 3):
+            try:
+                site = self.sites.find_column(
+                    self.gd, resource, drill, n, near=port, need=need, exclude=self.drilled
+                )
+            except CompileError:
+                break
+            if found is None or site[1] > found[1][1]:
+                found = (n, site)
+            if site[1] >= need:
+                break
+        if found is None:
+            raise CompileError(f"no column of {count} {drill} fits on the {resource} patch")
+        count, ((x0, y0), _held, tiles) = found
+        self.sites.reserve_tiles(tiles)
         last = 3 * (count - 1) + 1
         self.acquire(
             {
@@ -3176,7 +3263,7 @@ class Compiler:
                 in_ports={FUEL: at},
                 port_dir=row["belt_dir"],
             )
-            self.belted_feed(FUEL, per_row, head, FUEL)
+            self.belted_feed(FUEL, per_row, head, FUEL, rate=burn / len(row["heads"]))
         # Only now the boot coal: the drills that keep the row going run on
         # its power. Put in before the belt was laid (~150 pieces on the real
         # map, each a click that costs ten game seconds at x10) it burnt out
@@ -3451,7 +3538,7 @@ class Compiler:
         self.build_module(feeder, near=_median([port, *sources]), belted=True)
         self.route_link(feeder, red, plate)
         for item, count in sorted(self.feed_drills(feeder).items()):
-            self.belted_feed(item, count, feeder, item)
+            self.belted_feed(item, count, feeder, item, rate=feeder.inputs[item])
 
     def _nearest_tile(self, resource: str, to: tuple[float, float]) -> tuple[int, int]:
         patch = self.terrain.patch(resource)
