@@ -49,6 +49,22 @@ It is explicit about what it idealises: **logistics**. Belts, inserters and
 pipes are not simulated; entities flagged `connected` share one item pool and
 one pool per fluid. So a green simulator run means *the resources, the tech
 order and the rates are coherent*, not *the belts are right*.
+
+**Logistics v1 (campaign C3).** Entities placed `belted` are off that pool:
+`live/beltnet.py` traces the belts, undergrounds (paired by placement order,
+as the game pairs them), splitters, inserters (facing their pickup) and drill
+outputs actually built, and the simulator moves their items only downstream
+along those links, at most a belt's rated items/s per network, 8 items per
+belt tile before it backs up, and only while the inserter has a pole wired to
+a generator. M5's red science and labs are built this way (`Config.belt_logistics`):
+the red packs ride a belt routed by `live/beltroute.py` from the assemblers'
+output lane along a row of 12 labs into a chest, which is what the M5 wait and
+checkpoint read, and every belted module's poles are chained to the plant
+(`Compiler._wire_chain`). What still comes off the pool is marked: a *tap* (a
+chest on the bus filtered to the item, plus an inserter onto the lane) feeds
+the red assemblers' plates and the labs' later packs, and each tap is a layout
+gap. Live, a tap is a chest nobody fills yet; routing the smelters and drills
+into those lanes is the next step.
 Its clock is calibrated against live runs (`live/CALIBRATION.md`,
 `speedrun.py sim --calibrated`): as it stands it is about 27 % short of the
 game at M3 because it leaves out the bot's per-action GUI time. A connected
