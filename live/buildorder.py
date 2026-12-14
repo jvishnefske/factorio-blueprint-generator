@@ -999,13 +999,35 @@ class PlannedCompiler(co.Compiler):
             ok = built.get(f"science:{pack}", 0) > 0
             if ms == "M5":
                 ok = ok and built.get("labs", 0) > 0
-            return ok
+            # The wait for packs comes right after, so every plate the pack
+            # is made of must be on the bus already: the LP may order the
+            # science before a smelter of the same period (model map, the
+            # copper column came two builds after red science, and m5-1481
+            # waited an hour at a chest no copper reached).
+            return ok and all(self.smelter_built.get(p) for p in self.plates_in(pack))
         return {
             "M7": built.get("block:oil", 0) > 0,
             "M4": built.get("block:m4", 0) > 0,
             "M9": built.get("block:rocket", 0) > 0,
             "M10": built.get("block:silo", 0) > 0,
         }[ms]
+
+    def plates_in(self, item: str) -> set[str]:
+        """The smelted plates `item`'s recipe tree is made of."""
+        out: set[str] = set()
+        todo, seen = [item], set()
+        while todo:
+            name = todo.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            if name in co.PLATES:
+                out.add(name)
+                continue
+            recipe = self.gd.recipes.get(name)
+            if recipe is not None:
+                todo.extend(i.name for i in recipe.ingredients)
+        return out
 
     def emit_milestone(self, ms: str) -> None:
         chest = self.bus_chest()
