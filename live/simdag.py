@@ -32,6 +32,7 @@ class UpdateGraph:
     """
 
     def __init__(self) -> None:
+        self._version = 0  # bumped by every mutation, so caches can never go stale
         self._latencies: dict[NodeId, float] = {}
         self._edges: dict[NodeId, set[NodeId]] = {}
         self._preds: dict[NodeId, set[NodeId]] = {}
@@ -40,6 +41,11 @@ class UpdateGraph:
 
     def __len__(self) -> int:
         return len(self._latencies)
+
+    @property
+    def version(self) -> int:
+        """Mutation counter: changes whenever a node, edge or latency changes."""
+        return self._version
 
     def __contains__(self, node_id: object) -> bool:
         return node_id in self._latencies
@@ -63,6 +69,7 @@ class UpdateGraph:
         val = float(latency)
         if not math.isfinite(val) or val < 0.0:
             raise ValueError(f"latency must be finite and non-negative, got {latency!r}")
+        self._version += 1
         self._latencies[id] = val
         for table in (self._edges, self._preds, self._delayed_edges, self._delayed_preds):
             table.setdefault(id, set())
@@ -71,6 +78,7 @@ class UpdateGraph:
         """Remove node ``id`` and all incident edges (raises ``KeyError`` if absent)."""
         if id not in self._latencies:
             raise KeyError(id)
+        self._version += 1
         del self._latencies[id]
         for out_map, in_map in (
             (self._edges, self._preds),
@@ -92,6 +100,7 @@ class UpdateGraph:
         out_map, in_map = (
             (self._delayed_edges, self._delayed_preds) if delayed else (self._edges, self._preds)
         )
+        self._version += 1
         out_map[src].add(dst)
         in_map[dst].add(src)
 
@@ -112,6 +121,7 @@ class UpdateGraph:
             removed = True
         if not removed:
             raise KeyError((src, dst))
+        self._version += 1
 
 
 def _tarjan_scc(graph: UpdateGraph) -> tuple[list[NodeId], list[list[int]], list[list[int]]]:
@@ -344,20 +354,26 @@ class Incremental:
 
     def __init__(self, graph: UpdateGraph | None = None) -> None:
         self.graph: UpdateGraph = graph if graph is not None else UpdateGraph()
-        self._version: int = 0
+        self._base: int = self.graph.version  # `version` counts changes since wrapping
+        self._forced: int = 0  # explicit invalidate() calls
         self._cached_order: list[list[LayerItem]] | None = None
-        self._cached_version: int = -1
+        self._cached_key: tuple[int, int] = (-1, -1)
 
     @property
     def version(self) -> int:
-        return self._version
+        return self.graph.version - self._base + self._forced
 
     @property
     def is_cached(self) -> bool:
-        return self._cached_order is not None and self._cached_version == self._version
+        # Keyed on the graph's own mutation counter, so changing ``self.graph``
+        # directly (it is public) can never leave a stale order behind.
+        return self._cached_order is not None and self._cached_key == self._key()
+
+    def _key(self) -> tuple[int, int]:
+        return (id(self.graph), self.graph.version + self._forced)
 
     def _bump(self) -> None:
-        self._version += 1
+        self._forced += 1
         self._cached_order = None
 
     def invalidate(self) -> None:
@@ -365,24 +381,20 @@ class Incremental:
 
     def add_node(self, id: NodeId, latency: float = 0.0) -> None:
         self.graph.add_node(id, latency=latency)
-        self._bump()
 
     def remove_node(self, id: NodeId) -> None:
         self.graph.remove_node(id)
-        self._bump()
 
     def add_edge(self, src: NodeId, dst: NodeId, delayed: bool = False) -> None:
         self.graph.add_edge(src, dst, delayed=delayed)
-        self._bump()
 
     def remove_edge(self, src: NodeId, dst: NodeId, delayed: bool | None = None) -> None:
         self.graph.remove_edge(src, dst, delayed=delayed)
-        self._bump()
 
     def update_order(self) -> list[list[LayerItem]]:
         """Return cached ``update_order``, recomputing lazily when invalidated."""
         if not self.is_cached:
             self._cached_order = update_order(self.graph)
-            self._cached_version = self._version
+            self._cached_key = self._key()
         assert self._cached_order is not None
         return self._cached_order
