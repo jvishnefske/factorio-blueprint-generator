@@ -297,9 +297,9 @@ class SimMap:
                     continue
                 x, y = self.position(t)
                 left, top, right, bottom = selection_box(name)
-                if x + left <= point[0] <= x + right and y + top <= point[1] <= y + bottom:
-                    if y > best_y:
-                        best, best_y = t, y
+                inside = x + left <= point[0] <= x + right and y + top <= point[1] <= y + bottom
+                if inside and y > best_y:
+                    best, best_y = t, y
         return best
 
     def occluded(
