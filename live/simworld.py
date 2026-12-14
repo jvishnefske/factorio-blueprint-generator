@@ -1660,9 +1660,17 @@ class SimWorld:
         if ent is None:
             return f"nothing at ({x}, {y}) to insert into"
         have = self.inventory.get(item, 0)
+        count = int(step.params.get("count") or have)
+        if step.params.get("fill_to") is not None:
+            # Top up to a level (actions.do_insert): only what is missing.
+            held = int(ent.fuel.get(item, 0.0) + ent.inputs.get(item, 0.0))
+            missing = int(step.params["fill_to"]) - held
+            if missing <= 0:
+                self.advance(0.3)
+                return f"{ent.name} already holds {item}={held}"
+            count = min(count, missing) if step.params.get("count") else missing
         if have < 1:
             return f"no {item} in the inventory"
-        count = int(step.params.get("count") or have)
         count = min(count, have)
         if self.hand_fed_assembler(ent):
             # The game's rules for a hand-fed assembler: nothing goes in

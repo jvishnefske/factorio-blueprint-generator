@@ -844,6 +844,7 @@ class Compiler:
         """Wait for a technology that has been queued to finish."""
         if timeout is None:
             timeout = self.research_timeout(tech)
+        self.boiler_topup()
         self.emit(
             "wait",
             {"poll": 20.0},
@@ -1583,6 +1584,7 @@ class Compiler:
             return
         item, per = order["item"], order["per"]
         order["collecting"] = True
+        self.boiler_topup()
         while True:
             for mc, share in order["machines"]:
                 pos = mc["pos"]
@@ -1620,15 +1622,50 @@ class Compiler:
         # Top up to BOILER_TOPUP projected, not to a full stack: the projection
         # overestimates the draw, and coal that does not fit stays in hand
         # (a failed insert live).
-        coal = max(10, int(self.BOILER_TOPUP - max(0.0, self.boiler_joules) / value))
+        self.boiler_topup(max(10, int(self.BOILER_TOPUP - max(0.0, self.boiler_joules) / value)))
+
+    def boiler_topup(self, coal: int | None = None) -> None:
+        """Top the hand-fuelled first boiler up to BOILER_FILL, read live.
+
+        The projection above charges the machines' working draw only, and
+        the plan cannot know how much game time passes between two visits:
+        idle drain (1/30 of every machine's usage) runs on game time, and at
+        x10 every click costs ten times the game seconds. Live, m5-0454
+        (run-20261214-041136): the boiler's 40 coal from M3 ran out ~9400
+        game seconds later and every machine stopped. So before each wait
+        on powered work the character tops it up: `fill_to` makes the step
+        insert only what is missing (at most `coal`), whatever was burnt.
+        """
+        if self.grid_fed or self.boiler is None or not self.cell:
+            # Before the hand-craft cell the boiler carries one lab, whose
+            # draw research() charges; the 40 coal of M3 cover it.
+            return
+        value = self.gd.fuel_value(FUEL) or 4e6
+        coal = int(coal or self.BOILER_TOPUP)
+        back = self.pos
         self.ensure_fuel(coal)
-        self.insert(self.boiler, FUEL, coal)
-        self.boiler_joules += coal * value
+        pos = self.boiler
+        self.walk_to(pos[0], pos[1], reach=7.0, tol=2.0, stand_off=3.0)
+        self.emit(
+            "insert",
+            {"x": pos[0], "y": pos[1], "item": FUEL, "count": coal, "fill_to": self.BOILER_FILL},
+            [m.entity_contains(pos[0], pos[1], FUEL, 1)],
+            tag="boiler",
+            timeout=90.0,
+        )
+        # Worst case for the hands (all of it went in), best for the boiler.
+        self.stock[FUEL] = max(0, self.stock.get(FUEL, 0) - coal)
+        self.boiler_joules = max(self.boiler_joules + coal * value, self.BOILER_FILL * value)
+        # Back to where the plan was: later sites are chosen near the
+        # character, and a detour must not move them.
+        self.walk_to(back[0], back[1], reach=0.0, tol=2.0)
 
     #: Coal the first boiler should never be projected below (the lab and the
     #: model's estimate of the draw are not exact).
     BOILER_RESERVE = 10
     BOILER_TOPUP = 30
+    #: What a top-up fills the boiler to (its fuel slot holds one 50-coal stack).
+    BOILER_FILL = 40
 
     def cell_ensure(self, count: int, force: bool = False) -> None:
         """Grow the cell to at least `count` machines (capped by the config)."""

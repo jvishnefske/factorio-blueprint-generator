@@ -225,3 +225,48 @@ def test_one_pole_powers_both_the_engine_and_the_lab():
 
 def xy(step):
     return (step.params["x"], step.params["y"])
+
+
+def test_the_hand_fed_boiler_is_topped_up_before_the_cell_works_and_m3_is_unchanged():
+    """Live m5-0454 (run-20261214-041136): the M3 boiler's 40 coal ran out
+    under the cell's idle drain, which the plan never charged. Each wait on
+    the cell (and on research) while the boiler is the only power is now
+    preceded by a `fill_to` top-up; M1-M3, which resume from checkpoints,
+    keep their steps."""
+    mission = compile_real("M5", finite=True)
+    fills = [s for s in mission.steps if s.params.get("fill_to")]
+    assert fills and all(s.milestone == "M5" and s.params["item"] == "coal" for s in fills)
+    assert all(s.params["fill_to"] <= 50 for s in fills)  # one coal stack: the fuel slot
+    machines = {(s.params["x"], s.params["y"]) for s in mission.steps if s.kind == "set_recipe"}
+    first_cell_wait = next(
+        i
+        for i, s in enumerate(mission.steps)
+        if s.kind == "wait"
+        and any(
+            c.kind == "entity_contains" and (c.args["x"], c.args["y"]) in machines for c in s.expect
+        )
+    )
+    assert any(mission.steps.index(f) < first_cell_wait for f in fills)
+
+
+@pytest.mark.slow
+def test_m5_on_the_real_map_runs_at_the_live_x10_clock_without_the_boiler_running_dry():
+    """The live failure offline: with the calibrated live timings at
+    game.speed=10 every click costs ten times the game seconds, the cell's
+    idle drain ate the boiler's 40 coal and the old plan stopped at
+    m5-0540-wait with every machine unpowered."""
+    from live.simworld import load_calibration
+
+    mission = compile_real("M5", finite=True)
+    world = SimWorld(
+        gd=GD,
+        sim_map=real_map(finite=True),
+        inventory=dict(START),
+        calibration=load_calibration(),
+        speed=10.0,
+        log=lambda *_: None,
+    )
+    engine = Engine(world, log=lambda *_: None, clock=lambda: world.time, sleep=world.advance)
+    report = engine.run(mission)
+    bad = [(r.step_id, r.detail) for r in report.results if r.status not in ("verified", "skipped")]
+    assert not bad, bad[:5]

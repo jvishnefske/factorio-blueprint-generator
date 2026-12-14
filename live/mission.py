@@ -130,6 +130,19 @@ class WorldView:
         hits = self.entities_at(x, y, tol, name)
         return hits[0] if hits else None
 
+    def holds(self, x: float, y: float, item: str, tol: float = 0.6) -> int | None:
+        """How many of `item` the entity at (x, y) holds (contents and fuel).
+
+        None when there is no entity there or its inventories are not observed.
+        """
+        hit = self.entity_at(x, y, tol)
+        if hit is None:
+            return None
+        pools = [p for p in (hit.contents, hit.fuel) if p is not None]
+        if not pools:
+            return None
+        return int(sum(p.get(item, 0) for p in pools))
+
     def as_dict(self) -> dict:
         return {
             "x": self.x,

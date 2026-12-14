@@ -1268,3 +1268,22 @@ def test_a_drill_mines_the_ore_under_its_body_not_what_its_reach_touches():
     act(world, "place", entity="electric-mining-drill", x=0.5, y=0.5, connected=True)
     world.advance(20)
     assert world.bus.get("iron-ore", 0) > 0 and "stone" not in world.bus
+
+
+def test_a_fill_to_insert_tops_a_boiler_up_to_the_level_and_no_further():
+    """The model of actions.do_insert's `fill_to` (live m5-0454: the plan
+    could not know what the boiler burnt, so the top-up reads it)."""
+    world = sw.SimWorld(gd=GD, inventory={"coal": 30})
+    boiler = sw.SimEntity(name="boiler", x=0.0, y=0.0, fuel={"coal": 35.0})
+    world.entities.append(boiler)
+    assert "inserted 5x coal" in act(
+        world, "insert", x=0.0, y=0.0, item="coal", count=30, fill_to=40
+    )
+    assert boiler.fuel["coal"] == 40.0 and world.inventory["coal"] == 25
+    assert "already holds coal=40" in act(
+        world, "insert", x=0.0, y=0.0, item="coal", count=30, fill_to=40
+    )
+    assert world.inventory["coal"] == 25
+    boiler.fuel = {}
+    act(world, "insert", x=0.0, y=0.0, item="coal", count=20, fill_to=40)
+    assert boiler.fuel["coal"] == 20.0  # never more than the step's count
