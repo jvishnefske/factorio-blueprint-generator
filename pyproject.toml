@@ -58,6 +58,7 @@ source = [
     "live.compiler",
     "live.goals",
     "live.simworld",
+    "live.headless_backend",
     "live.actions",
     "live.bpimport",
     "live.sensors",
