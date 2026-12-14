@@ -68,13 +68,19 @@ SPLIT: dict[str, str] = {
     "run-20261212-095604": "train",
     "run-20261212-102914": "train",
     "run-20261212-112517": "train",
-    "run-20261212-194009": "train",
     "run-20261212-201444": "train",
     "run-20261212-204422": "train",
     "run-20261212-205503": "train",
     "run-20261212-204425": "heldout",
     "run-20261212-202530": "heldout",
     "run-20261213-185048": "heldout",
+}
+
+#: Runs in SPLIT whose directory and archive are both gone (their rows were in
+#: earlier commits of the dataset; the constants are fitted without them).
+LOST: dict[str, str] = {
+    "run-20261212-194009": "the stream run's directory (~/.hermes/cache/scratch/fbot-stream-runs) "
+    "was deleted outside this work on 2026-12-13, before the archive existed",
 }
 
 #: Runs left out, and why (anything not in SPLIT or here is reported as unknown).
@@ -189,6 +195,10 @@ def parse_anchors(log_text: str) -> list[tuple[int, int]]:
 
 
 def load_run(path: Path) -> LiveRun:
+    """A run from its directory, or from its archive in the repo (:func:`archive_run`)."""
+    if path.is_file():
+        raw = json.loads(gzip.decompress(path.read_bytes()))
+        return build_run(raw["run"], path, raw["report"], raw["run_log"], raw["journal"])
     report = json.loads((path / "report.json").read_text())
     log_text = (path / "run.log").read_text() if (path / "run.log").exists() else ""
     entries = []
@@ -197,6 +207,10 @@ def load_run(path: Path) -> LiveRun:
             entries.append(json.loads(line))
         except json.JSONDecodeError:  # a half-written last line
             continue
+    return build_run(path.name, path, report, log_text, entries)
+
+
+def build_run(run_id: str, path: Path, report: dict, log_text: str, entries: list) -> LiveRun:
     fast = report.get(GAME_SPEED_KEY)
     speed = 1.0
     if fast:
@@ -205,7 +219,7 @@ def load_run(path: Path) -> LiveRun:
     inv = INVENTORY_RE.search(log_text)
     pose = POSE_RE.search(log_text)
     run = LiveRun(
-        run_id=path.name,
+        run_id=run_id,
         path=path,
         speed=speed,
         fast=fast,
@@ -219,6 +233,47 @@ def load_run(path: Path) -> LiveRun:
     )
     run.game_s, run.start_tick = live_game_seconds(run)
     return run
+
+
+#: What an archived run keeps of its journal lines (the deltas list every tree).
+ARCHIVE_KEYS = ("step", "kind", "status", "attempts", "duration", "milestone", "tick0", "tick1")
+ARCHIVE_REPORT_KEYS = ("fast", "fast_mode", "git_commit", "milestone_ticks", "wall_seconds")
+
+
+def archive_run(path: Path, dest: Path) -> Path:
+    """What calibration needs of a run directory, small enough for the repo.
+
+    Run directories are scratch and do get deleted (the stream run of
+    2026-12-12 vanished during this work); the archive keeps the dataset
+    reproducible. The map is not kept: the seed-424242 fixture
+    (tests/data/map-424242-r200.json.gz) replays every archived run's steps
+    identically to its own map.json (checked for all ten, both clocks).
+    """
+    run = load_run(path)
+    report = json.loads((path / "report.json").read_text())
+    log_lines = [
+        line
+        for line in (path / "run.log").read_text().splitlines()
+        if PROGRESS_RE.search(line) or INVENTORY_RE.search(line) or POSE_RE.search(line)
+    ]
+    dest.mkdir(parents=True, exist_ok=True)
+    out = dest / f"{run.run_id}.json.gz"
+    out.write_bytes(
+        gzip.compress(
+            json.dumps(
+                {
+                    "run": run.run_id,
+                    "report": {k: report[k] for k in ARCHIVE_REPORT_KEYS if k in report},
+                    "run_log": "\n".join(log_lines),
+                    "journal": [{k: e[k] for k in ARCHIVE_KEYS if k in e} for e in run.entries],
+                    "last_step": last_live_step(run, Mission.load(path / "mission.json")),
+                    "mission": json.loads((path / "mission.json").read_text()),
+                }
+            ).encode(),
+            mtime=0,
+        )
+    )
+    return out
 
 
 def live_game_seconds(run: LiveRun) -> tuple[list[float], float | None]:
@@ -273,9 +328,18 @@ def live_game_seconds(run: LiveRun) -> tuple[list[float], float | None]:
     return out, start_tick
 
 
-def discover(roots=RUN_ROOTS) -> dict[str, Path]:
-    """run id -> directory, for every run with a journal, report, mission and map."""
+def run_id_of(path: Path) -> str:
+    """A run's id from its directory or its archive file."""
+    return path.name.removesuffix(".json.gz")
+
+
+def discover(roots=RUN_ROOTS, archive: Path | None = None) -> dict[str, Path]:
+    """run id -> its directory (journal, report, mission and map), or else its
+    archive in the repo (:func:`archive_run`)."""
     found = {}
+    if archive is not None and Path(archive).is_dir():
+        for path in sorted(Path(archive).glob("run-*.json.gz")):
+            found[run_id_of(path)] = path
     for root in roots:
         root = Path(root)
         if not root.is_dir():
@@ -689,7 +753,7 @@ def evaluate(
     rows: list[dict] = []
     milestones: dict = {}
     split = SPLIT if split is None else split
-    names = [split.get(p.name, "unknown") for p in paths]
+    names = [split.get(run_id_of(p), "unknown") for p in paths]
     if jobs > 1 and len(paths) > 1:
         import multiprocessing
         from concurrent.futures import ProcessPoolExecutor
@@ -709,7 +773,26 @@ def evaluate(
     return rows, milestones
 
 
+FIXTURE_MAP = ROOT / "tests" / "data" / "map-424242-r200.json.gz"
+
+
+def fixture_map() -> SimMap:
+    """The seed-424242 map every live run starts on (resources, water, trees, rocks)."""
+    raw = json.loads(gzip.decompress(FIXTURE_MAP.read_bytes()))
+    return SimMap(
+        resources={(x, y): name for name, x, y in raw["resources"]},
+        water={(x, y) for x, y in raw["water"]},
+        trees={(x, y): "tree-01" for x, y in raw["trees"]},
+        rocks={(x, y): name for name, x, y in raw["rocks"]},
+    )
+
+
 def load_data(path: Path) -> RunData:
+    if path.is_file():
+        raw = json.loads(gzip.decompress(path.read_bytes()))
+        return RunData(
+            run=load_run(path), mission=Mission.from_dict(raw["mission"]), sim_map=fixture_map()
+        )
     return RunData(
         run=load_run(path),
         mission=Mission.load(path / "mission.json"),
@@ -809,11 +892,11 @@ def run_pipeline(
     split: dict[str, str] | None = None,
 ) -> dict:
     split = SPLIT if split is None else split
-    found = discover(roots)
+    found = discover(roots, archive=Path(out_dir) / "live")
     unknown = sorted(set(found) - set(split) - set(EXCLUDED))
     paths = [p for run_id, p in found.items() if run_id in split]
-    train_paths = [p for p in paths if split[p.name] == "train"]
-    missing = sorted(set(split) - {p.name for p in paths})
+    train_paths = [p for p in paths if split[run_id_of(p)] == "train"]
+    missing = sorted(set(split) - {run_id_of(p) for p in paths})
     calibration_file = Path(calibration_file)
     old = json.loads(calibration_file.read_text()) if calibration_file.exists() else {}
     if refit or not old:
@@ -832,7 +915,7 @@ def run_pipeline(
             "provenance": {
                 "fitted_by": "python -m live.calibrate --fit",
                 "code_commit": git_head(),
-                "train_runs": sorted(p.name for p in train_paths),
+                "train_runs": sorted(run_id_of(p) for p in train_paths),
                 "heldout_runs": sorted(k for k, v in split.items() if v == "heldout"),
                 "fit_counts": fitted["fit_counts"],
                 "method": "per-kind non-negative least squares of live game seconds on "
@@ -854,7 +937,7 @@ def run_pipeline(
         "runs_found": sorted(found),
         "runs_unknown": unknown,
         "runs_missing": missing,
-        "excluded": EXCLUDED,
+        "excluded": {**EXCLUDED, **{k: f"lost: {v}" for k, v in LOST.items()}},
         "not_modelled": list(NOT_MODELLED),
         "params": params,
         "tolerances": old.get("tolerances", {}),
@@ -862,22 +945,34 @@ def run_pipeline(
         "calibrated": error_summary(rows, milestones, "sim_cal_game_s"),
         "milestones": milestones,
         "block_check": {
-            p.name: chk for p in paths if (chk := block_check(load_run(p))) is not None
+            run_id_of(p): chk for p in paths if (chk := block_check(load_run(p))) is not None
         },
-        "lp_forecast": {
-            label: lp_forecast(json.loads(Path(path).read_text()))
-            for label, path in (lp_reports or {}).items()
-            if Path(path).exists()
-        },
+        "lp_forecast": {},
     }
     out_dir = Path(out_dir)
+    # The LP runs take an hour each, so their forecast tables are kept beside
+    # the dataset and reused until new reports are given.
+    lp_file = out_dir / "lp-forecast.json"
+    if lp_reports:
+        result["lp_forecast"] = {
+            label: lp_forecast(json.loads(Path(path).read_text()))
+            for label, path in lp_reports.items()
+            if Path(path).exists()
+        }
+        if result["lp_forecast"]:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            lp_file.write_text(json.dumps(result["lp_forecast"], indent=1) + "\n")
+    elif lp_file.exists():
+        result["lp_forecast"] = json.loads(lp_file.read_text())
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "dataset.json.gz").write_bytes(
         gzip.compress(json.dumps({"rows": rows, "milestones": milestones}).encode(), mtime=0)
     )
     (out_dir / "report.json").write_text(json.dumps(result, indent=1) + "\n")
     log(f"[calibrate] wrote {out_dir}/dataset.json.gz and report.json")
-    export_heldout([p for p in paths if split[p.name] == "heldout"], out_dir / "heldout")
+    for p in paths:
+        if p.is_dir():  # refresh the archive from the run directory
+            archive_run(p, out_dir / "live")
     if make_plots:
         for path in plots(rows, milestones, out_dir):
             log(f"[calibrate] wrote {path}")
@@ -885,31 +980,6 @@ def run_pipeline(
         write_markdown(result, Path(markdown_path))
         log(f"[calibrate] updated the tables in {markdown_path}")
     return result
-
-
-def export_heldout(paths: list[Path], dest: Path) -> None:
-    """Each held-out run's mission and start state, so a test can replay it
-    without the run directory (the map is tests/data/map-424242-r200.json.gz,
-    which replays M1-M3 identically to the runs' own map.json)."""
-    dest.mkdir(parents=True, exist_ok=True)
-    for path in paths:
-        run = load_run(path)
-        (dest / f"{run.run_id}.json.gz").write_bytes(
-            gzip.compress(
-                json.dumps(
-                    {
-                        "run": run.run_id,
-                        "speed": run.speed,
-                        "fast": run.fast,
-                        "start_inventory": run.start_inventory,
-                        "start_pose": list(run.start_pose),
-                        "last_step": last_live_step(run, Mission.load(path / "mission.json")),
-                        "mission": json.loads((path / "mission.json").read_text()),
-                    }
-                ).encode(),
-                mtime=0,
-            )
-        )
 
 
 def lp_forecast(report: dict) -> dict:

@@ -1,0 +1,82 @@
+{
+ "model map, simulator as it was": {
+  "plan_start_s": 3787.6,
+  "goals": {
+   "M5": {
+    "forecast_s": 10987.6,
+    "sim_s": 9020.6,
+    "err_pct": 21.8
+   },
+   "M6": {
+    "forecast_s": 14587.6,
+    "sim_s": 13104.1,
+    "err_pct": 11.3
+   },
+   "M7": {
+    "forecast_s": 18187.6,
+    "sim_s": 19555.2,
+    "err_pct": -7.0
+   },
+   "M8": {
+    "forecast_s": 23587.6,
+    "sim_s": 23596.5,
+    "err_pct": -0.0
+   },
+   "M4": {
+    "forecast_s": 25387.6,
+    "sim_s": 25201.4,
+    "err_pct": 0.7
+   },
+   "M9": {
+    "forecast_s": 34387.6,
+    "sim_s": 44973.0,
+    "err_pct": -23.5
+   },
+   "M10": {
+    "forecast_s": 37987.6,
+    "sim_s": 48543.9,
+    "err_pct": -21.7
+   }
+  }
+ },
+ "model map, calibrated": {
+  "plan_start_s": 4781.3,
+  "goals": {
+   "M5": {
+    "forecast_s": 11981.3,
+    "sim_s": 12737.8,
+    "err_pct": -5.9
+   },
+   "M6": {
+    "forecast_s": 15581.3,
+    "sim_s": 18648.1,
+    "err_pct": -16.4
+   },
+   "M7": {
+    "forecast_s": 19181.3,
+    "sim_s": 25784.5,
+    "err_pct": -25.6
+   },
+   "M8": {
+    "forecast_s": 24581.3,
+    "sim_s": 32875.3,
+    "err_pct": -25.2
+   },
+   "M4": {
+    "forecast_s": 26381.3,
+    "sim_s": 35916.3,
+    "err_pct": -26.5
+   },
+   "M9": {
+    "forecast_s": 35381.3,
+    "sim_s": null,
+    "err_pct": null
+   },
+   "M10": {
+    "forecast_s": 38981.3,
+    "sim_s": null,
+    "err_pct": null
+   }
+  }
+ }
+}
