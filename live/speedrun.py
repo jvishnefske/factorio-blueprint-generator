@@ -28,6 +28,9 @@
     python live/speedrun.py live --through M1 --workdir /tmp/fbot-run
     python live/speedrun.py live --mission /tmp/rocket.json --workdir /tmp/fbot-run --resume
 
+    # start at a milestone checkpoint a run saved (live/checkpoint.py)
+    python live/speedrun.py --from-checkpoint ~/.cache/factorio-bot/checkpoints/M3-run-<stamp>
+
 A live run writes a journal next to the run directory, so `--resume` picks up
 after a crash or a restart and skips every step a previous process already
 verified (live/engine.py). Both modes end with the same report shape, so a
