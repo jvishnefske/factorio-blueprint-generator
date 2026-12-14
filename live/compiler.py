@@ -970,16 +970,37 @@ class Compiler:
     def clear_block(self, x0: int, y0: int, w: int, h: int) -> None:
         """Mine the trees and rocks inside a block so placements can land."""
         for tile, name in self.sites.natural_in(x0, y0, w, h):
-            cx, cy = self.terrain.aim(tile)
-            self.walk_to(cx, cy, reach=2.2, tol=1.5, stand_off=1.6)
-            self.emit(
-                "mine",
-                {"x": cx, "y": cy, "tol": 0.45},
-                [m.no_entity_at(cx, cy, 0.45, name)],
-                tag="clear",
-                timeout=90.0,
-            )
-            self._consume_natural(tile, name)
+            self.mine_natural(tile, name, "clear")
+
+    def mine_natural(
+        self, tile: tuple[int, int], name: str, tag: str, expect: list | None = None
+    ) -> None:
+        """Walk to the tree or rock on `tile` and mine it.
+
+        The check reads where the thing stands, not where the cursor points,
+        and by no name: a map without names calls every tree a tree-01, so a
+        named check passed while live m5-0724's tree-04 still stood. When the
+        aim had to leave the trunk (another tree's selection box covers it),
+        the step carries the trunk as `tx`/`ty` and is walked to from there;
+        otherwise the step is what it always was (checkpoints still resume).
+        """
+        cx, cy = self.terrain.aim(tile)
+        px, py = self.terrain.position(tile)
+        params: dict = {"x": cx, "y": cy, "tol": 0.45}
+        wx, wy = cx, cy
+        if (cx, cy) not in ((tile[0] + 0.5, tile[1] + 0.5), (px, py)):
+            params.update(tx=px, ty=py)
+            wx, wy = px, py
+        self.walk_to(wx, wy, reach=2.2, tol=1.5, stand_off=1.6)
+        tol = 0.45 if tile in self.terrain.boxes else 0.75
+        self.emit(
+            "mine",
+            params,
+            [m.no_entity_at(px, py, tol), *(expect or [])],
+            tag=tag,
+            timeout=90.0,
+        )
+        self._consume_natural(tile, name)
 
     def _consume_natural(self, tile: tuple[int, int], name: str) -> None:
         """Record that the run has mined this tree/rock, and bank its yield."""
@@ -1585,17 +1606,8 @@ class Compiler:
         for tile, name in trees:
             if got >= count:
                 break
-            cx, cy = self.terrain.aim(tile)
-            self.walk_to(cx, cy, reach=2.2, tol=1.5, stand_off=1.6)
             got += int(self.gd.mining_yield(name, "wood") or per)
-            self.emit(
-                "mine",
-                {"x": cx, "y": cy, "tol": 0.45},
-                [m.no_entity_at(cx, cy, 0.45, name), m.item_delta("wood", at_least=1)],
-                tag="chop",
-                timeout=90.0,
-            )
-            self._consume_natural(tile, name)
+            self.mine_natural(tile, name, "chop", [m.item_delta("wood", at_least=1)])
         if got < count:
             raise CompileError(f"not enough trees nearby for {count} wood")
 
