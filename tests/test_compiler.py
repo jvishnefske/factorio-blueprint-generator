@@ -395,8 +395,9 @@ def test_the_m3_mission_places_the_pump_facing_the_lake_and_the_engine_turned():
 
 
 def test_power_module_grows_the_plant_away_from_the_water():
-    """From M5 on: more boilers and engines, behind the first plant."""
-    comp = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD)
+    """The legacy pool (belt_logistics off): more boilers and engines, behind
+    the first plant. With belts, a belt-fed row instead (test_beltnet)."""
+    comp = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD, config=co.Config(belt_logistics=False))
     comp.researched.update({"steam-power", "electronics"})
     comp.power_module(3.0e6)
     plant = comp.power_plant
@@ -847,3 +848,17 @@ def test_hand_mining_goes_where_the_order_fits_on_finite_ore():
     # More than the whole map: the nearest reachable tile, with a note.
     assert c.mining_tile("copper-ore", 500) == (0, 0)
     assert any("has 500 ore" in n for n in c.notes)
+
+
+def test_later_power_grows_behind_the_first_row_not_along_new_shore():
+    """The model map's lake has room for few rows (M8 ran out of shore with
+    one new row per milestone): later rows are laid behind a row already
+    built, on its pump's pipe column, and only then on new shore."""
+    comp = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD)
+    comp.compile(through="M8")
+    assert comp.power_rows and max(p["rows"] for p in comp.power_rows) > 1
+    pumps = [s for s in comp.steps if s.kind == "place" and s.params["entity"] == "offshore-pump"]
+    assert len(pumps) == 1 + len(comp.power_rows)  # M3's plant + one per row plant
+    assert sum(len(p["boilers"]) for p in comp.power_rows) * 1.8e6 + 0.9e6 >= 0.99 * (
+        comp.power_capacity
+    )
