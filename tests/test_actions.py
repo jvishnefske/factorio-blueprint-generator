@@ -1903,3 +1903,30 @@ def test_input_pauses_use_the_realtime_sleep_not_the_game_sleep():
     live.do_craft(step("craft", item="stone-furnace", count=1, timeout=60.0))
     assert actions.CRAFT_OPEN_SETTLE in t["sleeps"] and actions.CRAFT_CLICK_GAP in t["sleeps"]
     assert t["game_sleeps"] == []
+
+
+def test_resource_tiles_skip_ore_under_a_building():
+    """Holding the mine button over ore under a drill picks the drill up: the
+    cursor selects the building, not the resource. The compiled M5 named the
+    coal tile under its own burner drill (m5-0538) and copper under electric
+    drills; live, those tiles must never be tried."""
+    ore = [
+        EntityView(ptr=1, cls="ResourceEntity", name="coal", x=1.5, y=0.5),
+        EntityView(ptr=2, cls="ResourceEntity", name="coal", x=2.5, y=0.5),
+        EntityView(ptr=3, cls="ResourceEntity", name="coal", x=1.5, y=-0.5),
+        EntityView(ptr=4, cls="ResourceEntity", name="coal", x=0.5, y=1.5),
+        # a 2x2 burner drill centred on (2.0, 0.0) covers (1.5, +-0.5), (2.5, +-0.5)
+        EntityView(ptr=5, cls="MiningDrill", name="burner-mining-drill", x=2.0, y=0.0),
+    ]
+    state = FakeState(inventory={}, entities=ore, pose=(0.5, 0.5))
+    live, _, _ = backend(state=state)
+    assert live.resource_tiles("coal", (1.5, 0.5)) == [(0.5, 1.5)]
+
+
+def test_under_building_turns_the_box_with_the_entity():
+    # a 3x2 boiler facing east stands 2x3
+    boiler = EntityView(ptr=1, cls="Boiler", name="boiler", x=0.0, y=0.5, direction=4)
+    assert actions.under_building(0.5, 1.5, [boiler])
+    assert not actions.under_building(1.5, 0.5, [boiler])
+    tree = EntityView(ptr=2, cls="Tree", name="tree-01", x=0.5, y=0.5)
+    assert not actions.under_building(0.5, 0.5, [tree])

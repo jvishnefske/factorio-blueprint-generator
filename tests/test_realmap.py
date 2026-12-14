@@ -26,29 +26,39 @@ from live.simworld import (  # noqa: E402
     SimMap,
     SimWorld,
     footprint,
+    mining_area,
     offshore_pump_can_build,
     offshore_pump_directions,
 )
 
 FIXTURE = ROOT / "tests" / "data" / "map-424242-r200.json.gz"
+#: Per-tile solid ore on the same fresh map (the oracle's ``amount``, tick 32).
+ORE_FIXTURE = ROOT / "tests" / "data" / "map-424242-r200-ore.json.gz"
 GD = gamedata.load()
 #: What the character really holds on a fresh --create map (read from memory).
 START = {"burner-mining-drill": 1, "stone-furnace": 1, "wood": 1}
 
 
-def real_map() -> SimMap:
+def real_map(finite: bool = False) -> SimMap:
+    """The real map; `finite` adds its per-tile ore (unbounded without it)."""
     raw = json.loads(gzip.decompress(FIXTURE.read_bytes()))
+    amounts = {}
+    if finite:
+        ore = json.loads(gzip.decompress(ORE_FIXTURE.read_bytes()))
+        amounts = {(x, y): amount for _name, x, y, amount in ore["amounts"]}
     return SimMap(
         resources={(x, y): name for name, x, y in raw["resources"]},
         water={(x, y) for x, y in raw["water"]},
         trees={(x, y): "tree-01" for x, y in raw["trees"]},
         rocks={(x, y): name for name, x, y in raw["rocks"]},
+        amounts=amounts,
     )
 
 
-def compile_real(through: str):
+def compile_real(through: str, finite: bool = False):
     config = co.Config(start_inventory=dict(START))
-    return co.Compiler(terrain=real_map(), gd=GD, config=config).compile(through=through)
+    terrain = real_map(finite)
+    return co.Compiler(terrain=terrain, gd=GD, config=config).compile(through=through)
 
 
 def test_fixture_is_the_map_the_live_runs_use():
@@ -86,6 +96,88 @@ def test_every_bootstrap_drill_has_a_furnace_over_its_output_and_nothing_overlap
         assert any(out in tiles_of[f.id] for f in furnaces), f"{drill.id} feeds no furnace"
 
 
+def test_the_ore_fixture_is_the_same_map():
+    terrain = real_map(finite=True)
+    assert set(terrain.amounts) <= set(terrain.resources)
+    iron = [t for t, name in terrain.resources.items() if name == "iron-ore"]
+    assert all(t in terrain.amounts for t in iron)
+    # The starting iron patch: 651 tiles, 339288 ore (oracle, tick 32).
+    assert sum(terrain.amounts[t] for t in iron) == 339288
+
+
+def test_the_bootstrap_pairs_stand_on_enough_ore_for_the_plates_they_smelt():
+    """Live, m5-0381 waited 4 x 960 s at a burner drill with no ore left: the
+    M2 pairs went on the nearest iron, the patch edge, where (66, 17) held
+    711 ore and (65, 19) 842. Until the electric smeltery is up in M5 the
+    pairs smelt every plate the hands use (~1200 each on this map), so with
+    finite ore the same plan stalled offline at m5-0702. A pair's site has to
+    hold `pair_min_ore`."""
+    mission = compile_real("M2", finite=True)
+    terrain = real_map(finite=True)
+    drills = [
+        s
+        for s in mission.steps
+        if s.kind == "place" and s.milestone == "M2" and s.params["entity"] == "burner-mining-drill"
+    ]
+    assert len(drills) == 2
+    for drill in drills:
+        area = mining_area("burner-mining-drill", drill.params["x"], drill.params["y"])
+        ore = sum(terrain.amount(t) for t in area if terrain.resources.get(t) == "iron-ore")
+        assert ore >= co.Config().pair_min_ore, (drill.id, drill.params, ore)
+
+
+def test_with_unbounded_ore_the_pairs_stay_where_they_were():
+    """No amounts (the model map, this fixture without its ore) -> every site
+    qualifies, and M2 picks the nearest pair sites as before."""
+    mission = compile_real("M2")
+    drills = [
+        (s.params["x"], s.params["y"])
+        for s in mission.steps
+        if s.kind == "place" and s.milestone == "M2" and s.params["entity"] == "burner-mining-drill"
+    ]
+    assert drills == [(66.0, 17.0), (65.0, 19.0)]
+
+
+def test_a_patch_too_poor_for_the_minimum_gets_its_richest_sites():
+    config = co.Config(start_inventory=dict(START), pair_min_ore=10**7)
+    compiler = co.Compiler(terrain=real_map(finite=True), gd=GD, config=config)
+    mission = compiler.compile(through="M2")
+    terrain = real_map(finite=True)
+    ore = []
+    for s in mission.steps:
+        if (
+            s.kind == "place"
+            and s.params["entity"] == "burner-mining-drill"
+            and s.milestone == "M2"
+        ):
+            area = mining_area("burner-mining-drill", s.params["x"], s.params["y"])
+            ore.append(sum(terrain.amount(t) for t in area))
+    # The patch's richest 2x2 holds 4496 (oracle); both pairs sit near the top.
+    assert len(ore) == 2 and min(ore) > 4300, ore
+
+
+@pytest.mark.parametrize("finite", [False, True])
+def test_no_hand_mining_under_a_building_the_mission_placed(finite):
+    """The game mines the building, not its ore, under the cursor. The old
+    compiler sent the hands to the nearest ore tile, built over or not: 12 of
+    M5's 126 mine_resource steps (coal under the m5-0444 burner drill, copper
+    under two electric drills)."""
+    mission = compile_real("M5", finite=finite)
+    built: dict = {}
+    under = []
+    for s in mission.steps:
+        if s.kind == "place":
+            tiles = footprint(
+                GD, s.params["entity"], s.params["x"], s.params["y"], s.params.get("direction", 0)
+            )
+            built.update(dict.fromkeys(tiles, s.id))
+        elif s.kind == "mine_resource":
+            tile = (int(s.params["x"] // 1), int(s.params["y"] // 1))
+            if tile in built:
+                under.append((s.id, built[tile]))
+    assert not under, under[:5]
+
+
 def test_m2_on_the_real_map_executes_in_the_simulator(tmp_path):
     mission = compile_real("M2")
     world = SimWorld(gd=GD, sim_map=real_map(), log=lambda *_: None)
@@ -116,6 +208,18 @@ def test_m5_on_the_real_map_executes_in_the_simulator():
     # tests/test_simworld.py and tests/test_compiler.py; what stays here is
     # that the whole of M5 runs, well past the 360 steps the live run made.
     assert sum(1 for s in mission.steps if s.milestone == "M5") > 361
+
+
+@pytest.mark.slow
+def test_m5_on_the_real_map_with_finite_ore_executes_in_the_simulator():
+    """The same, with the map's real per-tile ore: the bootstrap pairs used to
+    run dry and the plan waited at m5-0702 for plates that never came."""
+    mission = compile_real("M5", finite=True)
+    world = SimWorld(gd=GD, sim_map=real_map(finite=True), inventory=dict(START))
+    engine = Engine(world, log=lambda *_: None, clock=lambda: world.time, sleep=world.advance)
+    report = engine.run(mission)
+    bad = [(r.step_id, r.detail) for r in report.results if r.status not in ("verified", "skipped")]
+    assert not bad, bad[:5]
 
 
 # -- the first steam plant, on the real shoreline --------------------------------

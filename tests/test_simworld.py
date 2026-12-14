@@ -1222,6 +1222,26 @@ def test_hand_mining_spends_tiles_in_reach_then_reports_exhaustion():
     assert "out of reach" in act(world, "mine_resource", resource="stone", count=1)
 
 
+def test_ore_under_a_building_cannot_be_hand_mined():
+    """The game's cursor selects the building over its ore, and the held button
+    picks the building up. The compiled M5 hand-mined coal under its own burner
+    drill (m5-0538): the model let it, the game would not."""
+    tiles = {(x, y): "coal" for x in range(0, 4) for y in range(0, 2)}
+    world = sw.SimWorld(
+        sim_map=sw.SimMap(resources=tiles, amounts={t: 10 for t in tiles}),
+        inventory={"burner-mining-drill": 1},
+    )
+    world.x, world.y = 2.0, 2.5
+    act(world, "place", entity="burner-mining-drill", x=1.0, y=1.0)  # covers x 0..1
+    detail = act(world, "mine_resource", resource="coal", count=3, x=0.5, y=0.5)
+    assert "under burner-mining-drill" in detail and "coal" not in world.inventory
+    # Without a named tile, and when one runs dry, only the free tiles are spent.
+    assert "mined 25x coal" in act(world, "mine_resource", resource="coal", count=25)
+    assert all(world.map.amount(t) == 10 for t in [(0, 0), (1, 0), (0, 1), (1, 1)])
+    assert world.map.amount((2, 0)) < 10 or world.map.amount((2, 1)) < 10
+    assert sw.SimMap(resources=tiles).nearest("coal", 0, 0, exclude=set(tiles)) is None
+
+
 def test_queuing_research_keeps_the_running_ones_progress_and_takes_queued_prerequisites():
     world = sw.SimWorld(researched={"automation-science-pack", "electronics", "automation"})
     world.entities.append(sw.SimEntity(name="lab", x=0.5, y=0.5, connected=True))

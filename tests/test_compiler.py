@@ -760,3 +760,67 @@ def test_smeltery_is_sized_for_the_whole_plan_not_per_pack():
     assert comp.mining_rate["iron-ore"] >= comp.smelter_rate["iron-plate"] * 0.9
     note = next(n for n in mission.meta["notes"] if "of iron-plate" in n)
     assert "smeltery: +" in note
+
+
+def test_hand_mining_spends_the_compilers_map_so_the_next_order_goes_to_fresh_ore():
+    """The compiler never spent the ore its hands mined: on the real map with
+    finite ore the next copper order named (38, 108), emptied by the one
+    before, and the simulator (like the game) went to the nearest ore left,
+    out of reach (m5-0663)."""
+    tiles = {(x, 0): "stone" for x in range(3, 9)}
+    c = co.Compiler(
+        terrain=SimMap(resources=tiles, amounts={t: 10 for t in tiles}),
+        gd=GD,
+        config=co.Config(),
+    )
+    c.pos = (0.5, 0.5)
+    c.mine_resource("stone", 10)
+    c.mine_resource("stone", 10)
+    mined = [s.params["x"] for s in c.steps if s.kind == "mine_resource"]
+    assert mined == [3.5, 4.5]
+    assert c.terrain.resource_at((3, 0)) is None and c.terrain.amount((5, 0)) == 10
+
+
+def test_hand_mining_never_names_ore_under_a_building_or_out_of_reach():
+    tiles = {(x, y): "stone" for x in range(0, 6) for y in range(0, 2)}
+    c = co.Compiler(terrain=SimMap(resources=tiles), gd=GD, config=co.Config())
+    c.pos = (-3.0, 0.5)
+    c.built.update({(0, 0), (1, 0), (0, 1), (1, 1)})
+    assert c.mining_tile("stone") == (2, 0)
+    # All of it built over: nothing to mine.
+    c.built.update(tiles)
+    with pytest.raises(co.CompileError, match="no stone"):
+        c.mining_tile("stone")
+
+
+def test_hand_mining_skips_ore_walled_in_by_buildings():
+    """The nearest free copper tile can be a gap between electric drills: no
+    ground within reach of it can be walked to, so a farther tile is used."""
+    tiles = {(10, 0): "copper-ore", (20, 0): "copper-ore"}
+    c = co.Compiler(terrain=SimMap(resources=tiles), gd=GD, config=co.Config())
+    c.built.update(
+        (10 + dx, dy) for dx in range(-3, 4) for dy in range(-3, 4) if max(abs(dx), abs(dy)) >= 1
+    )
+    c.pos = (14.6, 0.5)
+    assert c.mining_tile("copper-ore") == (20, 0)
+    # Nothing reachable at all: the nearest stands, and a note says so.
+    c.terrain.resources.pop((20, 0))
+    assert c.mining_tile("copper-ore") == (10, 0)
+    assert any("ore in reach on foot" in n for n in c.notes)
+
+
+def test_hand_mining_goes_where_the_order_fits_on_finite_ore():
+    """m5-0657 (offline, finite ore): the nearest free copper tile held 14 ore
+    and the order was 67; everything else in reach was under drills."""
+    tiles = {(0, 0): "copper-ore", (10, 0): "copper-ore", (11, 0): "copper-ore"}
+    c = co.Compiler(
+        terrain=SimMap(resources=tiles, amounts={(0, 0): 14, (10, 0): 40, (11, 0): 40}),
+        gd=GD,
+        config=co.Config(),
+    )
+    c.pos = (-1.5, 0.5)
+    assert c.mining_tile("copper-ore", 10) == (0, 0)
+    assert c.mining_tile("copper-ore", 67) == (10, 0)
+    # More than the whole map: the nearest reachable tile, with a note.
+    assert c.mining_tile("copper-ore", 500) == (0, 0)
+    assert any("has 500 ore" in n for n in c.notes)
