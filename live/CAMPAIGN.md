@@ -392,7 +392,7 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
   86/50 copper ore (m5-1128), stopped at m5-1147. run-20261214-150100 (55849b5): 13/12 circuits (a late count
   read as a miss), m5-1105 failed again. run-20261214-151557 (41fbd27): m5-1105 verified first try,
   **1550/5941 verified, 1 recovery, tick 3267692**, stopped by hand at m5-1551-recipe. Sim: model-map M5 with the cap
-  5174/5174 (was failed at m5-0873). 6 new tests, each fails on the code before it. Fast suite 1583 passed, cov
+  5174/5174 (was failed at m5-0873). 5 new tests, each fails on the code before it. Fast suite 1583 passed, cov
   95.41%, ruff clean. M1-M3 compile unchanged (M3-run-20261213-223312 resumes 222/0 dropped). Resuming
   M3-run-20261214-122215 now keeps 971 and replays 62 fuel top-ups.
   NEXT BLOCKER: m5-1551-recipe. set_recipe('inserter') and memory reads 'burner-inserter' (3 attempts x 4 recoveries).
