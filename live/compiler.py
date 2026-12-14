@@ -583,6 +583,8 @@ class Compiler:
         self.researched: set[str] = set(self.cfg.researched)
         self.pos: tuple[float, float] = (0.0, 0.0)
         self.steps: list[m.Step] = []
+        #: The footprint the current placement builds (walk_to's `seal`).
+        self._seal: frozenset[tuple[int, int]] = frozenset()
         self.layout_gaps: list[str] = []
         self.notes: list[str] = []
         self._n = 0
@@ -678,6 +680,7 @@ class Compiler:
         reach: float = 6.0,
         tol: float = 2.0,
         stand_off: float = 0.0,
+        seal: frozenset[tuple[int, int]] = frozenset(),
     ) -> None:
         """Walk to where the next action can be performed, if we are not there.
 
@@ -685,10 +688,21 @@ class Compiler:
         the character has collision, so standing *on* a build site makes the
         placement click land on the character and nothing gets built (seen
         live - the read-back reported "found character instead").
+
+        `seal` is the footprint the action is about to build: the spot must
+        not be walled in once it stands (see `free_after`).
         """
+        self._seal = seal
+        try:
+            dist = math.hypot(self.pos[0] - x, self.pos[1] - y)
+            if stand_off <= dist <= reach and self.free_after(*self.pos):
+                return
+            self._walk_to(x, y, reach, tol, stand_off)
+        finally:
+            self._seal = frozenset()
+
+    def _walk_to(self, x: float, y: float, reach: float, tol: float, stand_off: float) -> None:
         dist = math.hypot(self.pos[0] - x, self.pos[1] - y)
-        if stand_off <= dist <= reach:
-            return
         if dist < 1e-6:
             ux, uy = 1.0, 0.0
         else:
@@ -734,7 +748,33 @@ class Compiler:
         side, and the walk ended 1.9 tiles short four times
         (:func:`live.simworld.walled_in` has the measurement).
         """
-        return self.can_stand(x, y) and not walled_in(self.walk_blocked, (x, y), self.pos)
+        return (
+            self.can_stand(x, y)
+            and not walled_in(self.walk_blocked, (x, y), self.pos)
+            and self.free_after(x, y)
+        )
+
+    #: Where no walk ends: the pocket check's origin for "can still get out".
+    _FAR = (1e9, 1e9)
+
+    def free_after(self, x: float, y: float) -> bool:
+        """Is (x, y) still open ground (not a pocket) once the footprint the
+        current action builds (`_seal`) stands too?
+
+        Live run-20261214-075355, m5-0608: a power row's pole went into the
+        one-tile gap between two engine columns while the character stood in
+        that gap, the poles above and below closed it, and m5-0609-walk
+        failed from inside it four times. Each spot was reachable when it was
+        chosen; what sealed it was the building placed from there.
+        """
+        seal = self._seal
+        if not seal:
+            return True
+
+        def blocked(tile: tuple[int, int]) -> bool:
+            return tile in seal or self.walk_blocked(tile)
+
+        return not walled_in(blocked, (x, y), self._FAR)
 
     def standing_spot(
         self,
@@ -803,7 +843,7 @@ class Compiler:
     ) -> tuple[float, float] | None:
         """The open spot nearest `wanted` that the character can walk to, or None."""
         for spot in self._open_spots(target, wanted, stand_off, reach):
-            if not walled_in(self.walk_blocked, spot, self.pos):
+            if not walled_in(self.walk_blocked, spot, self.pos) and self.free_after(*spot):
                 return spot
         return None
 
@@ -973,7 +1013,14 @@ class Compiler:
         # Stand well clear and arrive accurately: the walk's tolerance has to
         # be smaller than the stand-off, or the character can end up on the
         # build site anyway (its collision then blocks the placement).
-        self.walk_to(cx, cy, reach=7.0, tol=1.0, stand_off=3.0 + max(w, h) / 2)
+        self.walk_to(
+            cx,
+            cy,
+            reach=7.0,
+            tol=1.0,
+            stand_off=3.0 + max(w, h) / 2,
+            seal=frozenset((tile[0] + i, tile[1] + j) for i in range(w) for j in range(h)),
+        )
         params: dict = {"entity": entity, "x": cx, "y": cy, "direction": direction}
         if connected:
             params["connected"] = True
