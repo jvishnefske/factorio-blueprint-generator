@@ -625,3 +625,15 @@ def test_remove_edge_normal_and_delayed_independently() -> None:
     assert g.successors("a", delayed=True) == frozenset()
     with pytest.raises(KeyError):
         g.remove_edge("a", "b")
+
+
+def test_incremental_cache_is_not_stale_after_direct_graph_mutation() -> None:
+    inc = Incremental()
+    for i in range(3):
+        inc.add_node(i)
+    inc.add_edge(0, 1)
+    inc.update_order()
+    inc.graph.add_edge(1, 2)  # bypasses the wrapper: the graph's own counter must catch it
+    assert inc.update_order() == update_order(inc.graph) == [[0], [1], [2]]
+    inc.graph.add_node(3)
+    assert not inc.is_cached
