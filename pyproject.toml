@@ -52,10 +52,23 @@ source = [
     "live.runstats",
     "live.buildorder",
     "live.bench_planner",
+    "live.orch.db",
+    "live.orch.spec",
+    "live.orch.protocol",
+    "live.orch.ckpt",
+    "live.orch.runner",
+    "live.orch.scheduler",
+    "live.orch.daemon",
+    "live.orch.cli",
+    "live.orch.http",
+    "live.orch.report",
+    "live.orch.worker",
+    "live.orch.rollouts",
+    "live.orch.verify",
 ]
 
 [tool.coverage.report]
-fail_under = 93
+fail_under = 95
 show_missing = true
 
 [tool.ruff]
