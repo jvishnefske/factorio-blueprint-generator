@@ -94,6 +94,9 @@ CONTAINER_STACKS_DEFAULT = 16
 # a run reached blue science with 24 000 spare circuits and one iron plate.
 INSERTER_ITEMS_PER_SEC = 2.3
 INPUT_BUFFER_RECIPES = 4
+#: Fuel items an inserter keeps in a belted burner machine's fuel slot (the
+#: game's inserters stop topping fuel up at a small count, not a full stack).
+BELT_FUEL_ITEMS = 5.0
 # A machine making one-off hardware to a limit (a mall) holds one craft's
 # ingredients: four crafts of rocket silo is 4000 steel parked in one machine.
 LIMITED_BUFFER_RECIPES = 1
@@ -1025,12 +1028,20 @@ class SimWorld:
         return take
 
     def _belt_refill(self, ent: SimEntity, items: list[tuple[str, float]], dt: float) -> None:
-        """A belted machine's input inserters top its buffer up off the belts."""
+        """A belted machine's input inserters top its buffer up off the belts.
+
+        A burner machine's inserters also load its fuel slot, as the game's
+        do: a belted stone furnace burns only the coal that reaches it by belt
+        (it has no bus to pull from, see :meth:`_burn`).
+        """
         recipes_ahead = LIMITED_BUFFER_RECIPES if ent.limits else INPUT_BUFFER_RECIPES
+        burner = getattr(self.gd.machines.get(ent.name), "energy", "") == "burner"
         for link in self._belt_links(ent, "draws"):
             if link.net is None or not self._link_live(link):
                 continue
             budget = INSERTER_ITEMS_PER_SEC * dt * self.power_ratio
+            if burner:
+                budget -= self._belt_fuel(ent, link, budget)
             for name, per_craft in items:
                 if budget <= 1e-12:
                     break
@@ -1044,6 +1055,23 @@ class SimWorld:
                 if got > 0:
                     ent.inputs[name] = ent.inputs.get(name, 0.0) + got
                     budget -= got
+
+    def _belt_fuel(self, ent: SimEntity, link: beltnet.Link, budget: float) -> float:
+        """Top a burner's fuel slot up to BELT_FUEL_ITEMS from one link; returns
+        how many items the inserter spent on it."""
+        have = sum(ent.fuel.values())
+        moved = 0.0
+        for item in sorted(self.belt_pools.get(link.net, {})):
+            want = min(BELT_FUEL_ITEMS - have - moved, budget - moved)
+            if want <= 1e-9:
+                break
+            if self.gd.fuel_value(item) <= 0 or not self._burns(ent, item):
+                continue
+            got = self._belt_take(link, item, want)
+            if got > 0:
+                ent.fuel[item] = ent.fuel.get(item, 0.0) + got
+                moved += got
+        return moved
 
     def _run_belted(self, ent: SimEntity, dt: float) -> None:
         """Per step: empty what waits in the output, fill a belted chest, and
