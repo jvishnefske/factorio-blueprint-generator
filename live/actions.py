@@ -59,7 +59,13 @@ INV_SLOT0 = (341, 241)  # first main-inventory slot, character screen open
 INV_PITCH = 31
 INV_COLUMNS = 10
 FIRST_RECIPE_SLOT = (668, 272)  # first result with the crafting search active
-RECIPE_BUTTON = (560, 250)  # machine GUI: the recipe-select button (not measured yet)
+# An assembler that has a recipe opens its machine GUI: the character's
+# inventory on the left (the same grid as INV_SLOT0), the machine on the
+# right with a gear button beside the recipe name that opens the picker.
+# Measured live on run-20261214-020339 (m5-0444-recipe, screenshot of :96):
+# the button spans x 924-952, y 343-371. The old (560, 250) was inventory
+# slot 7, so the "recipe button" click picked up a stack instead.
+RECIPE_BUTTON = (938, 357)
 # The recipe picker a machine with no recipe opens straight away ("Select a
 # recipe for assembling"): its first result with the search active. Measured
 # on the video of run-20261213-223312 (m5-0333-recipe, 22:41): the red-pack

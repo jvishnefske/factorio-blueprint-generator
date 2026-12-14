@@ -1008,6 +1008,16 @@ def test_set_recipe_reads_the_machine_again_after_a_torn_read():
     assert ("click", *actions.RECIPE_BUTTON, 1) in session.calls
 
 
+def test_the_recipe_button_is_not_on_the_character_inventory():
+    """m5-0444-recipe: the machine GUI shows the character inventory on the
+    left; the old RECIPE_BUTTON was its slot 7, so the click took a stack."""
+    half = actions.INV_PITCH / 2
+    for slot in range(80):
+        sx, sy = actions.inv_slot_px(slot)
+        bx, by = actions.RECIPE_BUTTON
+        assert abs(bx - sx) > half or abs(by - sy) > half, slot
+
+
 def test_set_recipe_reports_an_empty_picker():
     session = FakeSession(slot_filled=False)
     live, session, _ = backend(session=session, state=FakeState(pose=(0.0, 0.0)))
