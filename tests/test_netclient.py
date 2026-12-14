@@ -262,3 +262,18 @@ def test_spike_against_real_server(tmp_path):
     spike = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(spike)
     assert spike.main(["--stay", "10", "--walk", "1.0"]) == 0
+
+
+def test_join_without_downloading_the_map(stub):
+    """The server only needs the state reports (PROTOCOL.md 0.3); no block is fetched."""
+    c = NetClient(stub.addr, "stubbot", log=lambda *_: None, download_map=False)
+    c.join(timeout=10)
+    assert c.blocks == {} and c.map_bytes is None
+    assert stub.states[:5] == [
+        "ConnectedWaitingForMap",
+        "ConnectedDownloadingMap",
+        "ConnectedLoadingMap",
+        "TryingToCatchUp",
+        "WaitingForCommandToStartSendingTickClosures",
+    ]
+    c.leave()
