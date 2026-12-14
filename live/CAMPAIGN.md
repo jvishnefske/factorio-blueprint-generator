@@ -38,7 +38,8 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
       `m5-red-automated` is reached in a report.json. Verify assembler-cell steps (set_recipe, insert/take on assemblers,
       [iter 4: set_recipe new+change fixed (PR #22); iter 6: m5-0223 resume pose (PR #24), m5-0454 boiler,
       m5-0558 wait out of sight, m5-0224 dead tick mirror, m5-0617 bad inventory pointer (PR #25); live M5
-      now 752/5121; next blocker m5-0753: the wired plant's boilers get no coal (sim "connected" magic)]
+      now 752/5121; iter 7: m5-0753 fixed offline (belt-fed boiler rows, PR #26), NOT run live;
+      next: live run from the M3 checkpoint, and the x10-sim stall at m5-4345 (row coal column runs dry)]
       memory reads of assembler contents) and record which are real.
 - [ ] C5 M6 (green science, growing mining/smelting) the same way, from the M5 checkpoint.
 - [ ] C6 M7 (oil) and M8 (blue science) as far as the time allows: pipes/fluids layout is the next router.
@@ -147,3 +148,35 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
   plant, keep topping up every boiler until then, and make the sim refuse unbelted boiler fuel (C3 "no connected
   pool"). Also seen: m5-0397-chop names a tree already gone every run (accepted from the world). Unverified: the
   OverflowError after a tick re-lock in run5, and the CAMPAIGN live checks of C3c.
+
+- 2026-12-14 (hermes, between iterations) PRIORITY before any new item: PR #17 (campaign/c2-finite-ore) FAILS CI's slow job:
+  tests/test_speedrun_sim.py::test_the_lp_build_order_launches_a_rocket_sooner_than_the_default fails with ['m9-13126-take']
+  (the rocket-sim PR #13 passed it on unbounded-ore model maps; finite ore stops M9 on a plate shortfall, as rocket-sim
+  predicted). Iteration 3 called m9-13126-take "pre-existing on baseline 0015bec": that baseline predates #13's fixes, so
+  re-check on fbg/main. Fix the CAUSE (M9 plate supply under finite ore: more drills/patch hand-over in the planner), do NOT
+  xfail/skip/loosen the test. Also #17/#23 now CONFLICT after #16 was squash-merged: rebase the stack (git rebase --onto
+  fbg/main <old-c1-tip> <branch>) and re-push with --force-with-lease only to your own campaign/* branches.
+  Do this as C2b before continuing with m5-0753 (boilers unfuelled live after the wired plant is placed).
+- 2026-12-14 iter 7, C4 (not done; m5-0753 fixed offline, no live run). PR
+  https://github.com/jvishnefske/factorio-blueprint-generator/pull/26 (branch campaign/c4-power-rows = `campaign`
+  HEAD, stacked on #17/#23/#24/#25: needs C3's belted_feed/route_into). Commits 2871483 (code+tests), 39948a0
+  (PROGRESS). The rebase onto fbg/main dropped C1/#22 commits (squash-merged as #16/#22); PROGRESS.md conflict
+  resolved, both sides kept. Cause of m5-0753: power_module placed M5's extension boilers/engines `connected`,
+  scattered, no pump/pipe/wire, coal from the sim's pool. It then set grid_fed, so the first boiler was never topped
+  up again. Fix: with belt_logistics, Compiler.power_row builds real rows: own offshore pump, pipe column, boilers
+  end to end (pipes between), 2 engines each, a coal belt + inserter per boiler, poles chained to the network, and an
+  electric coal drill column belted into each row's head. 50 boot coal per boiler goes in AFTER the feed belt
+  (before it, the coal burnt out at x10 during ~150 belt placements: calibrated x10 sim stalled at m5-0954). Later
+  power extends a row backwards on its pipe column (growth land held, routes kept off it), then takes new shore (the
+  model lake ran out at M8). Sim: belted boilers are fed only by inserters; hand-placed engines count only when a pole
+  covers them. Router: belts keep off the approach tile of a module's other ports (model-map coal lane walled the ore
+  port). 9 new tests (the behavioural ones fail on old code), fast suite 1511 passed (2 test_perf: matplotlib not in the
+  dev shell), cov 95.57%, ruff clean; model M10 compiles. Offline real map finite M5 speed 1: 0 failures, 16852 s,
+  row boilers working on belt coal. Calibrated x10 sim: stops at m5-4345 (game 115335 s), all boilers dry. Likely
+  cause (not confirmed): the row's 2 coal drills (109.5,-22.5)/(109.5,-19.5) stand on ~54k coal (overlapping areas),
+  and 0.9/s for 115k game s needs ~115k. M5 steps from m5-0575 on changed (M1-M3 unchanged: the M3 checkpoint
+  still resumes). NEXT: (1) size or relocate the row's coal drills for ore over the run (C2-style, e.g. a coal
+  column on the richest site or more drills as the patch depletes), re-run the calibrated x10 sim to the end;
+  (2) live x10 from checkpoints/M3-run-20261213-223312 --through M5 to check the row's pump/pipe/boiler/
+  inserter geometry in the game (the fluid connections follow M3's checked drawing but have never run live).
+
