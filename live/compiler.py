@@ -545,6 +545,10 @@ class Compiler:
         self.modules: list[Module] = []
         # One steam plant, extended as the factory's draw grows.
         self.power_plant: dict | None = None
+        # Belt-fed boiler rows (power_row), each on its own shore, and the
+        # land behind them that later rows grow into (kept free of routes).
+        self.power_rows: list[dict] = []
+        self.power_growth: set[tuple[int, int]] = set()
         self.power_capacity = 0.0
         # Electric draw of things placed outside a module (mining drills, the
         # silo), so the power plant can be sized for the whole base.
@@ -2249,7 +2253,12 @@ class Compiler:
             abs(ay - by) + 1,
         )
 
-    def _shore_site(self) -> tuple[tuple[int, int], int]:
+    def _shore_site(
+        self,
+        w: int | None = None,
+        h: int | None = None,
+        near: tuple[float, float] | None = None,
+    ) -> tuple[tuple[int, int], int]:
         """Where the steam plant's pump goes: (pump tile, direction it faces).
 
         The game's rule (simworld.offshore_pump_water_tiles): the pump stands
@@ -2267,17 +2276,18 @@ class Compiler:
         exactly one direction is valid - then the game's choice is ours.
         """
         water = self.terrain.water
+        w = self.STEAM_PLANT_W if w is None else w
+        h = self.STEAM_PLANT_H if h is None else h
+        near = self.pos if near is None else near
         candidates = []
         for wx, wy in water:
             for direction, (fx, fy) in FACING.items():
                 tile = (wx - fx, wy - fy)
                 if offshore_pump_directions(water, tile) == [direction]:
-                    dist = (tile[0] + 0.5 - self.pos[0]) ** 2 + (tile[1] + 0.5 - self.pos[1]) ** 2
+                    dist = (tile[0] + 0.5 - near[0]) ** 2 + (tile[1] + 0.5 - near[1]) ** 2
                     candidates.append((dist, tile, direction))
         for _dist, pump, direction in sorted(candidates):
-            block = self._plant_block(
-                pump, direction, (0, 0, self.STEAM_PLANT_W, self.STEAM_PLANT_H)
-            )
+            block = self._plant_block(pump, direction, (0, 0, w, h))
             if not self.sites.is_free(*block, avoid_resources=True):
                 continue
             x0, y0, w, h = block
@@ -2582,8 +2592,23 @@ class Compiler:
         dx, dy = STEP_OF[dst.port_dir]
         goal = (hx + dst.origin[0] - dx, hy + dst.origin[1] - dy)
 
+        # The tile in front of each of dst's other ports is where that port's
+        # own belt has to come in: a route across it walls the port off (the
+        # model map: the coal lane's belt ran past the ore port, m5 iron-ore
+        # goal blocked).
+        others = {
+            (px + dst.origin[0] - dx, py + dst.origin[1] - dy)
+            for name, (px, py) in dst.in_ports.items()
+            if name != item
+        }
+
         def blocked(tile: tuple[int, int]) -> bool:
-            return tile in self.built or tile in self.terrain.water
+            return (
+                tile in self.built
+                or tile in self.terrain.water
+                or tile in others
+                or tile in self.power_growth
+            )
 
         try:
             pieces = beltroute.route_belt(start, goal, blocked, end_dir=dst.port_dir)
@@ -2888,6 +2913,9 @@ class Compiler:
         have = self.power_capacity
         if have >= watts:
             return
+        if self.cfg.belt_logistics and self.power_plant is not None:
+            self.power_row(watts)
+            return
         engines = max(1, int(math.ceil((watts - have) / per_engine)))
         boilers = max(1, int(math.ceil(engines * per_engine / 1.8e6)))
         self.acquire({"boiler": boilers, "steam-engine": engines})
@@ -2927,6 +2955,254 @@ class Compiler:
             f"power +{boilers} boilers +{engines} steam engines "
             f"(now {self.power_capacity / 1e6:.1f} MW, coal "
             f"{self.power_capacity / 1.8e6 * 0.45:.2f}/s)"
+        )
+
+    #: A belt-fed row of boilers, drawn for a pump on tile (0, 0) facing north
+    #: (water north of it), unit i of n: name -> (dx, dy, w, h) of the north-
+    #: facing drawing (power_row_layout turns it). Pieces checked against the
+    #: prototypes' connections the same way as STEAM_PLANT:
+    #: - pipes run south from the pump to the first boiler's water inlet;
+    #: - boilers face south, end to end along the row with a pipe between two
+    #:   (water connections on the west and east ends of a boiler's northern
+    #:   row, so the water passes through each boiler to the next);
+    #: - two steam engines (3x5, vertical) stacked south of each boiler (the
+    #:   first one's north end is under the boiler's steam outlet, the second
+    #:   takes the steam through the first): 1.8 MW, one boiler's output;
+    #: - a coal belt along row 1 flowing west, an inserter on row 2 above each
+    #:   boiler's middle tile picking from the belt (north), dropping into the
+    #:   boiler (south);
+    #: - poles in the gap column after each boiler, at rows 2, 7 and 12: row 2
+    #:   covers the inserters either side, rows 7 and 12 the engines either
+    #:   side, all within one another's wire reach.
+    ROW_STRIDE = 4
+    ROW_H = 15
+
+    def power_row_layout(
+        self, pump: tuple[int, int], direction: int, n: int, rows: int = 1, first: int = 0
+    ) -> dict:
+        """Every piece of `rows` stacked rows of n boilers (top-left tiles,
+        turned to face `direction`), each row's belt head, and the direction
+        coal enters them.
+
+        Rows stack away from the water, ROW_H apart; the pipe column at dx 0
+        runs down beside them and meets each row's first boiler (a steam
+        engine's fluid connections are on its ends only, so the pipe passing
+        its side connects nothing). `first` > 0 lays rows first.. behind
+        rows already built off the same pump: only the new pieces, the pipe
+        column carried on from the last row's boiler.
+        """
+        k, rh = self.ROW_STRIDE, self.ROW_H
+
+        def at(dx: int, dy: int, w: int = 1, h: int = 1) -> tuple[int, int]:
+            return self._plant_block(pump, direction, (dx, dy, w, h))[:2]
+
+        out: dict = {
+            "pump": pump,
+            "pump_dir": direction,
+            "pipes": [
+                at(0, y)
+                for y in range(
+                    1 if first == 0 else rh * (first - 1) + 4, rh * (first + rows - 1) + 4
+                )
+            ],
+            "boilers": [],
+            "boiler_dir": (8 + direction) % 16,
+            "engines": [],
+            "engine_dir": direction % 8,
+            "inserters": [],
+            "inserter_dir": direction % 16,
+            "belts": [],
+            "belt_dir": (12 + direction) % 16,
+            "heads": [],
+            "poles": [],
+            "bbox": self._plant_block(pump, direction, (0, rh * first, k * n + 1, rh * rows)),
+        }
+        for r in range(first, first + rows):
+            y = rh * r
+            out["pipes"] += [at(k + k * i, y + 3) for i in range(n - 1)]
+            out["boilers"] += [at(1 + k * i, y + 3, 3, 2) for i in range(n)]
+            out["engines"] += [
+                at(1 + k * i, y + 5 + 5 * j, 3, 5) for i in range(n) for j in range(2)
+            ]
+            out["inserters"] += [at(2 + k * i, y + 2) for i in range(n)]
+            out["belts"] += [at(x, y + 1) for x in range(2, k * (n - 1) + 3)]
+            out["heads"].append(at(k * (n - 1) + 2, y + 1))
+            out["poles"] += [at(k + k * i, y + d) for i in range(n) for d in (2, 7, 12)]
+        out["head"] = out["heads"][0]
+        return out
+
+    #: Coal each new boiler gets by hand, so the row (and the electric drills
+    #: that will feed it) can start before the first coal arrives by belt.
+    ROW_BOOT_COAL = 50
+
+    def power_row(self, watts: float) -> None:
+        """Grow the power by a belt-fed boiler row on its own stretch of shore.
+
+        Live, nothing feeds a boiler but an inserter or a hand (m5-0753: the
+        first version placed boilers and engines with no pipe, no wire and no
+        fuel, and the simulator fuelled them off the shared pool). So each
+        row is a real plant: its own offshore pump, pipes, boilers with two
+        engines each, its poles wired to the network, and a coal belt from a
+        column of electric drills with an inserter into every boiler. Until
+        that belt exists, the first boiler stays hand-fuelled (`grid_fed`).
+        """
+        per_engine = self.gd.generator_power("steam-engine")
+        while self.power_capacity < watts:
+            want = max(1, int(math.ceil((watts - self.power_capacity) / (2 * per_engine))))
+            # The most boilers (up to `want`) a free stretch of shore takes,
+            # long rows first (later ones extend them backwards); then another site.
+            shapes = sorted(
+                {
+                    (min(n * rows, want), n, rows)
+                    for n in range(1, min(want, self.ROW_MAX) + 1)
+                    for rows in range(1, self.ROW_DEPTH + 1)
+                    if n * (rows - 1) < want
+                },
+                key=lambda t: (-t[0], t[2], -t[1]),
+            )
+            if self._extend_row(want):
+                continue
+            for _total, n, rows in shapes:
+                try:
+                    site = self._shore_site(
+                        self.ROW_STRIDE * n + 1,
+                        self.ROW_H * rows,
+                        near=self.power_plant["shore"],
+                    )
+                except CompileError:
+                    continue
+                self._power_row(n, rows, *site)
+                break
+            else:
+                raise CompileError("no shore with room for even one belt-fed boiler")
+
+    def _extend_row(self, want: int) -> bool:
+        """Lay up to `want` boilers' worth of rows behind a row already built
+        (its pump's water carries on down the pipe column), as many rows as
+        the free land behind it takes. False when no row has room."""
+        # Rows behind may be shorter than the first: the pipe column at dx 0
+        # feeds any of them.
+        options = sorted(
+            (
+                (-min(want, n * rows), rows, -n, i)
+                for i, plant in enumerate(self.power_rows)
+                for n in range(1, plant["n"] + 1)
+                for rows in range(1, self.ROW_DEPTH + 1)
+                if n * (rows - 1) < want
+            )
+        )
+        for _total, rows, neg_n, i in options:
+            plant, n = self.power_rows[i], -neg_n
+            built = plant["rows"]
+            x0, y0, w, h = self._plant_block(
+                plant["pump"],
+                plant["dir"],
+                (0, self.ROW_H * built, self.ROW_STRIDE * n + 1, self.ROW_H * rows),
+            )
+            block = {(x0 + i, y0 + j) for i in range(w) for j in range(h)}
+            # Its own growth land is reserved already; anything else is not.
+            if any(self.sites.blocked(t) and t not in self.power_growth for t in block):
+                continue
+            self.power_growth -= block
+            self.sites.reserve_tiles(block)
+            self.clear_block(x0, y0, w, h)
+            self._power_row(n, rows, plant["pump"], plant["dir"], first=built)
+            return True
+        return False
+
+    #: The widest and the deepest a boiler row gets (boilers along, rows back).
+    ROW_MAX = 6
+    ROW_DEPTH = 4
+
+    def _power_row(
+        self, n: int, rows: int, pump_tile: tuple[int, int], facing: int, first: int = 0
+    ) -> None:
+        """Build `rows` rows of n boilers off one pump on `pump_tile` (see
+        power_row); `first` > 0 extends that pump's plant behind its rows."""
+        per_engine = self.gd.generator_power("steam-engine")
+        row = self.power_row_layout(pump_tile, facing, n, rows, first)
+        width = n
+        n *= rows  # boilers in all
+        self.acquire(
+            {
+                "offshore-pump": 1 if first == 0 else 0,
+                "pipe": len(row["pipes"]),
+                "boiler": n,
+                "steam-engine": 2 * n,
+                "inserter": n,
+                "transport-belt": len(row["belts"]),
+                CELL_POLE: len(row["poles"]),
+            }
+        )
+        tag = "power"
+        if first == 0:
+            # The land behind a new row, for the rows that will extend it:
+            # free tiles only, so it never takes what is already claimed.
+            x0, y0, w, h = self._plant_block(
+                pump_tile,
+                facing,
+                (0, self.ROW_H * rows, self.ROW_STRIDE * width + 1, self.ROW_H * self.ROW_DEPTH),
+            )
+            grow = {
+                (x0 + i, y0 + j)
+                for i in range(w)
+                for j in range(h)
+                if not self.sites.blocked((x0 + i, y0 + j))
+            }
+            self.sites.reserve_tiles(grow)
+            self.power_growth |= grow
+            self.place("offshore-pump", row["pump"], direction=facing, tag=tag)
+        for tile in row["pipes"]:
+            self.place("pipe", tile, tag=tag)
+        boilers = [
+            self.place("boiler", t, direction=row["boiler_dir"], belted=True, tag=tag)
+            for t in row["boilers"]
+        ]
+        for tile in row["engines"]:
+            self.place("steam-engine", tile, direction=row["engine_dir"], tag=tag)
+        for tile in row["belts"]:
+            self.place("transport-belt", tile, direction=row["belt_dir"], belted=True, tag=tag)
+        for tile in row["inserters"]:
+            self.place("inserter", tile, direction=row["inserter_dir"], belted=True, tag=tag)
+        pole_tiles = list(row["poles"])
+        self._wire_chain([(t[0] + 0.5, t[1] + 0.5) for t in pole_tiles], avoid=set(pole_tiles))
+        for tile in pole_tiles:
+            self.place(CELL_POLE, tile, belted=True, tag=tag)
+        self.power_capacity += 2 * n * per_engine
+        # The coal belt: electric drills on the nearest coal, routed into the
+        # row's head. A boiler at full load burns 1.8 MW / 4 MJ = 0.45 coal/s.
+        drill = "electric-mining-drill"
+        per_drill = self.gd.drills[drill]["mining_speed"] / self.gd.minables[FUEL].mining_time
+        burn = 2 * n * per_engine / (self.gd.fuel_value(FUEL) or 4e6)
+        drills = max(1, int(math.ceil(burn * (1.0 + self.MARGIN) / per_drill)))
+        per_row = max(1, int(math.ceil(drills / rows)))
+        for r, at in enumerate(row["heads"]):
+            head = Module(
+                name=f"power-row-{pump_tile[0]}_{pump_tile[1]}-{first + r}",
+                entities=[],
+                in_ports={FUEL: at},
+                port_dir=row["belt_dir"],
+            )
+            self.belted_feed(FUEL, per_row, head, FUEL)
+        # Only now the boot coal: the drills that keep the row going run on
+        # its power. Put in before the belt was laid (~150 pieces on the real
+        # map, each a click that costs ten game seconds at x10) it burnt out
+        # first, and with no power no drill ever mined (calibrated x10 sim,
+        # m5-0954). The first boiler gets its last top-up here as well.
+        self.boiler_topup()
+        for pos in boilers:
+            self.ensure_fuel(self.ROW_BOOT_COAL)
+            self.insert(pos, FUEL, self.ROW_BOOT_COAL)
+        plant = next((p for p in self.power_rows if p["pump"] == pump_tile), None)
+        if plant is None:
+            plant = {"pump": pump_tile, "dir": facing, "n": width, "rows": 0, "boilers": []}
+            self.power_rows.append(plant)
+        plant["rows"] += rows
+        plant["boilers"] += boilers
+        self.grid_fed = True
+        self.notes.append(
+            f"power row at {pump_tile}: +{n} belt-fed boilers +{2 * n} steam engines "
+            f"(now {self.power_capacity / 1e6:.1f} MW), {drills} coal drills"
         )
 
     def bus_chest(self) -> tuple[float, float]:
