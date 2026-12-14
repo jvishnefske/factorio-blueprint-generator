@@ -982,6 +982,61 @@ now stands east of the engines; the M3 checkpoint still resumes. Live run-202612
 (328ee97, x10): m5-0604..0613 all verified first try, 0 recoveries (m5-0607 at
 (-31.05, -13.18)), 0 recoveries in the whole run; stopped by hand at the time budget after m5-0616.
 
+## Campaign C4 iter 9 (2026-12-14): a chop aimed into the tree in front (m5-0724)
+
+**Live run-20261214-090852 (x10 from the M3 checkpoint, NOT pristine, 353aaf8's parent):**
+past iter 8's m5-0616 with no stop. The first row's coal feed column (m5-0681..0722) was
+built first try. Then **m5-0724-chop** failed 3 x 90 s with wood +0, and the supervisor
+accepted it anyway ("the world already shows the result"). One placement (m5-0597, an
+inserter) needed a second try. Stopped by hand at m5-0821 (about 820/5893 M5 steps, tick
+1787874) to rerun with the fix, because the plan was 4 wood short from m5-0724 on.
+
+**Cause (frame 41:10 of its run.mp4):** the cursor sat on the trunk of a tree-04 at
+(116.94, -11.31). A tree's selection box is [-0.9, -2.2]..[0.9, 0.6] around its trunk
+(2.0.77 data dump), so the point lay inside the box of the tree-04 in front, at (116.375,
+-9.625). The game selected that tree: its box is drawn in red at screen x 546..633,
+y 421..556, which is exactly that tree's box from the character's pose. It was 3.6 tiles
+away and out of reach, so nothing was mined. The check was "no tree-01 within 0.45": the
+map dump names no tree, every tree is a tree-01 to the compiler, and a standing tree-04
+passed it.
+
+**Fix:**
+- `SimMap.selected`/`occluded` model the selection boxes. `aim` keeps its old point unless
+  another box covers it. In that case it takes the nearest point of its own box that stays
+  0.15 tiles clear of every other box.
+- Such a mine carries the trunk as `tx`/`ty`. The live action clicks the aim and watches
+  the trunk.
+- Chop and clear checks look at the trunk with no name. Without a name, `no_entity_at`
+  ignores stumps and the character.
+- The sim refuses a click the game would hand to another tree.
+
+16 of the 87 M5 mines on the real map move, none in M1-M3, so the M3 checkpoint still
+resumes (222 kept).
+
+**CI of the stack (#26/#27) was red:** the model-map slow sims (M5, M8, M10, the M5 goal
+window) stopped at m5-4306/4311-walk, "cannot be reached on foot". The stand spot lay
+between two belt columns and two underground ends, and the sim and the compiler both
+treated every built tile as a wall. In 2.0.77 belts, undergrounds, splitters, loaders and
+pipe-to-ground have no `player` layer in their collision mask (the character's mask is
+{player, train, is_object}), and the live navigator already walks across them using the
+masks it reads from memory. **Fix:** `simworld.walk_over`. The sim's walk and the
+compiler's reachability let the character through these tiles; `can_stand` still keeps
+it off belts. Model-map M5 in the sim: 0 failures, 5174 steps. On the real map M5 gains
+40 walks (stand spots across a belt), none in M1-M3.
+
+**Live run-20261214-095729 (x10 from the M3 checkpoint, NOT pristine, 353aaf8: the
+chop fix, not yet walk-over):** m5-0724-chop verified first try. It aimed at (117.49,
+-11.36) with the trunk as tx/ty, got wood +4, and the tree-04 at (116.9375, -11.3125) is
+gone from memory. m5-0726/0728 followed first try. Report: 840/5893 verified (221 from the
+checkpoint + 619), last tick 1794937, wall 2658 s. Stopped at **m5-0848-belt-coal**: a
+belt at (101.5, -19.5), the west end of the row's coal belt placed from the east. Attempt 1
+placed nothing. In frame 46:09 the cursor is on the minimap and the character is already
+at the west end of the new belt, then at (101.98, -19.62) on the belt. The re-approach
+east to (104.5, -19.5) ended 2.53 short three times while the belt (direction 12, west)
+held it there. On attempt 3 the character itself stood on the target tile ("found
+character instead"). Other retries in the run: m5-0679-take and m5-0722-feed-coal (a belt
+on the coal patch: "found coal instead"), each passed on attempt 2.
+
 ## Next
 
 Session 8 (calibration): the simulator's clock is now checked against the game
