@@ -22,6 +22,7 @@ import argparse
 import random
 import selectors
 import socket
+import struct
 import threading
 import time
 import zlib
@@ -52,6 +53,11 @@ MAX_SYNC_PER_HEARTBEAT = 32
 
 class JoinError(RuntimeError):
     pass
+
+
+def seq_before(a: int, b: int) -> bool:
+    """`a` precedes `b` in u32 sequence-number order (wrap-around safe)."""
+    return a != b and ((b - a) & 0xFFFFFFFF) < 0x80000000
 
 
 @dataclass
@@ -210,7 +216,7 @@ class NetClient:
 
     def _on_server_heartbeat(self, hb: P.Heartbeat) -> None:
         self.stats.s2c_heartbeats += 1
-        if hb.sequence < self.server_seq_next:
+        if seq_before(hb.sequence, self.server_seq_next):
             # A duplicate (e.g. a resend we asked for). Its request list is stale:
             # honouring it would resend old closures, which the server rejects
             # ("Received wrong tick closure (old) instead of (expected)").
@@ -218,14 +224,15 @@ class NetClient:
         self.server_pending[hb.sequence] = hb
         while self.server_seq_next in self.server_pending:
             self._process(self.server_pending.pop(self.server_seq_next))
-            self.server_seq_next += 1
+            self.server_seq_next = (self.server_seq_next + 1) & 0xFFFFFFFF
         if self.server_pending:
             self.server_gap_since = self.server_gap_since or time.monotonic()
             if time.monotonic() - self.server_gap_since > 0.05:
+                ahead = max((q - self.server_seq_next) & 0xFFFFFFFF for q in self.server_pending)
                 missing = [
-                    s
-                    for s in range(self.server_seq_next, max(self.server_pending))
-                    if s not in self.server_pending
+                    (self.server_seq_next + i) & 0xFFFFFFFF
+                    for i in range(ahead)
+                    if (self.server_seq_next + i) & 0xFFFFFFFF not in self.server_pending
                 ]
                 self.requests_out = missing[:32]
                 self._trace("request", self.requests_out[:4])
@@ -445,20 +452,35 @@ class NetClient:
             return
         self._stop.set()
         self._thread.join(timeout=5)
+        if self._thread.is_alive():
+            raise RuntimeError("netclient thread did not stop")
         self._thread = None
 
     def _background(self) -> None:
         next_beat = time.monotonic()
-        while not self._stop.is_set() and self.disconnected_reason is None:
-            next_beat = max(next_beat + TICK_SECONDS, time.monotonic() - 0.1)
-            with self._lock:
-                self.step(max(0.0, next_beat - time.monotonic()))
+        try:
+            while not self._stop.is_set() and self.disconnected_reason is None:
+                next_beat = max(next_beat + TICK_SECONDS, time.monotonic() - 0.1)
+                with self._lock:
+                    self.step(max(0.0, next_beat - time.monotonic()))
+        except Exception as e:  # any failure ends the session: record why instead of dying silently
+            self.disconnected_reason = f"client loop failed: {type(e).__name__}: {e}"
+            self.log(f"[net] {self.disconnected_reason}")
 
     def act(self, action_type: int, data: tuple = ()) -> None:
-        """Queue an InputAction for our player; it rides in the next tick closure."""
+        """Queue an InputAction for our player; it rides in the next tick closure.
+
+        The data is encoded here once, so a wrong shape raises in the caller instead
+        of breaking a heartbeat later."""
         with self._lock:
-            player = self._player_index()
-            self.pending_actions.append(P.InputAction(action_type, player, data))
+            if self.disconnected_reason is not None:
+                raise JoinError(f"not connected: {self.disconnected_reason}")
+            action = P.InputAction(action_type, self._player_index(), tuple(data))
+            try:
+                action.write_data(P.Writer())
+            except (P.ProtocolError, TypeError, ValueError, struct.error) as e:
+                raise ValueError(f"bad data for {action.name}: {data!r} ({e})") from e
+            self.pending_actions.append(action)
 
     def _player_index(self) -> int:
         # PlayerJoinGame (echoed by the server) carries our player index; default 0.
@@ -468,16 +490,27 @@ class NetClient:
         return 0
 
     def leave(self) -> None:
-        self.sync_out.append(P.SyncAction(P.SYNC["PeerDisconnect"], (0,)))
-        self._set_state("DisconnectScheduled")
-        self._send_heartbeat()
-        for _ in range(5):
-            self._send(
-                P.Header(P.REQUEST_FOR_HEARTBEAT_WHEN_DISCONNECTING),
-                P.RequestForHeartbeatWhenDisconnecting(self.seq, [self.server_seq_next]),
-            )
-            self._recv(0.03)
-        self.sock.close()
+        self.stop_background()
+        with self._lock:
+            try:
+                self.sync_out.append(P.SyncAction(P.SYNC["PeerDisconnect"], (0,)))
+                self._set_state("DisconnectScheduled")
+                self._send_heartbeat()
+                for _ in range(5):
+                    self._send(
+                        P.Header(P.REQUEST_FOR_HEARTBEAT_WHEN_DISCONNECTING),
+                        P.RequestForHeartbeatWhenDisconnecting(self.seq, [self.server_seq_next]),
+                    )
+                    self._recv(0.03)
+            except OSError:
+                pass  # the server may already be gone; leaving is best effort
+            finally:
+                self.sock.close()
+
+    def trace_snapshot(self) -> list:
+        """A copy of the trace that is safe to iterate while the thread runs."""
+        with self._lock:
+            return list(self.trace)
 
 
 WALK_DIRS = {"east": (1.0, 0.0), "west": (-1.0, 0.0), "south": (0.0, 1.0), "north": (0.0, -1.0)}

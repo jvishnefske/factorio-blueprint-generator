@@ -158,7 +158,7 @@ datagram round-trips through `live/netproto.py`.
 | `opt_u32` | one byte, or `0xff` then u32 |
 | `str` | `opt_u32` length + bytes (`SerialiserHelper::saveValue<std::string>`) |
 | `MapPosition` | 2 × i32, tiles × 256 |
-| `vector<T>` | `opt_u32` count + elements |
+| `vector<T>` | `opt_u32` count + elements (some vectors of u16 use an `opt_u16` count, e.g. the one in ConnectionAcceptOrDeny) |
 
 ## 2. Datagram header
 

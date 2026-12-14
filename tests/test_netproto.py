@@ -377,3 +377,11 @@ def test_request_for_heartbeat_when_disconnecting_round_trip():
     w = P.Writer()
     m.write(w)
     assert P.RequestForHeartbeatWhenDisconnecting.read(P.Reader(w.bytes())) == m
+
+
+def test_property_tree_depth_limit():
+    nested = bytes([5, 0, 1, 0, 0, 0, 1]) * 200 + bytes([0, 0])  # dict{"" : dict{...}}
+    with pytest.raises(P.ProtocolError, match="too deeply"):
+        P.read_property_tree(P.Reader(nested))
+    shallow = bytes([5, 0, 1, 0, 0, 0, 1]) * 3 + bytes([0, 0])
+    assert P.read_property_tree(P.Reader(shallow)) == shallow
