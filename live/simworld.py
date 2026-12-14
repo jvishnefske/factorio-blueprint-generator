@@ -229,6 +229,24 @@ class SimMap:
     # and an exhausted tile stops being a resource - which is what stalled a
     # live run at m5-0381: the bootstrap drill's four tiles held 519 ore.
     amounts: dict[tuple[int, int], int] = field(default_factory=dict)
+    # Where a tree or rock really stands, and its box (x, y, x0, y0, x1, y1),
+    # from the oracle. The tiles above are the floor of that position.
+    boxes: dict[tuple[int, int], tuple[float, ...]] = field(default_factory=dict)
+
+    def aim(self, tile: tuple[int, int]) -> tuple[float, float]:
+        """Where to point at the tree or rock on `tile`: the tile's centre,
+        unless that misses the thing's box, then the thing itself. Live
+        m5-0397-chop aimed at (-30.5, -42.5) for a tree at (-30.69, -43.0)
+        whose box ends at y -42.60, mined nothing, and the plan counted the
+        wood anyway (every run since iter 6)."""
+        cx, cy = tile[0] + 0.5, tile[1] + 0.5
+        box = self.boxes.get(tile)
+        if box is None:
+            return (cx, cy)
+        x, y, x0, y0, x1, y1 = box
+        if x0 <= cx <= x1 and y0 <= cy <= y1:
+            return (cx, cy)
+        return (x, y)
 
     def resource_at(self, tile: tuple[int, int]) -> str | None:
         return self.resources.get(tile)
@@ -364,6 +382,18 @@ class SimMap:
             (int(math.floor(t["x"])), int(math.floor(t["y"]))): t.get("name", "big-rock")
             for t in db.get("rocks", [])
         }
+        boxes = {
+            (int(math.floor(t["x"])), int(math.floor(t["y"]))): (
+                float(t["x"]),
+                float(t["y"]),
+                float(t["x0"]),
+                float(t["y0"]),
+                float(t["x1"]),
+                float(t["y1"]),
+            )
+            for t in [*db.get("trees", []), *db.get("rocks", [])]
+            if all(k in t for k in ("x0", "y0", "x1", "y1"))
+        }
         # The crash site's wrecks block ground exactly like rocks do, and the
         # oracle lists them separately.
         for wreck in db.get("crash_site", []):
@@ -371,7 +401,9 @@ class SimMap:
                 (int(math.floor(wreck["x"])), int(math.floor(wreck["y"]))),
                 wreck.get("name", "crash-site-spaceship-wreck"),
             )
-        return cls(resources=resources, water=water, trees=trees, rocks=rocks, amounts=amounts)
+        return cls(
+            resources=resources, water=water, trees=trees, rocks=rocks, amounts=amounts, boxes=boxes
+        )
 
 
 #: Half-width of each drill's mining area, in tiles (prototype
@@ -1845,6 +1877,10 @@ class SimWorld:
             self.advance((info.mining_time or 0.5) if info is not None else 0.5)
             return f"mined {ent.name} at ({x}, {y})"
         tile = (int(math.floor(x)), int(math.floor(y)))
+        box = self.map.boxes.get(tile)
+        if box is not None and not (box[2] <= x <= box[4] and box[3] <= y <= box[5]):
+            # The cursor is beside the tree, not on it (live m5-0397).
+            return f"nothing to mine at ({x}, {y})"
         natural = self.map.trees.pop(tile, None) or self.map.rocks.pop(tile, None)
         if natural is None:
             return f"nothing to mine at ({x}, {y})"
