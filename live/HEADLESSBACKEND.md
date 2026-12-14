@@ -27,6 +27,18 @@ early when a walk ends or the crafting queue drains. Handlers registered from th
 console are **not** in a save; a server booted on a save made by this backend must
 install it again (live/orch does).
 
+## Differences from a GUI player, counted
+
+- **Walks into reach** before an action on a far target (`approaches`).
+- **Craft-item trigger technologies**: this character has no player, so its
+  hand-crafts do not count towards `craft-item` research triggers (machine crafting
+  does). `do_craft` keeps a per-item tally in the save and grants a trigger
+  technology whose prerequisites are done when the tally reaches its count
+  (`triggers`, and the step's detail says so).
+- **Start tick**: a fresh game is run on to tick 600 before setup, so every fresh
+  game starts from the same tick (the boot runs a timing-dependent 13-17 ticks
+  unpaused before the first command pauses it).
+
 ## Running it
 
 ```
@@ -41,9 +53,10 @@ find a shore for the steam plant (radius 300, `water_cap=20000` works for seed
 
 ## Measured (2026-12-14, this host, 20 cores)
 
-- M1..M3 compiled against the seed-424242 map: 143 of 211 steps verified in 92 s
-  wall for 1609 game seconds (~1050 game ticks/s including all console round
-  trips); the run stops at `m3-0144-wait` (automation-science-pack not researched
-  in 300 s). That is a headless-backend finding against the plan, not yet chased.
+- M1..M3 compiled against the seed-424242 map: all 211 steps verified, 122412
+  game ticks in 154 s wall (~790 ticks/s including every console round trip), as an
+  orchestrator job (live/orch). Before the hand-craft trigger grant (above) the run
+  stopped at `m3-0144-wait`: automation-science-pack is a `craft-item lab` trigger
+  technology and the game counts only a *player's* crafting.
 - Empty map stepping: ~1700 ticks/s per game; 16 in parallel ~12.8k ticks/s total.
 - `-m game` tests: `tests/test_headless_game.py` (10 tests, ~15 s).
