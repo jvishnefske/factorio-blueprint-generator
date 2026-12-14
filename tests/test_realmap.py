@@ -423,6 +423,18 @@ def test_inserter_crafts_name_the_second_search_result_and_m3_has_no_slots():
     assert not [s.id for s in crafts if s.milestone in ("M1", "M2", "M3") and "slot" in s.params]
 
 
+def test_inserter_recipes_name_the_second_picker_result():
+    """Live m5-1551: the assembler picker's first "inserter" result is the
+    burner inserter. Every set_recipe for inserter names slot (1, 0), and the
+    M3 checkpoint's steps are unchanged."""
+    mission = compile_real("M5", finite=True)
+    recipes = [s for s in mission.steps if s.kind == "set_recipe"]
+    inserters = [s for s in recipes if s.params["recipe"] == "inserter"]
+    assert inserters and all(s.params.get("slot") == [1, 0] for s in inserters)
+    early = [s.id for s in recipes if s.milestone in ("M1", "M2", "M3") and "slot" in s.params]
+    assert not early
+
+
 def test_no_placement_walls_in_the_character_that_placed_it():
     """Live run-20261214-075355, m5-0608: a power-row pole went into the
     one-tile gap between two engine columns while the character stood in
