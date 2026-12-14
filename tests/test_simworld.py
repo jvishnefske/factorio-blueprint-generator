@@ -1329,3 +1329,26 @@ def test_a_machine_holding_a_hair_under_one_crafts_worth_still_crafts():
     world.entities.append(machine)
     world.advance(30)
     assert world.production.get("iron-gear-wheel", 0) >= 1
+
+
+def test_the_character_walks_across_belts_but_not_through_chests():
+    """CI of PR #26/#27, model-map m5-4311-walk: the simulator called a spot
+    between belts walled in; in the game the character walks over belts,
+    undergrounds and splitters (no "player" layer in their collision mask)."""
+    ring = {(x, y) for x in range(-3, 4) for y in range(-3, 4)} - {
+        (x, y) for x in range(-2, 3) for y in range(-2, 3)
+    }
+    belts = sw.SimWorld(gd=GD, sim_map=sw.SimMap())
+    for i, (x, y) in enumerate(sorted(ring)):
+        name = ("transport-belt", "underground-belt", "fast-transport-belt")[i % 3]
+        belts.entities.append(sw.SimEntity(name=name, x=x + 0.5, y=y + 0.5))
+    belts.x, belts.y = 10.5, 10.5
+    walk = m.Step(id="w", kind="walk", params={"x": 0.5, "y": 0.5})
+    assert "walked" in belts.do_walk(walk)
+    chests = sw.SimWorld(gd=GD, sim_map=sw.SimMap())
+    for x, y in sorted(ring):
+        chests.entities.append(sw.SimEntity(name="wooden-chest", x=x + 0.5, y=y + 0.5))
+    chests.x, chests.y = 10.5, 10.5
+    assert "cannot be reached" in chests.do_walk(walk)
+    assert sw.walk_over("splitter") and sw.walk_over("pipe-to-ground")
+    assert not sw.walk_over("pipe") and not sw.walk_over("inserter")
