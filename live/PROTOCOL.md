@@ -19,7 +19,12 @@ Target: `/nix/store/abpw0vjyakaln493j027lqhjp5r3scwq-factorio-space-age-2.0.77/b
 base). The Ghidra project (`tools/ghidra/`) loads the image at 0x100000, so Ghidra
 addresses are these + 0x100000. Decompiled text is not in the repo (licensing). It
 is regenerated with `tools/ghidra/DecompileNamed.java` from the name lists in
-`tools/ghidra/names_protocol*.txt`.
+`tools/ghidra/names_protocol*.txt`. The claims were first read from a
+no-analysis import. All 91 listed functions were then decompiled again from the
+fully auto-analysed project (4454 s of analysis), and spot checks agree: the header
+type mask, the heartbeat flags, the client-forbidden action bitmask with its
+"can't be used by a client, disconnecting him" log, "Received wrong tick closure",
+and the client-side "crc test (%s) failed" in `handleCrcCheck`.
 
 ---
 
