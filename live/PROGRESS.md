@@ -6,7 +6,8 @@ milestone counts only when a real run's `report.json` lists it in `milestones_re
 and the checks behind it read game state. Companion docs: `live/ROADMAP.md` (what each
 milestone needs), `live/SPEEDRUN.md` (the engine), `live/DESIGN.md` (lessons).
 
-Last updated: 2026-12-14 (branch `agy/reactive`: added `live/awaiting.py` wait primitives + `WaitLog`, `timed_sleep` timing seam + report `waits` summary + `[boot]` phase timings, and reactive boot readiness with exact-constant fallbacks for Xvfb, `wait_loaded`, and post-boot tick settle; offline-tested with fakes, live verification pending — see `live/REACTIVE.md`). Prior: 2026-12-13 (session 8, branch `sim-calibration`: the simulator's clock calibrated
+Last updated: 2026-12-14 (campaign C4 iter 11: live M5 1550/5941 from the M3 checkpoint at x10,
+stopped at m5-1551-recipe; see "Campaign C4 iter 11"). Earlier: 2026-12-14 (branch `agy/reactive`: added `live/awaiting.py` wait primitives + `WaitLog`, `timed_sleep` timing seam + report `waits` summary + `[boot]` phase timings, and reactive boot readiness with exact-constant fallbacks for Xvfb, `wait_loaded`, and post-boot tick settle; offline-tested with fakes, live verification pending — see `live/REACTIVE.md`). Prior: 2026-12-13 (session 8, branch `sim-calibration`: the simulator's clock calibrated
 against 9 live runs, held-out M1-M3 within -11..+7.7 %, gated in the fast suite; one fresh
 live `--through M3` run, M3 at tick 165830; `live/CALIBRATION.md`. Session 7: a rocket launched **in the simulator** on the model map,
 default compiler, game time 61412 s; an LP build-order planner behind `--planner lp`. Sim only:
@@ -1098,6 +1099,64 @@ The LP mission's M5 passes in the sim again (game 11431 s to M6).
 cap added, model-map M5 stops at m5-0873-insert ("stone-furnace's fuel slot is full"):
 the compiler overfuels furnaces as well. That is the next sim fix (cap + compiler
 `fill_to` wherever fuel goes into a burner that may already hold some).
+
+## Campaign C4 iter 11 (2026-12-14): a burner's fuel slot is one stack; the drop key is counted
+
+**m5-1037 live:** verified first try in run-20261214-142137 (from
+`checkpoints/M3-run-20261214-122215`, x10, NOT pristine): the row boiler is topped up to 50
+(`fill_to`, b4f5bda).
+
+**Sim fuel-slot cap (m5-0873):** the simulator took any count of coal into a burner. The
+game's boilers, furnaces and burner drills have one fuel slot of one stack. A hand insert
+moves what fits and leaves the rest in the hand. `SimWorld.fuel_room` now caps it. With the
+cap, model-map M5 stopped at m5-0873-insert: the harvest rounds charged the first iron
+furnace its burn plus a spare each round. It burnt less while it idled and ended up
+holding 50 coal. **Fix:** the compiler keeps `fuel_bound`, the most coal each hand-fuelled
+burner can hold if it burnt none. A plain count insert goes out only while that bound fits
+the stack. Past that the burner is topped up to the round's need (`fill`, `fill_to`), and the
+check is that coal is in it. Belted burners are always topped up to a level. M1-M3 keep
+their plain counts, so `M3-run-20261213-223312` still resumes (222 kept, 0 dropped). Model
+M5 in the sim with the cap: 5174/5174 verified.
+
+**m5-1097 / m5-1105 (live, run-20261214-142137):** a drop-key insert pressed Z `count`
+times blind. Inside `precise()` some presses hand over two. 21 of 20 gears went into the
+first drill assembler, and the second got the last 19. It could make 3 of its 4 drills, so
+m5-1105-wait could never pass. The supervisor had accepted m5-1101 because there were gears
+in the machine. That run had 11 of 21 Z inserts over the count (42/40, 44/40 coal ...).
+**Fix:** `LiveBackend._drop` presses until memory says the order is complete. The count is
+the inventory array plus the cursor stack: when the hand runs out the game refills it from
+the inventory, so the first version, counting the cursor alone, put **86 of 50** copper ore
+into a furnace (run-20261214-143935, m5-1128; m5-1147 then had none).
+
+**Live, x10, NOT pristine, all from `checkpoints/M3-run-20261214-122215`:**
+- run-20261214-142137 (b4f5bda tree): m5-1037 verified; stopped by hand at m5-1105-wait (above).
+- run-20261214-143935 (29a04cc): m5-1097 20/20, m5-1101 20/20, **m5-1105-wait verified
+  first try** (4 drills), 1146 verified, 2 recoveries; stopped by hand at m5-1147 (the refill bug).
+- run-20261214-150100 (55849b5): m5-1096 put 13 of 12 circuits in, so m5-1105-wait failed
+  again (3 of 4 drills). Every over-count of the counted loop was exactly one, on the last
+  item. A press whose count had not shown within 0.3 s was taken as swallowed and pressed
+  again. **Fix:** 1 s settle, and every press that moves anything other than one is logged.
+- run-20261214-151557 (41fbd27): **m5-1105-wait verified first try**, then 1550/5941 verified
+  with 1 recovery (tick 3267692). Stopped by hand at **m5-1551-recipe**: `set_recipe` asks
+  for `inserter`, and memory reads `burner-inserter` after every click (3 attempts x 4
+  recoveries). `do_set_recipe` always clicks the picker's first result, and the search for
+  "inserter" lists the burner inserter first. That is the craft-search bug of m5-0556
+  (`live/craftsearch.py`), now in the recipe picker.
+
+Z inserts over their count: 11 of 21 open-loop (by up to 4); 2 of 25 counted with the
+0.3 s settle (6/5, 3/2). In run-20261214-151557, run.log shows **7 presses that moved 2**
+(m5-1047, m5-1049 x3, m5-1056 x3). Real doubles happen at "speed 1", and they all came
+while the slow suite was loading the host. FAST.md's lab table saw only 1 per 0.09 s press
+at N=1. Likely: under CPU load the game runs more than one tick per rendered frame, and the
+held key repeats per tick. A count cannot take a double on the last item back.
+
+**Next:** (1) m5-1551: `set_recipe` must click the recipe's own slot in the picker
+(`craftsearch.layout` / `result_slot` give column and row; the picker's pitch is still to be
+measured from a frame with the picker open). The sim must model the picker as it models
+the crafting search. (2) The drop key's double on the last item under load: no tests or
+other jobs on the host during live drop presses, or a measured hold that a frame cannot
+repeat. (3) The supervisor accepted m5-1101 (19 of 20 gears) on "state holds on
+re-observation". An item_delta shortfall should not be accepted that way.
 
 ## Next
 
