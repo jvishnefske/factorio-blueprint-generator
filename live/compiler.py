@@ -879,7 +879,22 @@ class Compiler:
             f"rate check: {item} >= {want:g} in {window:g}s ({slack:.0%} of the planned {rate:g}/s)"
         )
 
+    #: A wait sees entities within 24 tiles of the character (the live
+    #: snapshot, actions.LiveBackend): one further than VIEW is walked to
+    #: within VIEW_WALK, which a walk's 2-tile tolerance keeps inside 24.
+    VIEW = 23.0
+    VIEW_WALK = 20.0
+
     def wait_for(self, expect: list[m.Condition], timeout: float, poll: float = 5.0) -> None:
+        # A wait reads the entity it names from where the character stands.
+        # Live, m5-0558 (run-20261214-044820) waited on a cell assembler from
+        # the stone patch 140 tiles away: "no entity within 0.6", four times.
+        # The sim sees every entity, so only the plan can keep this honest.
+        for cond in expect:
+            if cond.kind != "near" and "x" in cond.args and "y" in cond.args:
+                x, y = float(cond.args["x"]), float(cond.args["y"])
+                if math.hypot(x - self.pos[0], y - self.pos[1]) > self.VIEW:
+                    self.walk_to(x, y, reach=self.VIEW_WALK, tol=2.0, stand_off=3.0)
         self.emit("wait", {"poll": poll}, expect, tag="wait", timeout=timeout, retries=0)
 
     # -- smelting by hand (the bootstrap's furnace loop) -------------------
