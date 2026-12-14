@@ -34,8 +34,9 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
       red science -> labs), power poles reaching every block; emit them as ordinary place steps with a sim that models
       belt/inserter flow and REFUSES what the game refuses. No more "connected pool" for M5's chain. Verify live: items
       actually move (plates counted at the far end by memory reads), red packs reach the labs.
-- [ ] C4 LIVE M5 at x10 from the M3 checkpoint: iterate (reproduce failure -> fix cause with a test -> rerun) until
+- [~] C4 LIVE M5 at x10 from the M3 checkpoint: iterate (reproduce failure -> fix cause with a test -> rerun) until
       `m5-red-automated` is reached in a report.json. Verify assembler-cell steps (set_recipe, insert/take on assemblers,
+      [iter 4: set_recipe new+change fixed (PR #22); next blocker m5-0223 resume-pose drift, see log]
       memory reads of assembler contents) and record which are real.
 - [ ] C5 M6 (green science, growing mining/smelting) the same way, from the M5 checkpoint.
 - [ ] C6 M7 (oil) and M8 (blue science) as far as the time allows: pipes/fluids layout is the next router.
@@ -85,3 +86,21 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
   m5-0333-recipe before any belted module is built. Unverified in the game: the inserter direction convention, the
   facing an underground exit reads back with, taps. Next blocker: m5-0333-recipe (C4's first bug) gates every live
   C3 check, so the next iteration should take C3b offline or C4's recipe GUI.
+- 2026-12-14 iter 4, C4 started (C3b left for later: C4's recipe GUI gated every live check). PR
+  https://github.com/jvishnefske/factorio-blueprint-generator/pull/22 (branch campaign/c4-recipe-picker off main,
+  commits 053a54b 3927e38 42eddfc 9a1d7d9; on `campaign`: dba8d59 3099982 c424109 858924e). set_recipe had three
+  pixel bugs, each measured on the game's screen: (1) m5-0333: a recipe-less assembler opens the picker directly;
+  FIRST_RECIPE_SLOT (the crafting grid) is the picker's "Intermediate products" tab -> RECIPE_PICKER_SLOT (505,315).
+  (2) m5-0444 (change recipe): RECIPE_BUTTON (560,250) was inventory slot 7 of the machine GUI -> gear (938,357),
+  clicked only if memory says the machine has a recipe. (3) the dark burner-drill icon fails slot_filled ->
+  driver.icon_present (luminance spread on a 5x5 grid; empty 0-36, icons 130+). 9 new tests, each fails on the old code;
+  fast suite 1288 passed cov 95.94% (PR branch), ruff clean. Live x10 non-pristine from M3-run-20261213-223312:
+  run-20261214-020339 and -022904 verified all 8 red-pack set_recipes first try (443/3678 M5 steps, 0 recoveries
+  up to there), stopped at m5-0444 (fixes 2, 3). Fix 2 seen working on screenshots (gear -> picker); fix 3 NOT live-
+  verified: run-20261214-025002 died at m5-0223-mine_resource (its first M5 step). Next blocker (m5-0223): the
+  M3 checkpoint resumes with the character at a different x each run (37.86 / 36.08 / 39.49 at y 103.89; the save is
+  the same, so the character is likely mid-walk in it and keeps walking until the bot takes over); at 39.49 the copper
+  tile (25.5,105.5) is 14 tiles off and resource_tiles' `tiles or [center]` aims off-screen (xdotool mousemove -33).
+  Fix: settle/re-walk to the mission pose on resume and walk into reach instead of falling back to an unreachable
+  tile; then rerun to verify m5-0444. Dev-shell gap: reactivex (main's [rx] extra) is not in the flake; tests ran with
+  PYTHONPATH=/tmp/rxlib (uv pip --target).
