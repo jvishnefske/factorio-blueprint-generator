@@ -1058,6 +1058,30 @@ def test_insert_recounts_and_tops_up_when_the_game_swallows_a_press():
     assert "dropped 3/3x" in detail
 
 
+def test_insert_counts_the_cursor_and_stops_when_a_press_hands_over_two():
+    """Live x10, run-20261214-142137 m5-1097: inside precise() one press
+    handed over two gears, the loop pressed 20 times for 20 and 21 went in;
+    the second assembler got 19 and made only 3 of its 4 drills (m5-1105).
+    The presses stop when the cursor count says the order is complete."""
+    state = dropping_state({"iron-gear-wheel": 40})
+    live, session = drop_backend(state, item="iron-gear-wheel")
+    original = session.key_up
+    presses = {"n": 0}
+
+    def key_up(keysym):
+        original(keysym)
+        if keysym == "z":
+            presses["n"] += 1
+            if presses["n"] == 3:
+                state.use_one()  # this press hands over a second gear
+
+    session.key_up = key_up
+    detail = live.do_insert(step("insert", x=2.0, y=0.0, item="iron-gear-wheel", count=20))
+    assert state.inventory["iron-gear-wheel"] == 20
+    assert session.calls.count(("key_down", "z")) == 19
+    assert "dropped 20/20x" in detail
+
+
 def test_insert_gives_up_after_bounded_rounds_and_reports_what_moved():
     state = dropping_state({"coal": 6}, lose_first=10**6)
     live, session = drop_backend(state)
