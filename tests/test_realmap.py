@@ -370,3 +370,38 @@ def test_every_wait_on_an_entity_is_made_from_within_sight_of_it():
             if cond.kind != "near" and "x" in cond.args and "y" in cond.args:
                 far = math.hypot(cond.args["x"] - here[0], cond.args["y"] - here[1])
                 assert far <= co.Compiler.VIEW, (step.id, round(far, 1))
+
+
+def test_no_two_coal_feed_columns_mine_the_same_ore():
+    """C4 iter 8 (calibrated x10 sim, m5-4345, every boiler dry): each power
+    row's coal column went nearest its row, the second one on top of the
+    first one's mining area and the first on the patch edge (~54000 coal
+    for two drills). Columns now keep clear of ore other drills mine and
+    stand on what their row burns over cfg.feed_horizon_s, growing longer
+    where one column of the planned length cannot."""
+    mission = compile_real("M5", finite=True)
+    terrain = real_map(finite=True)
+    columns: list[list[tuple[float, float]]] = []
+    last = None
+    for i, step in enumerate(mission.steps):
+        if step.kind != "place" or step.params["entity"] != "electric-mining-drill":
+            continue
+        if "-feed-coal" not in step.id:
+            continue
+        pos = (step.params["x"], step.params["y"])
+        # A column's drills are placed one after another (its belt follows).
+        if last is not None and i - last <= 2 and columns[-1][-1][0] == pos[0]:
+            columns[-1].append(pos)
+        else:
+            columns.append([pos])
+        last = i
+    assert len(columns) >= 2
+    areas = [
+        {t for x, y in col for t in mining_area("electric-mining-drill", x, y)} for col in columns
+    ]
+    for a in range(len(areas)):
+        for b in range(a + 1, len(areas)):
+            shared = {t for t in areas[a] & areas[b] if terrain.resources.get(t) == "coal"}
+            assert not shared, (columns[a], columns[b])
+    first = sum(terrain.amount(t) for t in areas[0] if terrain.resources.get(t) == "coal")
+    assert first > 150_000, (columns[0], first)
