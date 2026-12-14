@@ -106,15 +106,15 @@ class SiteBook:
         )
 
     def natural_in(self, x0: int, y0: int, w: int, h: int) -> list[tuple[tuple[int, int], str]]:
-        """Trees and rocks standing inside a block, nearest-first."""
-        out = []
+        """Trees and rocks in the way of a block, nearest-first: those whose
+        collision box reaches into it, not only those standing on it (live
+        m5-0848: a dead tree one tile over refused a belt)."""
+        out = {}
         for i in range(w):
             for j in range(h):
-                tile = (x0 + i, y0 + j)
-                name = self.terrain.trees.get(tile) or self.terrain.rocks.get(tile)
-                if name:
-                    out.append((tile, name))
-        return sorted(out, key=lambda item: (item[0][1], item[0][0]))
+                for tile in self.terrain.covering((x0 + i, y0 + j)):
+                    out[tile] = self.terrain.natural(tile)
+        return sorted(out.items(), key=lambda item: (item[0][1], item[0][0]))
 
     def reserve(
         self,
