@@ -362,3 +362,20 @@ def test_holds_counts_fuel_once_whether_the_pools_overlap_or_not():
     assert live.holds(9.0, 9.0, "coal") is None
     blind = m.WorldView(entities=[m.EntitySpec(name="boiler", x=0.5, y=0.0)])
     assert blind.holds(0.5, 0.0, "coal") is None
+
+
+def test_no_entity_at_without_a_name_ignores_stumps_and_the_character():
+    """A felled tree leaves a stump; the chop check names no tree (the map
+    dump does not know which), so the stump must not count as the tree, and
+    a still-standing tree-04 must fail it (live m5-0724 passed a check for a
+    tree-01 while its tree-04 stood)."""
+    standing = view(entities=[ent("tree-04", 116.9375, -11.3125, direction=None)])
+    assert not m.evaluate(m.no_entity_at(116.9375, -11.3125, 0.45), standing)
+    assert m.evaluate(m.no_entity_at(116.9375, -11.3125, 0.45, "tree-01"), standing)
+    felled = view(
+        entities=[
+            ent("tree-04-stump", 116.9375, -11.3125, direction=None),
+            ent("character", 117.0, -11.0, direction=None),
+        ]
+    )
+    assert m.evaluate(m.no_entity_at(116.9375, -11.3125, 0.45), felled)
