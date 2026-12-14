@@ -59,7 +59,14 @@ INV_SLOT0 = (341, 241)  # first main-inventory slot, character screen open
 INV_PITCH = 31
 INV_COLUMNS = 10
 FIRST_RECIPE_SLOT = (668, 272)  # first result with the crafting search active
-RECIPE_BUTTON = (560, 250)  # machine GUI: the recipe-select button
+RECIPE_BUTTON = (560, 250)  # machine GUI: the recipe-select button (not measured yet)
+# The recipe picker a machine with no recipe opens straight away ("Select a
+# recipe for assembling"): its first result with the search active. Measured
+# on the video of run-20261213-223312 (m5-0333-recipe, 22:41): the red-pack
+# result sits here, while FIRST_RECIPE_SLOT - the character screen's crafting
+# grid - lands on the picker's "Intermediate products" tab, whose icon passes
+# slot_filled, so the old click picked a tab and the recipe stayed None.
+RECIPE_PICKER_SLOT = (505, 315)
 RESEARCH_START = (390, 348)  # technology screen: "Start research" (measured live)
 TECH_SEARCH = (425, 378)  # technology screen: the list's search button
 TECH_FIRST_RESULT = (70, 425)  # first tile of the (filtered) technology list
@@ -1019,6 +1026,7 @@ class LiveBackend:
         center = (float(step.params["x"]), float(step.params["y"]))
         recipe = str(step.params["recipe"]).replace("-", " ")
         self.clear_hand()
+        current = self._machine_recipe(center)
         sx, sy = self.aim(center, clearance=2.5)
         self.session.click(sx, sy, 1, dwell=DWELL)
         try:
@@ -1026,19 +1034,33 @@ class LiveBackend:
         except RuntimeError:
             return f"machine GUI never opened at ({sx}, {sy})"
         self.sleep(0.5)
-        self.session.click(*RECIPE_BUTTON)
-        self.sleep(0.8)
+        if current is not None:
+            # A machine with a recipe opens its own GUI; the picker is behind
+            # its recipe button. One with none opens the picker itself, where
+            # this point is a group tab.
+            self.session.click(*RECIPE_BUTTON)
+            self.sleep(0.8)
         self.session.key("ctrl+f")
         self.sleep(0.5)
         self.session.type_text(recipe)
         self.sleep(1.5)
-        if not self.session.slot_filled(*FIRST_RECIPE_SLOT):
+        if not self.session.slot_filled(*RECIPE_PICKER_SLOT):
             self.gui.close_all()
             return f"recipe picker showed no result for {recipe!r}"
-        self.session.click(*FIRST_RECIPE_SLOT)
+        self.session.click(*RECIPE_PICKER_SLOT)
         self.sleep(0.4)
         self.gui.close_all()
         return f"set {recipe} on the machine at {center}"
+
+    def _machine_recipe(self, center: tuple[float, float]) -> str | None:
+        """The recipe memory says the machine at `center` runs (None: none, or no machine)."""
+        near = self.state.entities_near(center[0], center[1], 1.0)
+        best = min(
+            near,
+            key=lambda e: (e.x - center[0]) ** 2 + (e.y - center[1]) ** 2,
+            default=None,
+        )
+        return getattr(best, "recipe", None)
 
     def do_research(self, step: Step) -> str:
         """Queue a technology from the technology screen (T), and confirm it.

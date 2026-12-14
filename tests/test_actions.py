@@ -960,13 +960,44 @@ def test_take_empties_a_full_hand_first_with_the_pointer_parked():
     assert state.cursor is None and state.inventory["coal"] == 4
 
 
-def test_set_recipe_searches_the_picker():
-    live, session, _ = backend(state=FakeState(pose=(0.0, 0.0)))
+def _assembler(recipe=None, x=2.5, y=0.5):
+    return EntityView(
+        ptr=1, cls="AssemblingMachine", name="assembling-machine-1", x=x, y=y, recipe=recipe
+    )
+
+
+def test_set_recipe_on_a_new_machine_clicks_the_pickers_first_result():
+    """m5-0333-recipe: a machine with no recipe opens the picker itself.
+
+    The old code clicked RECIPE_BUTTON (a group tab there) and then the
+    character screen's FIRST_RECIPE_SLOT, which in the picker is the
+    "Intermediate products" tab: the recipe stayed None on every retry.
+    """
+    state = FakeState(pose=(0.0, 0.0), entities=[_assembler()])
+    live, session, _ = backend(state=state)
+    detail = live.do_set_recipe(step("set_recipe", x=2.5, y=0.5, recipe="automation-science-pack"))
+    clicks = [c[1:3] for c in session.calls if c[0] == "click"]
+    assert actions.RECIPE_BUTTON not in clicks
+    assert actions.FIRST_RECIPE_SLOT not in clicks
+    assert clicks[-1] == actions.RECIPE_PICKER_SLOT
+    assert ("type", "automation science pack") in session.calls
+    assert "set automation science pack" in detail
+
+
+def test_set_recipe_on_a_machine_with_a_recipe_opens_the_picker_first():
+    state = FakeState(pose=(0.0, 0.0), entities=[_assembler("iron-gear-wheel")])
+    live, session, _ = backend(state=state)
+    live.do_set_recipe(step("set_recipe", x=2.5, y=0.5, recipe="copper-cable"))
+    clicks = [c[1:3] for c in session.calls if c[0] == "click"]
+    assert clicks.index(actions.RECIPE_BUTTON) < clicks.index(actions.RECIPE_PICKER_SLOT)
+
+
+def test_set_recipe_reports_an_empty_picker():
+    session = FakeSession(slot_filled=False)
+    live, session, _ = backend(session=session, state=FakeState(pose=(0.0, 0.0)))
     detail = live.do_set_recipe(step("set_recipe", x=2.0, y=0.0, recipe="copper-plate"))
-    assert ("click", *actions.RECIPE_BUTTON, 1) in session.calls
-    assert ("type", "copper plate") in session.calls
-    assert ("click", *actions.FIRST_RECIPE_SLOT, 1) in session.calls
-    assert "set copper plate" in detail
+    assert "no result" in detail
+    assert ("click", *actions.RECIPE_PICKER_SLOT, 1) not in session.calls
 
 
 def test_set_recipe_reports_a_machine_gui_that_never_opened():
