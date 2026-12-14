@@ -36,7 +36,9 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
       actually move (plates counted at the far end by memory reads), red packs reach the labs.
 - [~] C4 LIVE M5 at x10 from the M3 checkpoint: iterate (reproduce failure -> fix cause with a test -> rerun) until
       `m5-red-automated` is reached in a report.json. Verify assembler-cell steps (set_recipe, insert/take on assemblers,
-      [iter 4: set_recipe new+change fixed (PR #22); next blocker m5-0223 resume-pose drift, see log]
+      [iter 4: set_recipe new+change fixed (PR #22); iter 6: m5-0223 resume pose (PR #24), m5-0454 boiler,
+      m5-0558 wait out of sight, m5-0224 dead tick mirror, m5-0617 bad inventory pointer (PR #25); live M5
+      now 752/5121; next blocker m5-0753: the wired plant's boilers get no coal (sim "connected" magic)]
       memory reads of assembler contents) and record which are real.
 - [ ] C5 M6 (green science, growing mining/smelting) the same way, from the M5 checkpoint.
 - [ ] C6 M7 (oil) and M8 (blue science) as far as the time allows: pipes/fluids layout is the next router.
@@ -119,4 +121,29 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
   still resumes (222 kept; 4878 M5 steps on the live map, was ~3678: ~500 extra belt pieces = live time).
   Also merged fbg/main into #16/#17 (PROGRESS.md doc conflict, both sides kept, fast suite green) - all of
   #16 #17 #23 now MERGEABLE. NO live run. Next blocker: C4 m5-0223 resume pose (see iter 4), then C3c live check.
-
+- 2026-12-14 iter 6, C4 (not done; 5 blockers fixed). PRs https://github.com/jvishnefske/factorio-blueprint-generator/pull/24
+  (campaign/c4-resume-pose) and /pull/25 (campaign/c4-m5-power-sight), both off main; on `campaign`: f4de93e c5b08e9
+  42b7c5e ad963ef b91838b 025acbc ffd796b. All live runs x10 from M3-run-20261213-223312, NON-PRISTINE.
+  (1) m5-0223: the M3 save holds the character at x 24.80 (oracle on a copy), boots read 36-39.5: walkmem's harvest
+  wiggle stopped mid-step on wall time (one step ~13 tiles at x10) -> balanced_wiggle evens D/A; Engine.run(resume)
+  replays the last skipped walk first; mine_resource walks into reach. run-20261214-041136: boot 24.05, m5-0223 ok,
+  m5-0444 (iter 4's gear/dark-icon fixes) verified first try. (2) m5-0454: oracle on its last autosave: boiler
+  empty, every machine no_power. M3's 40 coal was never topped up (projection ignores idle drain over x10 game time;
+  calibrated x10 sim reproduced it at m5-0540) -> insert fill_to (live+sim read the boiler, put in the difference,
+  at most count), Compiler.boiler_topup before cell collects/research waits; WorldView.holds counts fuel once (live
+  contents include fuel: a 34-coal boiler read 68). (3) m5-0224 (run-20261214-043846): the tick mirror froze while
+  the game ran on; wait() held the walk key 30 s, character 34 tiles off in a forest -> after 30 ms without a tick
+  wait() switches to a quorum of counting mirrors. (4) m5-0558 (run-20261214-044820, which verified the old
+  m5-0454 wait at tick 1046875): a cell wait 137 tiles from its assembler (live view 24) -> wait_for walks within
+  sight. (5) m5-0617 (run-20261214-051756): an inventory cell >= 2**63, OverflowError killed the run -> not a
+  pointer = no inventory. Best run: run-20261214-051756 (+ --resume after the crash, same dir) 752/5121 M5 steps,
+  top-ups 6/8/22 coal measured, m5-0559 verified; stopped at m5-0753-wait (was 453 at iter start). Offline: real map
+  finite M5 0 failures (16073 s; calibrated x10: 133259 s, was m5-0540). 22 new tests (each fails on the old
+  code, guards aside), fast suite 1502 passed, cov 95.51%, ruff clean; slow x10-sim test passes here, not on main
+  (main's tap plan misses the red rate at m5-3098). M1-M3 steps unchanged: the M3 checkpoint still resumes.
+  NEXT BLOCKER m5-0753 (oracle, tick 1685108): after power_module places the wired boilers (m5-0562) the compiler
+  sets grid_fed and stops hand-fuelling, but nothing feeds those boilers live (the sim's "connected" pool fuels them
+  by magic): all 3 boilers no_fuel, every machine no_power. Fix: grid_fed only once a real coal belt reaches the
+  plant, keep topping up every boiler until then, and make the sim refuse unbelted boiler fuel (C3 "no connected
+  pool"). Also seen: m5-0397-chop names a tree already gone every run (accepted from the world). Unverified: the
+  OverflowError after a tick re-lock in run5, and the CAMPAIGN live checks of C3c.
