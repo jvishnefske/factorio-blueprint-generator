@@ -352,9 +352,16 @@ class Engine:
         done = verified_steps(self.journal) if (resume and self.journal) else set()
         report = RunReport(mission=mission.name, started=time.time())
         skipping_to_checkpoint = False
+        # The last walk the resume skipped: where the mission put the
+        # character before the first step this process plays. The saved game
+        # may hold it elsewhere (a restart lands wherever the autosave was;
+        # booting moves it), so that walk is played again first.
+        resume_walk: Step | None = None
 
         for step in mission.steps:
             if step.id in done:
+                if step.kind == "walk":
+                    resume_walk = step
                 res = StepResult(
                     step_id=step.id,
                     kind=step.kind,
@@ -379,22 +386,32 @@ class Engine:
                     )
                     continue
 
-            self.log(f"[engine] {step.describe()}")
-            if before_step is not None:
-                before_step(step)
-            result = self.run_step(step)
-            report.results.append(result)
-            if on_step is not None:
-                on_step(step, result)
-            if result.status == VERIFIED:
-                continue
-
-            self.log(f"[engine] {step.id}: {result.status} ({result.detail})")
-            if step.on_fail == "abort":
-                report.aborted_at = step.id
+            play = [step]
+            if resume_walk is not None and step.kind != "walk":
+                self.log("[engine] resume: back to the mission's pose before the first step")
+                play.insert(0, resume_walk)
+            resume_walk = None
+            stop = False
+            for current in play:
+                self.log(f"[engine] {current.describe()}")
+                if before_step is not None:
+                    before_step(current)
+                result = self.run_step(current)
+                report.results.append(result)
+                if on_step is not None:
+                    on_step(current, result)
+                if result.status == VERIFIED:
+                    continue
+                self.log(f"[engine] {current.id}: {result.status} ({result.detail})")
+                if current.on_fail == "abort":
+                    report.aborted_at = current.id
+                    stop = True
+                    break
+                if current.on_fail == "skip_to_checkpoint":
+                    skipping_to_checkpoint = True
+                    break
+            if stop:
                 break
-            if step.on_fail == "skip_to_checkpoint":
-                skipping_to_checkpoint = True
 
         report.finished = time.time()
         self.log(f"[engine] {report.summary()}")

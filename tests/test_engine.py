@@ -389,3 +389,79 @@ def test_a_backends_prepare_hook_runs_before_the_action():
     backend = Prepared(inventory={"stone": 5}, script=[{"stone": -5, "stone-furnace": 1}])
     eng.Engine(backend, log=lambda *_: None).run_step(craft_step())
     assert order == ["prepare", "act"]
+
+
+class WalkingBackend(FakeBackend):
+    """FakeBackend plus walks: the character stands where the last walk sent it."""
+
+    def __init__(self, pose=(0.0, 0.0), **kw):
+        super().__init__(**kw)
+        self.pose = pose
+
+    def observe(self) -> m.WorldView:
+        view = super().observe()
+        view.x, view.y = self.pose
+        return view
+
+    def do_walk(self, step):
+        self.calls.append(step.id)
+        self.pose = (step.params["x"], step.params["y"])
+        return "walked"
+
+
+def walk_step(sid, x, y) -> m.Step:
+    return m.Step(id=sid, kind="walk", params={"x": x, "y": y}, expect=[m.near(x, y, tol=1.5)])
+
+
+def test_a_resume_walks_back_to_the_mission_pose_before_its_first_step(tmp_path):
+    """Live m5-0223 (run-20261214-025002): the M3 checkpoint's journal had the
+    walk to the copper patch verified, the resumed game woke 14 tiles east of
+    it, and the first step played was the mining that walk set up. A resume
+    now plays the last walk it skipped again first."""
+    journal = tmp_path / "journal.jsonl"
+    steps = [walk_step("w1", 5.0, 5.0), craft_step("c1"), walk_step("w2", 25.0, 104.0)]
+    steps.append(craft_step("c2", expect=[m.has_item("iron-chest", 1)]))
+    first = WalkingBackend(script=[{"stone-furnace": 1}, {}, {}, {}])
+    eng.Engine(first, journal=journal, log=lambda *_: None).run(m.Mission(name="t", steps=steps))
+    assert eng.verified_steps(journal) == {"w1", "c1", "w2"}
+
+    seen, played = [], []
+    again = WalkingBackend(pose=(39.5, 103.9), script=[{"iron-chest": 1}])
+    report = eng.Engine(again, journal=journal, log=lambda *_: None).run(
+        m.Mission(name="t", steps=steps),
+        resume=True,
+        before_step=lambda s: seen.append(s.id),
+        on_step=lambda s, r: played.append((s.id, r.status)),
+    )
+    assert again.calls == ["w2", "c2"]
+    assert seen == ["w2", "c2"]
+    assert played == [("w2", eng.VERIFIED), ("c2", eng.VERIFIED)]
+    assert report.ok
+
+
+def test_a_resume_that_starts_on_a_walk_does_not_walk_twice(tmp_path):
+    journal = tmp_path / "journal.jsonl"
+    steps = [walk_step("w1", 5.0, 5.0), walk_step("w2", 9.0, 9.0), craft_step("c1")]
+    eng.Engine(WalkingBackend(), journal=journal, log=lambda *_: None).run(
+        m.Mission(name="t", steps=steps[:1])
+    )
+    again = WalkingBackend(script=[{"stone-furnace": 1}])
+    eng.Engine(again, journal=journal, log=lambda *_: None).run(
+        m.Mission(name="t", steps=steps), resume=True
+    )
+    assert again.calls == ["w2", "c1"]
+
+
+def test_a_failed_walk_back_aborts_at_that_walk(tmp_path):
+    journal = tmp_path / "journal.jsonl"
+    steps = [walk_step("w1", 5.0, 5.0), craft_step("c1")]
+    eng.Engine(WalkingBackend(), journal=journal, log=lambda *_: None).run(
+        m.Mission(name="t", steps=steps[:1])
+    )
+    stuck = WalkingBackend(pose=(40.0, 40.0))
+    stuck.do_walk = lambda step: stuck.calls.append(step.id) or "blocked"
+    report = eng.Engine(stuck, journal=journal, log=lambda *_: None).run(
+        m.Mission(name="t", steps=steps), resume=True
+    )
+    assert report.aborted_at == "w1"
+    assert "c1" not in stuck.calls
