@@ -264,6 +264,11 @@ def selection_box(name: str) -> tuple[float, float, float, float]:
     return NATURAL_SELECTION.get(name, TREE_SELECTION)
 
 
+#: How far a building's collision box stops short of its tiles (a belt's is
+#: +-0.4 in its 1x1 tile): a tree's box must reach further in to block it.
+COVER_INSET = 0.1
+
+
 @dataclass
 class SimMap:
     """The terrain facts the bot's actions depend on."""
@@ -290,6 +295,37 @@ class SimMap:
 
     def natural(self, tile: tuple[int, int]) -> str | None:
         return self.trees.get(tile) or self.rocks.get(tile)
+
+    def covering(self, tile: tuple[int, int]) -> list[tuple[int, int]]:
+        """The trees and rocks (by their tiles) whose collision box reaches
+        into `tile`: a building there collides with them.
+
+        A tree is filed under the tile its position is in, but its box is
+        wider than that: live m5-0848, the game refused a belt at (101.5,
+        -19.5) because "Dead grey trunk is in the way" - the trunk stood at
+        (100.69, -18.94), one tile over, its box reaching to x 101.29 and
+        y -19.54. The tile is shrunk by COVER_INSET, the 0.1 by which a
+        building's own collision box stops short of its tiles (a belt's is
+        +-0.4), so a box that only grazes the edge does not count. Without
+        a known box (a map with no oracle boxes) it is the tile's own tree.
+        """
+        out = []
+        lo_x, lo_y = tile[0] + COVER_INSET, tile[1] + COVER_INSET
+        hi_x, hi_y = tile[0] + 1 - COVER_INSET, tile[1] + 1 - COVER_INSET
+        for dx in (-2, -1, 0, 1, 2):
+            for dy in (-2, -1, 0, 1, 2):
+                t = (tile[0] + dx, tile[1] + dy)
+                if self.natural(t) is None:
+                    continue
+                box = self.boxes.get(t)
+                if box is None:
+                    if t == tile:
+                        out.append(t)
+                    continue
+                _x, _y, x0, y0, x1, y1 = box
+                if x0 < hi_x and x1 > lo_x and y0 < hi_y and y1 > lo_y:
+                    out.append(t)
+        return out
 
     def selected(self, point: tuple[float, float]) -> tuple[int, int] | None:
         """The tree or rock the game selects under `point`: of the selection
@@ -2040,8 +2076,8 @@ class SimWorld:
                 return f"{taken[tile].name} already occupies {tile}"
             if tile in self.map.water:
                 return f"{tile} is water"
-            if tile in self.map.trees or tile in self.map.rocks:
-                return f"{tile} is blocked by a {self.map.trees.get(tile) or self.map.rocks[tile]}"
+            for t in self.map.covering(tile):
+                return f"{tile} is blocked by a {self.map.natural(t)} at {self.map.position(t)}"
         if name in self.gd.drills and self.gd.drills[name]["resource_categories"]:
             cats = self.gd.drills[name]["resource_categories"]
             found = None
