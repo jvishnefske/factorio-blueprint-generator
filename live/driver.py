@@ -9,6 +9,7 @@ entitles us to debug it (/proc/<pid>/mem reading) under Yama ptrace scope 1.
 
 from __future__ import annotations
 
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -27,9 +28,40 @@ except ImportError:
     from devshell import tool
 
 try:
-    from live.awaiting import timed_sleep
+    from live.awaiting import WAIT_LOG, timed_sleep, wait_until
 except ImportError:
-    from awaiting import timed_sleep
+    from awaiting import WAIT_LOG, timed_sleep, wait_until
+
+#: Post-``Loading script.dat`` markers emitted when script loading finishes.
+#: Empirical audit of 47 real GUI ``game.log`` files: ``Checksum for script``
+#: appears in 46/46 loaded runs (1–7 ms after ``Loading script.dat``), whereas
+#: ``to(InGame)`` appears in 0/47 GUI logs (48/48 headless oracle logs). Both
+#: are accepted; ``wait_loaded`` falls back to its ``extra`` (8 s) upper bound
+#: if neither appears.
+LOADED_MARKERS = (b"to(InGame)", b"Checksum for script")
+
+#: Upper-bound fallback for Xvfb readiness (replaces the old fixed 1.5 s sleep).
+XVFB_READY_TIMEOUT_S = 1.5
+
+
+def _x_socket_path(display: str) -> str | None:
+    """UNIX socket path for a local X display (e.g. ':95' -> '/tmp/.X11-unix/X95')."""
+    spec = display.lstrip(":").split(".", 1)[0]
+    if not spec.isdigit():
+        return None
+    return f"/tmp/.X11-unix/X{spec}"
+
+
+def _x_server_accepting(display: str) -> bool:
+    """True when the local X server for `display` accepts a UNIX socket connection."""
+    path = _x_socket_path(display)
+    if path is None:
+        return False
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.2)
+        sock.connect(path)
+    return True
+
 
 __all__ = ["FACTORIO", "FACTORIO_DATA", "GameSession", "tool"]
 
@@ -173,19 +205,44 @@ class GameSession:
         )
         return cfg
 
+    def _x_ready(self) -> bool:
+        return _x_server_accepting(self.display)
+
+    def _game_exited(self) -> bool:
+        return self.game is not None and self.game.poll() is not None
+
     def start(self, timeout: float = 120.0) -> None:
         cfg = self.write_config()
         xvfb_cmd = [tool("Xvfb"), self.display, "-screen", "0", f"{self.size[0]}x{self.size[1]}x24"]
         if self.fbdir:
             self.fbdir.mkdir(parents=True, exist_ok=True)
             xvfb_cmd += ["-fbdir", str(self.fbdir)]
+        sock_path = _x_socket_path(self.display)
+        preexisting_socket = sock_path is not None and Path(sock_path).exists()
         t_xvfb = time.monotonic()
         self.xvfb = subprocess.Popen(
             xvfb_cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        timed_sleep("driver.start.xvfb", 1.5, sleep=time.sleep)
+
+        def xvfb_ready() -> str | bool:
+            if self.xvfb.poll() is not None:
+                return "exited"
+            if preexisting_socket:
+                return False
+            return self._x_ready()
+
+        wait_until(
+            xvfb_ready,
+            XVFB_READY_TIMEOUT_S,
+            what="driver.start.xvfb",
+            clock=time.monotonic,
+            sleep=time.sleep,
+            poll=0.05,
+            fallback_s=XVFB_READY_TIMEOUT_S,
+            record=WAIT_LOG,
+        )
         if self.xvfb.poll() is not None:
             raise RuntimeError(
                 f"Xvfb could not bind {self.display} (stale X server from a "
@@ -200,7 +257,7 @@ class GameSession:
         self.game = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=self._env())
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if self.game.poll() is not None:
+            if self._game_exited():
                 raise RuntimeError(f"factorio exited early; see {self.workdir}/game.log")
             found = self._xdotool("search", "--name", "Factorio", check=False)
             if found.strip():
@@ -211,14 +268,45 @@ class GameSession:
             timed_sleep("driver.start.window_poll", 1.0, sleep=time.sleep)
         raise TimeoutError("no Factorio window appeared")
 
+    def _wait_loaded_margin(self, log: Path, extra: float) -> None:
+        """Wait for a post-script-load log marker, bounded by `extra` seconds."""
+        if extra <= 0:
+            return
+
+        def ready() -> str | bool:
+            if self._game_exited():
+                return "exited"
+            if not log.exists():
+                return False
+            data = log.read_bytes()
+            for marker in LOADED_MARKERS:
+                if marker in data:
+                    return marker.decode("ascii")
+            return False
+
+        res = wait_until(
+            ready,
+            extra,
+            what="driver.wait_loaded.margin",
+            clock=time.monotonic,
+            sleep=time.sleep,
+            poll=0.1,
+            fallback_s=extra,
+            record=WAIT_LOG,
+        )
+        if res == "exited" or self._game_exited():
+            raise RuntimeError(f"factorio exited early; see {log}")
+
     def wait_loaded(self, extra: float = 8.0) -> None:
-        """Wait until the map is loaded (log line), then a settle margin."""
+        """Wait until the map is loaded (log line), then a post-load marker or settle margin."""
         t0 = time.monotonic()
         log = self.workdir / "game.log"
-        deadline = time.monotonic() + 180
+        deadline = t0 + 180
         while time.monotonic() < deadline:
+            if self._game_exited():
+                raise RuntimeError(f"factorio exited early; see {log}")
             if log.exists() and b"Loading script.dat" in log.read_bytes():
-                timed_sleep("driver.wait_loaded.margin", extra, sleep=time.sleep)
+                self._wait_loaded_margin(log, extra)
                 self.boot_timings["loaded"] = time.monotonic() - t0
                 return
             timed_sleep("driver.wait_loaded.poll", 1.0, sleep=time.sleep)
