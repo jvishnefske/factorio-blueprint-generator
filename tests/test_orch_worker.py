@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import sys
 import zipfile
@@ -165,6 +166,7 @@ class Job:
         self.games: list[FakeGame] = []
         self.hooks: dict = {}
         self.workers: list[W.Worker] = []
+        self.stops: list[str] = []
 
     def attempt(self, resume: str | None = None) -> tuple[W.Worker, dict]:
         self.n += 1
@@ -313,7 +315,9 @@ def run_with_preemptions(tmp_path: Path, name: str, spec: dict, stops: list[str]
         _, ex = job.attempt(resume)
         assert ex["outcome"] == "preempted", ex
         resume = ex["checkpoint"]
-        assert Path(resume).name.endswith(f"-preempt-r{job.n}")
+        # a stop at a milestone boundary is that milestone's checkpoint
+        assert re.search(rf"-(preempt|milestone)-r{job.n}$", Path(resume).name)
+        job.stops.append(resume)
     _, ex = job.attempt(resume)
     assert ex["outcome"] == "done", ex
     return job
@@ -326,8 +330,9 @@ def test_preempted_and_resumed_runs_end_identical_to_a_straight_run(tmp_path):
     cut = run_with_preemptions(tmp_path, "cut", mission_spec(path), ["a1", "b1", "b2", "c1"])
     assert verify.compare(straight.job_dir, cut.job_dir) == []
     # each resume started exactly at the step the preemption stopped before
-    cps = [c for c in ckpt.scan(cut.job_dir) if c["reason"] == "preempt"]
+    cps = [ckpt.load(Path(p)) for p in cut.stops]
     assert [c["next_step"] for c in cps] == ["a2", "b2", "c1", "c2"]
+    assert [c["reason"] for c in cps] == ["preempt", "preempt", "milestone", "preempt"]
     starts = [cut.events(n)[0]["tick"] for n in range(1, 6)]
     assert starts == [START] + [c["tick"] for c in cps]
 
@@ -795,3 +800,78 @@ def test_a_manifest_without_a_job_dir_is_matched_by_job_id(tmp_path):
     mpath.write_text(json.dumps(manifest))
     _, ex2 = job.attempt(ex["checkpoint"])
     assert ex2["outcome"] == "done" and ex2["result"]["ok"]
+
+
+# -- review findings ------------------------------------------------------------------
+
+
+def test_a_second_worker_on_a_job_backs_off_and_the_first_records_its_pid(tmp_path):
+    job = Job(tmp_path, "lock", mission_spec(mission_file(tmp_path)))
+    seen = {}
+
+    def second_worker(step):
+        run_dir = job.job_dir / "runs" / "999"
+        run_dir.mkdir(parents=True)
+        run = {
+            "job_id": job.job_id,
+            "run_id": 999,
+            "kind": "mission",
+            "spec": job.spec,
+            "job_dir": str(job.job_dir),
+            "run_dir": str(run_dir),
+            "resume": None,
+            "config": {},
+            "headless_root": str(job.root),
+        }
+        rival = W.Worker(run, log=lambda *_: None, boot=make_boot(run_dir, {}, []))
+        seen["code"] = rival.main()
+        seen["exit"] = json.loads((run_dir / P.EXIT).read_text())
+        del job.hooks["a2"]
+
+    job.hooks["a2"] = second_worker
+    _, ex = job.attempt()
+    assert ex["outcome"] == "done"  # the first worker was not disturbed
+    assert seen["code"] == 0 and seen["exit"]["outcome"] == "preempted"
+    assert seen["exit"]["error"] == "another worker holds this job"
+    assert (job.job_dir / "runs" / "001" / "worker.pid").read_text() == str(os.getpid())
+    # the lock is free again once the worker is done
+    _, again = job.attempt()
+    assert again["outcome"] == "done"
+
+
+def test_a_rollout_with_only_a_tick_budget_does_all_of_it_across_a_preemption(
+    tmp_path, monkeypatch
+):
+    job = Job(
+        tmp_path,
+        "rb2",
+        rollout_spec("live.orch.rollouts:idle", budget={"ticks": 3000}, args={"chunk": 500}),
+    )
+    calls = {"n": 0}
+    real_point = W.Budget.point
+
+    def point(self):
+        calls["n"] += 1
+        if calls["n"] == 3:
+            job.workers[-1].stop_request = "preempt"
+        real_point(self)
+
+    monkeypatch.setattr(W.Budget, "point", point)
+    _, ex = job.attempt()
+    assert ex["outcome"] == "preempted"
+    _, ex2 = job.attempt(ex["checkpoint"])
+    assert ex2["result"]["rollout"]["ticks"] == 3000
+    assert job.games[-1].console.tick == START + 3000
+
+
+def test_a_resume_from_the_jobs_own_final_checkpoint_plays_nothing(tmp_path):
+    """A worker killed after its final checkpoint but before exit.json: the next
+    attempt resumes from the final checkpoint and must just report the result."""
+    job = Job(tmp_path, "fin", mission_spec(mission_file(tmp_path)))
+    _, ex = job.attempt()
+    final = ex["checkpoint"]
+    assert ckpt.load(Path(final))["result"]["steps"] == {"verified": 6}
+    _, ex2 = job.attempt(final)
+    assert ex2["outcome"] == "done" and ex2["result"] == ex["result"]
+    assert job.games[-1].console.tick == ex["result"]["tick"]  # not one more tick played
+    assert [c["reason"] for c in ckpt.scan(job.job_dir)].count("final") == 1

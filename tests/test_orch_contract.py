@@ -135,8 +135,11 @@ def test_write_load_roundtrip(tmp_path, save):
     assert m["tick"] == 120 and m["milestone"] == "M1" and m["manifest_sha256"] == sha
     assert m["mission_sha256"] == ckpt.sha256_file(mission)
     assert (path / ckpt.JOURNAL).read_text() == '{"step": 1}\n'
-    with pytest.raises(ckpt.CheckpointError, match="exists"):
-        write(root, save, 120)
+    # a second checkpoint on the same tick (two milestones ending together) gets a suffix
+    again, _ = write(root, save, 120)
+    third, _ = write(root, save, 120)
+    assert again.name == "0000000120-periodic-r4-2" and third.name.endswith("-r4-3")
+    assert [m["path"] for m in ckpt.scan(root.parent)][:1] == [str(path)]
     with pytest.raises(ckpt.CheckpointError, match="unknown checkpoint reason"):
         write(root, save, 130, reason="whim")
     assert ckpt.checkpoint_name(5, "final", None) == "0000000005-final-r0"
