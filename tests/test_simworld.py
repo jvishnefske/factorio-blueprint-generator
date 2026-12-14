@@ -887,8 +887,9 @@ def test_hand_craft_queues_missing_intermediates():
         researched={"steam-power", "electronics"},
     )
     # An inserter needs a circuit and a gear; neither is in the inventory, but
-    # both are hand-craftable from the plates that are.
-    detail = act(world, "craft", item="inserter", count=1)
+    # both are hand-craftable from the plates that are. The inserter is the
+    # second result of its own search (the compiler names the slot).
+    detail = act(world, "craft", item="inserter", count=1, slot=[1, 0])
     assert "crafted 1x inserter" in detail
     assert world.inventory["inserter"] == 1
     assert world.inventory["iron-plate"] < 10 and world.inventory["copper-plate"] < 10
