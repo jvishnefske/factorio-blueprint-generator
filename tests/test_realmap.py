@@ -416,3 +416,30 @@ def test_inserter_crafts_name_the_second_search_result_and_m3_has_no_slots():
     inserters = [s for s in crafts if (s.params.get("recipe") or s.params["item"]) == "inserter"]
     assert inserters and all(s.params.get("slot") == [1, 0] for s in inserters)
     assert not [s.id for s in crafts if s.milestone in ("M1", "M2", "M3") and "slot" in s.params]
+
+
+def test_no_placement_walls_in_the_character_that_placed_it():
+    """Live run-20261214-075355, m5-0608: a power-row pole went into the
+    one-tile gap between two engine columns while the character stood in
+    that gap; the poles above and below sealed it and m5-0609-walk failed
+    from inside four times. After every placement, the spot it was made
+    from must still lead out (not a pocket)."""
+    from live.simworld import walled_in
+
+    mission = compile_real("M5", finite=True)
+    built: set[tuple[int, int]] = set()
+    pos = (0.0, 0.0)
+    trapped = []
+    for step in mission.steps:
+        p = step.params
+        if step.kind == "walk":
+            pos = (p["x"], p["y"])
+        elif step.kind == "place":
+            w, h = GD.entity_size(p["entity"], p.get("direction", 0))
+            x0, y0 = math.floor(p["x"] - w / 2 + 0.01), math.floor(p["y"] - h / 2 + 0.01)
+            built.update((x0 + i, y0 + j) for i in range(w) for j in range(h))
+            if step.milestone == "M5" and walled_in(lambda t: t in built, pos, (1e9, 1e9)):
+                trapped.append((step.id, pos))
+        elif step.kind == "mine":
+            built.discard((math.floor(p["x"]), math.floor(p["y"])))
+    assert not trapped, trapped[:5]
