@@ -4,7 +4,7 @@ Usage:
     python live/vncview.py [--display :N] [--port P]
     # with no --display, the bot's running Xvfb is found (see xdisplay.py);
     # the port defaults to 5900+N, e.g. :96 -> 5996. Then connect with e.g.:
-    #   nix-shell -p tigervnc --run 'vncviewer localhost:5996'
+    #   nix run nixpkgs#tigervnc -- localhost:5996
 
     python live/vncview.py --watch [--viewer] [--display :N] [--port 5999]
     # keeps running: mirrors whichever bot display is current on ONE fixed
@@ -27,13 +27,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from driver import _TOOL_FALLBACKS, tool  # noqa: E402
+from driver import tool  # noqa: E402
 from xdisplay import describe, find_display, pick_display, scan_proc, xvfb_display  # noqa: E402
-
-_TOOL_FALLBACKS["x11vnc"] = "/nix/store/d62lx5pxvpqiwmdkrnvb521jrx2r0zsv-x11vnc-0.9.17/bin/x11vnc"
-_TOOL_FALLBACKS["vncviewer"] = (
-    "/nix/store/pnm990h34f0c080f59005aq7w7qf86a8-tigervnc-1.16.2/bin/vncviewer"
-)
 
 WATCH_PORT = 5999  # one port for every run, so a viewer never has to change address
 
