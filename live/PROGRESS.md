@@ -946,6 +946,32 @@ coal. The first x10 calibrated attempt (boot coal before the belt) stalled at m5
 every boiler dry - the reason the boot coal now comes last. Model map: M10 compiles again.
 **Not run live yet.**
 
+## Campaign C4 iter 8 (2026-12-14): coal columns on real ore; craft the right search result
+
+**Offline, calibrated x10 sim (real map, finite ore), old code:** stops at m5-4345 at game
+115335 s with every boiler dry. Ore left under the feed drills: the first power row's
+column (109.5,-22.5)/(109.5,-19.5) 0 of 37531/16909 (the second drill stood on the
+patch edge), the next row's (109.5,-25.5) on top of the first one's mining area.
+**Fix** (`SiteBook.find_column`, `Compiler.belted_feed`): a feed column must hold
+`Config.feed_horizon_s` (200000 game s) of its consumer's rate on ore no other drill
+mines; nearest such column, else the richest within 32 tiles of the nearest fit; a
+column too short for that grows (up to 2n+2 drills). The first row's column is now 6
+drills at x 115.5 over 151680 coal (the old two stood over 43132; the best the near
+patch offers, so it still falls short of the horizon at full load). Calibrated x10 sim
+with the fix: **M5 complete, 0 failures, game 152207 s**; the column's two northern
+drills ran out, the other four still hold 132000 coal.
+
+**Live (x10 from the M3 checkpoint, NOT pristine), run-20261214-064456:** 555/5515 M5
+steps, stopped at m5-0556-craft: the crafting search for "inserter" shows the burner
+inserter first, the bot clicked the first result and made burner inserters (journal
+delta `burner-inserter +2`; frame at 26:41 of its run.mp4 shows the three results at x
+668/698/728). **Fix:** `live/craftsearch.py` + `live/data/craft-search.json`
+(`tools/craft_search.py` from the raw dump and the English locale) lay out the search
+results as the game does; the compiler puts the result's `slot` into a craft step
+when it is not the first, `do_craft` clicks 30 px per slot, and the simulator crafts
+whatever is at the clicked slot. Only M5's inserter crafts carry a slot; M1-M3 are
+unchanged.
+
 ## Next
 
 Session 8 (calibration): the simulator's clock is now checked against the game
