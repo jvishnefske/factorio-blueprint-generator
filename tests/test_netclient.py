@@ -1,0 +1,261 @@
+"""live/netclient.py against a stub server that speaks the decoded protocol.
+
+The real thing is exercised by tools/netbot_spike.py (and the `game` test below);
+this checks the client's bookkeeping deterministically: handshake, map download,
+the join state machine, closure continuity across a latency increase and a skipped
+closure, resend-on-request, and an InputAction riding in a closure.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import socket
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from live import netproto as P
+from live.netclient import JoinError, NetClient
+from live.udpproxy import read_capture
+
+FIX = Path(__file__).parent / "fixtures" / "netcap-session.fcap"
+
+
+def _captured_accept() -> P.ConnectionAcceptOrDeny:
+    for d in read_capture(FIX):
+        g = P.decode(d.data)
+        if isinstance(g.body, P.ConnectionAcceptOrDeny):
+            return g.body
+    raise AssertionError("no accept in fixture")
+
+
+class StubServer:
+    MAP = bytes(range(256)) * 4 + b"auxaux"  # 1024 map bytes + 6 aux bytes
+
+    def __init__(self, deny: bool = False):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.settimeout(0.002)
+        self.addr = self.sock.getsockname()
+        self.deny = deny
+        self.client = None
+        self.seq = 100
+        self.tick = 1000
+        self.c2s: list[P.Heartbeat] = []
+        self.states: list[str] = []
+        self.sync_queue: list[P.SyncAction] = []
+        self.request_queue: list[int] = []
+        self.running = True
+        self.in_game = False
+        self.start_tick = None
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def send(self, header, body):
+        self.sock.sendto(P.encode(P.Datagram(header, body)), self.client)
+
+    def on(self, g: P.Datagram) -> None:
+        b = g.body
+        if isinstance(b, P.ConnectionRequest):
+            self.send(
+                P.Header(
+                    P.CONNECTION_REQUEST_REPLY,
+                    fragmented=True,
+                    last_fragment=True,
+                    msg_id=0,
+                    fragment_id=0,
+                    confirms=[0],
+                ),
+                P.ConnectionRequestReply(P.GAME_VERSION, b.client_request_id, 0xABCD, 508),
+            )
+        elif isinstance(b, P.ConnectionRequestReplyConfirm):
+            acc = _captured_accept()
+            acc.client_request_id = b.client_request_id
+            acc.status = 3 if self.deny else 0
+            acc.first_sequence_number = self.seq
+            acc.client_first_sequence_number = 5000
+            self.send(
+                P.Header(
+                    P.CONNECTION_ACCEPT_OR_DENY,
+                    fragmented=True,
+                    last_fragment=True,
+                    msg_id=1,
+                    fragment_id=0,
+                    confirms=[1],
+                ),
+                acc,
+            )
+        elif isinstance(b, P.TransferBlockRequest):
+            data = self.MAP[b.block * P.BLOCK_SIZE : (b.block + 1) * P.BLOCK_SIZE]
+            self.send(
+                P.Header(P.TRANSFER_BLOCK),
+                P.TransferBlock(b.block, data.ljust(P.BLOCK_SIZE, b"\0")),
+            )
+        elif isinstance(b, P.Heartbeat):
+            self.c2s.append(b)
+            for s in b.sync_actions:
+                if s.name != "ClientChangedState":
+                    continue
+                st = P.CLIENT_STATES[s.data[0]]
+                self.states.append(st)
+                if st == "ConnectedWaitingForMap":
+                    import zlib
+
+                    m = P.MapReady(
+                        1024,
+                        6,
+                        zlib.crc32(self.MAP[:1024]),
+                        self.tick,
+                        0,
+                        1,
+                        1,
+                        0,
+                        [(b"level", 1)],
+                        [],
+                        [],
+                    )
+                    self.sync_queue.append(P.SyncAction(P.SYNC["MapReadyForDownload"], (m,), 1))
+                elif st == "WaitingForCommandToStartSendingTickClosures":
+                    self.start_tick = self.tick + 10
+                    self.sync_queue.append(
+                        P.SyncAction(
+                            P.SYNC["ClientShouldStartSendingTickClosures"], (self.start_tick,), 1
+                        )
+                    )
+                elif st == "InGame":
+                    self.in_game = True
+
+    def run(self):
+        last = time.monotonic()
+        while self.running:
+            try:
+                data, addr = self.sock.recvfrom(65535)
+                self.client = addr
+                self.on(P.decode(data))
+            except TimeoutError:
+                pass
+            if self.client and time.monotonic() - last > 0.004 and self.seq_started():
+                last = time.monotonic()
+                hb = P.Heartbeat(
+                    True,
+                    self.seq,
+                    [
+                        P.TickClosure(
+                            self.tick,
+                            [
+                                P.InputAction(
+                                    P.ACTION["CheckCRCHeuristic"],
+                                    P.SERVER_PLAYER,
+                                    (1234, self.tick - 1),
+                                )
+                            ],
+                        )
+                    ],
+                )
+                hb.sync_actions, self.sync_queue = self.sync_queue, []
+                hb.requests, self.request_queue = self.request_queue, []
+                self.send(P.Header(P.S2C_HEARTBEAT), hb)
+                self.seq += 1
+                self.tick += 1
+
+    def seq_started(self) -> bool:
+        return any(isinstance(x, P.Heartbeat) for x in self.c2s) or self.states != []
+
+
+@pytest.fixture
+def stub():
+    s = StubServer()
+    s.thread.start()
+    yield s
+    s.running = False
+    s.thread.join(timeout=2)
+    s.sock.close()
+
+
+def closure_ticks(hbs):
+    return [c.tick for hb in hbs for c in hb.closures]
+
+
+def test_join_stay_act_against_stub(stub):
+    c = NetClient(stub.addr, "stubbot", log=lambda *_: None)
+    c.join(timeout=10)
+    assert c.peer_id == 1 and c.seq > 5000
+    assert c.map_bytes == StubServer.MAP[:1030]
+    assert c.map_crc_matches == ["map"]
+    assert stub.states[:5] == [
+        "ConnectedWaitingForMap",
+        "ConnectedDownloadingMap",
+        "ConnectedLoadingMap",
+        "TryingToCatchUp",
+        "WaitingForCommandToStartSendingTickClosures",
+    ]
+    c.run_for(0.2)
+    assert stub.in_game
+
+    # latency increase by 2: the client must skip exactly two closure ticks and say so
+    stub.sync_queue.append(P.SyncAction(P.SYNC["ChangeLatency"], (6,), 0))
+    c.run_for(0.2)
+    # a skipped closure must be confirmed, without breaking the sequence
+    stub.sync_queue.append(P.SyncAction(P.SYNC["SkippedTickClosure"], (stub.tick,), 0))
+    # the server asks for one of our heartbeats again
+    resend = stub.c2s[-1].sequence
+    stub.request_queue.append(resend)
+    c.act(P.ACTION["StartWalking"], (1.0, 0.0))
+    c.run_for(0.3)
+    c.leave()
+
+    ticks = closure_ticks(stub.c2s)
+    confirms = [
+        s for hb in stub.c2s for s in hb.sync_actions if s.name == "IncreasedLatencyConfirm"
+    ]
+    assert len(confirms) == 1 and confirms[0].data[1] == 2
+    gap_start = confirms[0].data[0]
+    expected = [t for t in range(ticks[0], max(ticks) + 1) if not gap_start <= t < gap_start + 2]
+    uniq = list(dict.fromkeys(ticks))  # the resent heartbeat repeats old closures
+    assert uniq == expected
+    assert ticks[0] == stub.start_tick
+    skips = [s for hb in stub.c2s for s in hb.sync_actions if s.name == "SkippedTickClosureConfirm"]
+    assert len(skips) == 1
+    assert c.stats.resent_on_request == 1
+    assert [hb.sequence for hb in stub.c2s].count(resend) == 2
+    walks = [(cl.tick, a.data) for hb in stub.c2s for cl in hb.closures for a in cl.actions]
+    assert len(walks) == 1 and walks[0][1] == (1.0, 0.0)
+    assert c.stats.crc_actions_seen > 10
+
+
+def test_denied(stub):
+    stub.deny = True
+    c = NetClient(stub.addr, "stubbot", log=lambda *_: None)
+    with pytest.raises(JoinError, match="denied"):
+        c.handshake(timeout=5)
+
+
+def test_no_server():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", 0))
+    addr = s.getsockname()
+    s.close()
+    c = NetClient(addr, "x", log=lambda *_: None)
+    with pytest.raises(JoinError):
+        c.handshake(timeout=1.5)
+
+
+FACTORIO = Path(
+    "/nix/store/abpw0vjyakaln493j027lqhjp5r3scwq-factorio-space-age-2.0.77/bin/factorio"
+)
+
+
+@pytest.mark.game
+@pytest.mark.skipif(not FACTORIO.exists() or not shutil.which("python3"), reason="needs the game")
+def test_spike_against_real_server(tmp_path):
+    """Real headless server, protocol-only client, walk verified in server memory."""
+    import importlib.util
+
+    os.environ["FBOT_PROTOCOL_ROOT"] = str(tmp_path)
+    path = Path(__file__).resolve().parent.parent / "tools" / "netbot_spike.py"
+    spec = importlib.util.spec_from_file_location("netbot_spike", path)
+    spike = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(spike)
+    assert spike.main(["--stay", "10", "--walk", "1.0"]) == 0
