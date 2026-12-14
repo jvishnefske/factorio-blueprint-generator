@@ -749,8 +749,16 @@ def test_smeltery_is_sized_for_the_whole_plan_not_per_pack():
     """
     comp = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD)
     mission = comp.compile(through="M6")
-    iron = [m for m in mission.meta["modules"] if m["name"].startswith("smelting-iron-plate")]
+    # The bus smeltery: red science's own belted column (smelting-*-red,
+    # campaign C3b) feeds only red science, never the shared pool.
+    iron = [
+        m
+        for m in mission.meta["modules"]
+        if m["name"].startswith("smelting-iron-plate") and not m["name"].endswith("-red")
+    ]
     assert len(iron) == 1, "more than one iron smeltery was built"
+    red = [m["name"] for m in mission.meta["modules"] if m["name"].endswith("-red")]
+    assert sorted(red) == ["smelting-copper-plate-red", "smelting-iron-plate-red"]
     # The research plan needs about 4.9 iron ore/s; the smeltery carries that
     # plus a hand-crafting allowance, and the installed rate is tracked so a
     # later consumer only adds the shortfall.
