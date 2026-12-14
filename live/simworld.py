@@ -253,8 +253,9 @@ class SimMap:
     def patch(self, name: str) -> list[tuple[int, int]]:
         return sorted(t for t, res in self.resources.items() if res == name)
 
-    def nearest(self, name: str, x: float, y: float) -> tuple[int, int] | None:
-        tiles = self.patch(name)
+    def nearest(self, name: str, x: float, y: float, exclude=frozenset()) -> tuple[int, int] | None:
+        """The `name` tile nearest (x, y), skipping the tiles in `exclude`."""
+        tiles = [t for t in self.patch(name) if t not in exclude]
         if not tiles:
             return None
         return min(tiles, key=lambda t: (t[0] + 0.5 - x) ** 2 + (t[1] + 0.5 - y) ** 2)
@@ -1517,12 +1518,17 @@ class SimWorld:
 
     def do_mine_resource(self, step: Step) -> str:
         name, count = step.params["resource"], int(step.params["count"])
+        # Ore under a building cannot be hand mined: the cursor selects the
+        # building, and holding the button there picks the building up.
+        built = self.occupied()
         if "x" in step.params:
             tile = (int(math.floor(step.params["x"])), int(math.floor(step.params["y"])))
+            if tile in built:
+                return f"{name} at {tile} is under {built[tile].name}"
             if self.map.resource_at(tile) != name:
-                tile = self.map.nearest(name, self.x, self.y)
+                tile = self.map.nearest(name, self.x, self.y, exclude=built)
         else:
-            tile = self.map.nearest(name, self.x, self.y)
+            tile = self.map.nearest(name, self.x, self.y, exclude=built)
         if tile is None:
             raise BackendError(f"no {name} on this map")
         reach = self.gd.character.resource_reach_distance + 1.0
@@ -1536,7 +1542,7 @@ class SimWorld:
             # one within reach as each runs out.
             spent = self.map.take(tile, cycles)
             while spent < cycles:
-                nxt = self.map.nearest(name, self.x, self.y)
+                nxt = self.map.nearest(name, self.x, self.y, exclude=built)
                 if nxt is None or math.hypot(nxt[0] + 0.5 - self.x, nxt[1] + 0.5 - self.y) > reach:
                     break
                 spent += self.map.take(nxt, cycles - spent)

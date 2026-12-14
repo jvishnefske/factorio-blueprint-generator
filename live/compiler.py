@@ -363,6 +363,14 @@ class Config:
     plates_target: int = 100  # M2 exit test
     bootstrap_furnaces: int = 4
     bootstrap_drills: int = 2
+    #: Ore a bootstrap drill's site should hold (on a map with per-tile amounts;
+    #: a patch with no such site gets its richest ones).
+    #: The pairs smelt every hand-made plate until the electric smeltery takes
+    #: over in M5: ~1200 plates each on the real seed-424242 map, plus what a
+    #: fuelled drill mines past its take. The nearest sites are the patch's
+    #: edge (~700 ore under a 2x2): live, m5-0381 waited at a drill with none
+    #: left, and offline with finite ore M5 stalled at m5-0702.
+    pair_min_ore: int = 3000
     #: Hand-made red science for the first research: None is what the two
     #: technologies need (10 + 25 units, one pack each) and a few spare, a number
     #: overrides it.
@@ -592,6 +600,24 @@ class Compiler:
         """
         if self.can_reach(*wanted):
             return wanted
+        spot = self.reachable_spot(target, wanted, stand_off, reach)
+        if spot is not None:
+            return spot
+        self.notes.append(
+            f"no ground reachable on foot within {reach} of {target}; walking towards {wanted}"
+        )
+        open_spots = self._open_spots(target, wanted, stand_off, reach)
+        return open_spots[0] if open_spots else wanted
+
+    def _open_spots(
+        self,
+        target: tuple[float, float],
+        wanted: tuple[float, float],
+        stand_off: float,
+        reach: float,
+    ) -> list[tuple[float, float]]:
+        """Ground to stand on between `stand_off` and `reach` of `target`,
+        nearest `wanted` first."""
         spots: list[tuple[float, tuple[float, float]]] = []
         rings = max(1, int((reach - 0.5 - stand_off) / 0.5) + 1)
         for ring in range(rings):
@@ -605,13 +631,20 @@ class Compiler:
                 if self.can_stand(*spot):
                     spots.append((math.hypot(spot[0] - wanted[0], spot[1] - wanted[1]), spot))
         spots.sort()
-        for _, spot in spots:
+        return [spot for _, spot in spots]
+
+    def reachable_spot(
+        self,
+        target: tuple[float, float],
+        wanted: tuple[float, float],
+        stand_off: float,
+        reach: float,
+    ) -> tuple[float, float] | None:
+        """The open spot nearest `wanted` that the character can walk to, or None."""
+        for spot in self._open_spots(target, wanted, stand_off, reach):
             if not walled_in(self.walk_blocked, spot, self.pos):
                 return spot
-        self.notes.append(
-            f"no ground reachable on foot within {reach} of {target}; walking towards {wanted}"
-        )
-        return spots[0][1] if spots else wanted
+        return None
 
     def checkpoint(self, name: str, expect: list[m.Condition]) -> None:
         self.emit("checkpoint", {"name": name}, expect, retries=0, tag="checkpoint")
@@ -641,10 +674,9 @@ class Compiler:
             self.stock[ing.name] = max(0, self.stock.get(ing.name, 0) - int(ing.amount * times))
 
     def mine_resource(self, resource: str, count: int) -> None:
-        tile = self.terrain.nearest(resource, *self.pos)
-        if tile is None:
-            raise CompileError(f"no {resource} on this map")
+        tile = self.mining_tile(resource, count)
         self.walk_to(tile[0] + 0.5, tile[1] + 0.5, reach=2.2, tol=1.5, stand_off=1.6)
+        self._spend_by_hand(resource, tile, count)
         target = self.stock.get(resource, 0) + count
         self.emit(
             "mine_resource",
@@ -658,6 +690,73 @@ class Compiler:
             timeout=max(120.0, count * 6.0),
         )
         self.stock[resource] = target
+
+    def _spend_by_hand(self, resource: str, tile: tuple[int, int], count: int) -> None:
+        """Take `count` ore off the compiler's map, as the hands will: the named
+        tile first, then the nearest free ones in reach (live/actions.py moves
+        on the same way). Without this the next order named a tile the hands
+        had already emptied, and the game (and the simulator) went elsewhere."""
+        minable = self.gd.minables.get(resource)
+        if minable is None or minable.infinite or not self.terrain.amounts:
+            return
+        cycles = math.ceil(count / (minable.amount(resource) or 1))
+        spent = self.terrain.take(tile, cycles)
+        reach = self.gd.character.resource_reach_distance + 1.0
+        while spent < cycles:
+            nxt = self.terrain.nearest(resource, *self.pos, exclude=self.built)
+            if (
+                nxt is None
+                or math.hypot(nxt[0] + 0.5 - self.pos[0], nxt[1] + 0.5 - self.pos[1]) > reach
+            ):
+                break
+            spent += self.terrain.take(nxt, cycles - spent)
+
+    #: Ore tiles tried, nearest first, for one that can be stood beside.
+    MINING_TILE_CANDIDATES = 64
+
+    #: Tiles within this distance of the named one are in the hands' reach
+    #: from any standing spot (stand-off 1.6, resource reach 2.7 + 1).
+    MINING_NEAR = 2.0
+
+    def mining_tile(self, resource: str, count: int = 1) -> tuple[int, int]:
+        """The nearest `resource` tile the hands can mine `count` ore at.
+
+        Never one under a building: the game's cursor selects the building
+        there, and holding the mine button picks it up (the old choice sent
+        the hands under M5's own drills 12 times). One with ground in reach
+        that the character can walk to: the nearest free copper tile can be a
+        gap between electric drills. And, with finite ore, one with `count`
+        ore on the free tiles around it: a 14-ore tile beside the drills took
+        a 67-ore order (m5-0657, offline).
+        """
+        tiles = [t for t in self.terrain.patch(resource) if t not in self.built]
+        if not tiles:
+            raise CompileError(f"no {resource} on this map")
+        tiles.sort(key=lambda t: (t[0] + 0.5 - self.pos[0]) ** 2 + (t[1] + 0.5 - self.pos[1]) ** 2)
+        reachable: list[tuple[int, int]] = []
+        for tile in tiles[: self.MINING_TILE_CANDIDATES]:
+            target = (tile[0] + 0.5, tile[1] + 0.5)
+            near = math.hypot(target[0] - self.pos[0], target[1] - self.pos[1]) <= 2.2
+            if not near and self.reachable_spot(target, target, 1.6, 2.2) is None:
+                continue
+            if self._ore_near(resource, tile) >= count:
+                return tile
+            reachable.append(tile)
+        self.notes.append(f"no {resource} tile near {self.pos} has {count} ore in reach on foot")
+        return reachable[0] if reachable else tiles[0]
+
+    def _ore_near(self, resource: str, tile: tuple[int, int]) -> float:
+        """Ore on the free `resource` tiles within MINING_NEAR of `tile`."""
+        r = int(math.ceil(self.MINING_NEAR))
+        total = 0.0
+        for dx in range(-r, r + 1):
+            for dy in range(-r, r + 1):
+                t = (tile[0] + dx, tile[1] + dy)
+                if math.hypot(dx, dy) > self.MINING_NEAR or t in self.built:
+                    continue
+                if self.terrain.resources.get(t) == resource:
+                    total += self.terrain.amount(t)
+        return total
 
     def clear_block(self, x0: int, y0: int, w: int, h: int) -> None:
         """Mine the trees and rocks inside a block so placements can land."""
@@ -1067,8 +1166,15 @@ class Compiler:
             raise CompileError(f"no {resource} on this map")
         patch_set = set(patch)
         ordered = sorted(patch, key=lambda t: (t[0] - self.pos[0]) ** 2 + (t[1] - self.pos[1]) ** 2)
+        # Nearest first among the sites holding `pair_min_ore`; a patch too
+        # poor for that gets its richest sites instead (still nearest on ties).
+        rich = [t for t in ordered if self._site_ore(drill, t) >= self.cfg.pair_min_ore]
+        rest = sorted(
+            (t for t in ordered if self._site_ore(drill, t) < self.cfg.pair_min_ore),
+            key=lambda t: -self._site_ore(drill, t),
+        )
         pairs: list[tuple[tuple[int, int], tuple[int, int]]] = []
-        for x0, y0 in ordered:
+        for x0, y0 in rich + rest:
             tiles = [(x0 + i, y0 + j) for i in range(w) for j in range(h)]
             if not all(t in patch_set for t in tiles):
                 continue
@@ -1087,6 +1193,12 @@ class Compiler:
             f"only {len(pairs)}/{count} {drill} sites on the {resource} patch leave room "
             "for a furnace at their output"
         )
+
+    def _site_ore(self, drill: str, tile: tuple[int, int]) -> float:
+        """Ore a drill whose top-left is `tile` can mine (inf: unbounded map)."""
+        cx, cy = self.gd.entity_center(drill, *tile)
+        area = mining_area(drill, cx, cy)
+        return sum(self.terrain.amount(t) for t in area if self.terrain.resources.get(t))
 
     def _drill_output_tile(self, drill_tile: tuple[int, int]) -> tuple[int, int]:
         cx, cy = self.gd.entity_center("burner-mining-drill", *drill_tile)

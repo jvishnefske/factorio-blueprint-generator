@@ -925,9 +925,17 @@ class LiveBackend:
         no longer in the list on the next call.
         """
         here = self.pose()
-        seen = self.state.entities_near(here[0], here[1], RESOURCE_REACH)
+        # Buildings reach further than the ore they cover: a 3x3 drill's centre
+        # is 1.5 tiles from its edge ore.
+        seen = self.state.entities_near(here[0], here[1], RESOURCE_REACH + 3.0)
         tiles = sorted(
-            {(e.x, e.y) for e in seen if e.name == resource},
+            {
+                (e.x, e.y)
+                for e in seen
+                if e.name == resource
+                and math.hypot(e.x - here[0], e.y - here[1]) <= RESOURCE_REACH
+                and not under_building(e.x, e.y, seen)
+            },
             key=lambda t: (t[0] - center[0]) ** 2 + (t[1] - center[1]) ** 2,
         )
         return tiles or [center]
@@ -1255,6 +1263,25 @@ def _result_amount(recipe: str, item: str) -> int:
     info = gamedata.load().recipes.get(recipe)
     amount = info.result_amount(item) if info else 0
     return max(1, int(amount or 1))
+
+
+def under_building(x: float, y: float, seen) -> bool:
+    """Is the tile centred at (x, y) under one of the buildings in `seen`?
+
+    Hand mining there is impossible: the cursor selects the building, and
+    holding the mine button picks the building up instead of the ore.
+    """
+    from factorio_bot import gamedata
+
+    gd = gamedata.load()
+    for e in seen:
+        info = gd.entities.get(e.name)
+        if info is None or not info.item:
+            continue  # resources, trees, characters: not a building
+        w, h = gd.entity_size(e.name, e.direction or 0)
+        if abs(x - e.x) < w / 2 and abs(y - e.y) < h / 2:
+            return True
+    return False
 
 
 def _entity_size(entity: str) -> tuple[int, int]:
