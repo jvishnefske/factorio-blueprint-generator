@@ -46,7 +46,10 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
       PR #31, live 840/5893; next: m5-0848 (carried along its own belt) and model M8/M10 m8-10034 pipe;
       iter 10: m5-0848 (tree box one tile over) + m5-0847 + m5-0890/1034 (belt as goal) verified live,
       m8-10034 pipes + LP m5-1481 fixed offline, m5-1037 boot coal fixed offline, PR #32, live 1040/5941;
-      next: m5-1037 live, sim fuel-slot cap (model m5-0873 furnace overfuel)]
+      next: m5-1037 live, sim fuel-slot cap (model m5-0873 furnace overfuel);
+      iter 11: m5-1037 verified live, sim fuel-slot cap + compiler fill_to (model M5 5174/5174), drop key
+      counted in memory (m5-1097/1128/1096), m5-1105 verified live, PR #33, live 1550/5941;
+      next: m5-1551-recipe (picker clicks its first result: burner-inserter for inserter)]
       memory reads of assembler contents) and record which are real.
 - [ ] C5 M6 (green science, growing mining/smelting) the same way, from the M5 checkpoint.
 - [ ] C6 M7 (oil) and M8 (blue science) as far as the time allows: pipes/fluids layout is the next router.
@@ -101,6 +104,37 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
             neural policy reached unless the live report lists it.
       Rule fallback (the compiler's mission) takes over if the policy stalls (C8 step 2 detector fires) and the neural
       episode is rolled back. The bot's default path stays numpy-only; torch is for offline training tools only.
+- [ ] C10 ROUTE-AWARE STEP ORDER (owner, after seeing the robot do very suboptimal things; PRIORITY: do this next, before
+      C9, once the C4 live blocker in hand is resolved or parked). Evidence from run-20261214-124344 (1041 steps;
+      analysis script ~/.hermes/cache/scratch/agy-eval/analyze_run.py RUN): 283 walks = ~11,700 tiles straight line;
+      144 (51%) go back to a spot visited within the previous 12 walks; the same ~146-tile hop (ore field <-> base)
+      repeats (m3-0101, m3-0204, m3-0206, m5-0222, m5-0224); 68 walks < 3 tiles; place->place 136, walk->place 120,
+      place->walk 112 (one entity at a time, no ordering by location). Time shares: insert 25% (53 s mean), place 22%,
+      walk 17%, craft 14% (73 s mean; hand crafting where assemblers are allowed), hand mining 11%.
+      DO: (1) METRIC FIRST: a function in live/ (e.g. live/routemetric.py) that, from a mission (steps with positions),
+      reports per-milestone walk distance, walk count, short walks (<3 tiles), revisits (within 4 tiles of one of the
+      last 12 stops) and round trips; wire it into the sim run report and the live report so every run records it;
+      baseline numbers for the current M1-M5 mission go in PROGRESS.md. (2) ORDERING PASS: after the compiler emits
+      the step list and the dependency DAG (inventory items, entity ids, tech; reuse live/simdag.py for layers), reorder
+      WITHIN dependency layers and across independent chains so steps that need the same area run together: cluster
+      by position, nearest-neighbour then 2-opt (or an exact DP for small layers) over the walk cost with the real
+      walk model (calibrated speed, detour factor); drop walks of < 1.5 tiles when the next action is within reach
+      (use the reach distance the driver already uses) and merge walks to the same stop; batch craft/insert/take at one
+      visit (several items per GUI open) where the steps allow; also batch ore/coal pickups so one trip to the field
+      feeds several consumers. (3) PROOFS: the reordered mission must be a valid topological order of the same DAG (a
+      property test on random DAGs and on the real M1-M5 mission), must give the SAME final state in the sim (items,
+      entities, tech, to tolerance), and must lower total walk distance and sim game-time versus the old order on the
+      real map; measure with the metric, report the before/after in the PR body. (4) LIVE: run M3->M5 at x10 (not
+      pristine) from a checkpoint and compare the live report's walk distance and wall time to run-20261214-124344;
+      stop and fix the first blocker the new order exposes, not later ones. Keep the old order behind a flag
+      (`--order legacy|route`) until the live run is verified; default to `route` only after a live win.
+      DO NOT claim a time gain from the sim alone: the live GUI cost (insert 53 s, place 30 s) is separate; list as
+      a follow-up the GUI batching measurements (items moved per GUI open) if the live run shows it dominates.
+- [ ] C11 REACTIVE WAITS (PHASES 1-3 [awaiting.py, the sleep timing seam + boot phase timings, boot readiness] ARE BEING IMPLEMENTED BY AGY on branch agy/reactive; DO NOT start them yourself. When that branch is merged, continue with the live verification and the remaining phases (frame sensor, UI waits, polls). Original note (owner: "look at every sleep in code and plan a reactive refactor"; do after C10's metric exists, or earlier if a live
+      run is blocked by boot time). The full survey, taxonomy, design, order and proofs are in
+      ~/.hermes/cache/scratch/reactive-plan.md: read it first and copy it into live/REACTIVE.md in the repo (do not paraphrase away the order).
+      Start with step 1 there (instrument every sleep site and the boot phases, NO behaviour change), run once live, and let the measured
+      ranking pick the sites to convert. Each conversion keeps the old constant as the timeout, logs a warning on timeout and falls back.
 - [ ] C9 SIMULATOR UPDATES BY DEPENDENCY ORDER (owner: "add simulator updates to queue"; agy is writing the pure core
       live/simdag.py on branch agy/task-5, review and merge it first). Then integrate into live/simworld.py: build the
       production graph from the traced belt/inserter/drill/furnace/assembler/lab network (live/beltnet.py from C3) and
@@ -347,3 +381,29 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
   m5-0873-insert (stone furnace overfuelled): give every fuel insert into a possibly fuelled burner a fill_to.
   UNVERIFIED: local slow suite (started on c2e5d87, unfinished at hand-off, 1 F seen early, likely the LP test
   fixed later in c88b165); full LP M10 on c88b165 unfinished; m5-1037 fix not run live.
+- 2026-12-14 iter 11, C4 (not done; 4 causes fixed, all verified live except the last). PR
+  https://github.com/jvishnefske/factorio-blueprint-generator/pull/33 (branch campaign/c4-fuel-slot-drop-count,
+  stacked on #31/#32, rebased onto fbg/main). Commits: 81ebe4d (sim fuel slot one stack + compiler fuel_bound/fill_to,
+  m5-0873), 29a04cc + 55849b5 + 41fbd27 (drop-key presses counted off inventory+cursor, 1 s settle, doubles logged),
+  4f329b9 (PROGRESS). Live, all x10 NOT pristine, from checkpoints/M3-run-20261214-122215:
+  run-20261214-142137: m5-1037 verified first try (iter 10's fill_to). Then m5-1105-wait could never pass: m5-1097
+  had dropped 21/20 gears blind, so assembler 2 got 19 (3 of 4 drills). 11 of 21 Z inserts in that run went over
+  their count. run-20261214-143935 (29a04cc): m5-1105 verified, then my cursor-only count missed the hand refill:
+  86/50 copper ore (m5-1128), stopped at m5-1147. run-20261214-150100 (55849b5): 13/12 circuits (a late count
+  read as a miss), m5-1105 failed again. run-20261214-151557 (41fbd27): m5-1105 verified first try,
+  **1550/5941 verified, 1 recovery, tick 3267692**, stopped by hand at m5-1551-recipe. Sim: model-map M5 with the cap
+  5174/5174 (was failed at m5-0873). 6 new tests, each fails on the code before it. Fast suite 1583 passed, cov
+  95.41%, ruff clean. M1-M3 compile unchanged (M3-run-20261213-223312 resumes 222/0 dropped). Resuming
+  M3-run-20261214-122215 now keeps 971 and replays 62 fuel top-ups.
+  NEXT BLOCKER: m5-1551-recipe. set_recipe('inserter') and memory reads 'burner-inserter' (3 attempts x 4 recoveries).
+  do_set_recipe always clicks RECIPE_PICKER_SLOT, the first result, and "inserter" lists the burner inserter
+  first. Same bug as m5-0556 in crafting. Fix: set_recipe gets a slot from craftsearch.result_slot (the compiler
+  emits it as craft does), the picker's column/row pitch measured from a frame with the picker open, and the sim
+  models the picker as it does the crafting search. No checkpoint past 1033 exists yet. Cut one from
+  run-20261214-151557's newest autosave with checkpoint.write_checkpoint, or replay from M3-run-20261214-122215
+  (~45 min to 1551). Then C10 (owner priority).
+  ALSO OPEN: (a) real double presses at "speed 1": 7 logged in run-20261214-151557, all while the slow suite loaded
+  the host. A double on the last item still over-counts by one, so keep the host quiet during live runs. (b) The
+  supervisor accepted m5-1101 (19/20 gears) on "state holds on re-observation" and ignored the item_delta shortfall.
+  UNVERIFIED: local slow suite (timed out at 3500 s sharing the host with the game; CI runs it); real-map M5 sim
+  not rerun; the m5-1551 picker frame was not captured (frames 49:02-49:04 show only the machine tooltip).
