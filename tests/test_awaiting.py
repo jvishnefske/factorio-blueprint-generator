@@ -43,7 +43,9 @@ def test_wait_timeout_carries_fields_and_formats_message():
     assert exc.what == "x server"
     assert exc.waited == 1.5
     assert exc.last_value == "refused"
-    assert "x server" in str(exc) and "1.500s" in str(exc) and "'refused'" in str(exc)
+    assert "x server" in str(exc)
+    assert "1.500s" in str(exc)
+    assert "'refused'" in str(exc)
 
 
 # -- WaitLog -------------------------------------------------------------------
@@ -230,7 +232,9 @@ def test_wait_until_fallback_sleeps_exact_remaining_and_logs():
     assert res is None
     assert clock.now == pytest.approx(2.0)
     assert sum(clock.sleeps) == pytest.approx(2.0)
-    assert len(messages) == 1 and "boot.settle" in messages[0] and "fallback" in messages[0]
+    assert len(messages) == 1
+    assert "boot.settle" in messages[0]
+    assert "fallback" in messages[0]
     assert log.summary()["boot.settle"]["outcomes"]["fallback"] == 1
     assert log.summary()["boot.settle"]["total"] == pytest.approx(2.0)
 

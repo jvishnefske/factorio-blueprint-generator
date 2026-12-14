@@ -51,7 +51,10 @@ def _x_socket_path(display: str) -> str | None:
     spec = display.lstrip(":").split(".", 1)[0]
     if not spec.isdigit():
         return None
-    return f"/tmp/.X11-unix/X{spec}"
+    # NOSONAR S5443: /tmp/.X11-unix is the fixed directory the X protocol and Xvfb
+    # use for display sockets (not ours to choose, TMPDIR does not move it). This
+    # only connects to / stats a socket the X server made; it creates and writes nothing.
+    return f"/tmp/.X11-unix/X{spec}"  # NOSONAR
 
 
 def _x_server_accepting(display: str) -> bool:
