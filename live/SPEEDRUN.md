@@ -230,3 +230,27 @@ Live needs the X/numpy environment the rest of `live/` uses:
 nix-shell -p "python3.withPackages(p:[p.numpy p.scipy p.xlib p.pytest])" \
   --run 'python -m pytest tests/test_speedrun_game.py -m game -q -s'
 ```
+
+## Milestone checkpoints (`live/checkpoint.py`)
+
+Every supervised run (`speedrun.py` / `run`) writes a checkpoint when it reaches a
+milestone, into `$FBOT_CHECKPOINTS/<M>-<run-id>/` (default
+`~/.cache/factorio-bot/checkpoints`; `--checkpoints DIR` overrides): `save.zip` is the
+first autosave written after the milestone (nothing is typed into the game for it), with
+`mission.json`, `map.json`, `journal.jsonl` cut at the save, and `checkpoint.json`
+(milestone, run, compile config, `fast`, `pristine`). A run that ends at its last
+milestone waits up to 150 game seconds for that autosave. Checkpoints share a 4 GB budget;
+the oldest go first, never the newest of a milestone.
+
+```sh
+# start at the M3 checkpoint, play today's compiled mission from there
+python live/speedrun.py --from-checkpoint $FBOT_CHECKPOINTS/M3-run-<stamp> --through M5 --fast 10
+```
+
+`--from-checkpoint` recompiles with the current compiler against the checkpoint's map and
+config, then refuses (exit 2, before booting) if any step of a milestone the checkpoint
+reached is compiled differently now: the save was built by that plan and no other. Verified
+steps past the milestone are skipped only where unchanged. A checkpoint from a fast run
+needs the same `--fast` (the save keeps `game.speed`), and a run resumed from a
+non-pristine checkpoint is reported `pristine: false`. The report's `from_checkpoint`
+names the checkpoint; milestones it lists include the ones inherited from it.
