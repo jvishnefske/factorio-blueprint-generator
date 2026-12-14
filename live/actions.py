@@ -1114,41 +1114,44 @@ class LiveBackend:
         )
 
     def _drop(self, item: str, count: int) -> None:
-        """Press the drop key until `count` items have left the cursor.
+        """Press the drop key until `count` items have left the player.
 
-        Counted off the cursor stack in memory after every press, not by
-        the number of presses: live at x10, inside precise(), a press now
-        and then hands over two (m5-1097, run-20261214-142137: 21 of 20
-        gears went into the first assembler, the second got 19 and could
-        make only 3 of its 4 drills; m5-1037 the same day: 42 of 40 coal).
-        A press that moves nothing (swallowed) is pressed again, at most
-        `count` times in all; the caller's rounds re-count from there.
+        Counted off memory after every press, not by the number of presses:
+        live at x10, inside precise(), a press now and then hands over two
+        (m5-1097, run-20261214-142137: 21 of 20 gears went into the first
+        assembler, the second got 19 and could make only 3 of its 4 drills;
+        m5-1037 the same day: 42 of 40 coal). The count is inventory plus
+        cursor: when the hand runs out the game refills it from the
+        inventory, so the cursor alone reads as if nothing had moved
+        (run-20261214-143935, m5-1128: 86 of 50 copper ore). A press that
+        moves nothing (swallowed) is pressed again, at most `count` times in
+        all; the caller's rounds re-count from there.
         """
-        start = self._held_count(item)
-        if start is None:
+        if self._held_count(item) is None:
             return
-        held, misses = start, 0
-        while start - held < count and held > 0 and misses < count:
-            before = held
+        start = carried = self._carried(item)
+        misses = 0
+        while start - carried < count and misses < count and self._held_count(item):
+            before = carried
             self.session.key_down("z")
             self.sleep(DROP_HOLD)
             self.session.key_up("z")
             self.sleep(DROP_GAP)
             # The count can lag the press by a frame: wait for it to move.
-            self._await_hand(lambda h, b=before: self._count_of(h, item) != b, DROP_SETTLE)
-            held = self._held_count(item) or 0
-            if held == before:
+            self._await_hand(lambda _h, b=before: self._carried(item) != b, DROP_SETTLE)
+            carried = self._carried(item)
+            if carried == before:
                 misses += 1
         self.sleep(AFTER_CLICK)
+
+    def _carried(self, item: str) -> int:
+        """`item` on the player: the inventory array plus the cursor stack."""
+        return self.state.read_inventory().get(item, 0) + (self._held_count(item) or 0)
 
     def _held_count(self, item: str) -> int | None:
         """How many of `item` are on the cursor (None: something else or nothing)."""
         held = self.held()
         return held[1] if held and held[0] == item else None
-
-    @staticmethod
-    def _count_of(held: tuple[str, int] | None, item: str) -> int:
-        return held[1] if held and held[0] == item else 0
 
     def _insert_stack(self, item: str, center: tuple[float, float]) -> str:
         """ctrl+click with the stack held: everything in that stack goes in."""
