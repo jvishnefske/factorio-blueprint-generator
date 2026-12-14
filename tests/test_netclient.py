@@ -277,3 +277,81 @@ def test_join_without_downloading_the_map(stub):
         "WaitingForCommandToStartSendingTickClosures",
     ]
     c.leave()
+
+
+def test_seq_before_wraps():
+    from live.netclient import seq_before
+
+    assert seq_before(1, 2) and not seq_before(2, 1) and not seq_before(5, 5)
+    assert seq_before(0xFFFFFFFF, 0) and not seq_before(0, 0xFFFFFFFF)
+
+
+def test_background_thread_act_and_bad_data(stub):
+    c = NetClient(stub.addr, "stubbot", log=lambda *_: None)
+    c.join(timeout=10)
+    c.start_background()
+    c.start_background()  # idempotent
+    with pytest.raises(ValueError, match="bad data for StartWalking"):
+        c.act(P.ACTION["StartWalking"], (1.0,))
+    c.act(P.ACTION["StartWalking"], (0.5, 0.5))
+    time.sleep(0.3)
+    assert c.disconnected_reason is None
+    c.leave()  # stops the thread first
+    assert c._thread is None
+    walks = [a.data for hb in stub.c2s for cl in hb.closures for a in cl.actions]
+    assert walks == [(0.5, 0.5)]
+    assert any(t[1] == "send" for t in c.trace_snapshot())
+
+
+def test_background_failure_is_recorded(stub):
+    c = NetClient(stub.addr, "stubbot", log=lambda *_: None)
+    c.join(timeout=10)
+
+    def boom(*_a, **_k):
+        raise OSError("socket gone")
+
+    c._send_heartbeat = boom
+    c.start_background()
+    deadline = time.monotonic() + 3
+    while c.disconnected_reason is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert "socket gone" in (c.disconnected_reason or "")
+    with pytest.raises(JoinError):
+        c.act(P.ACTION["StopWalking"])
+    c.stop_background()
+
+
+def _client_after_accept(first_server_seq: int) -> NetClient:
+    c = NetClient(("127.0.0.1", 9), "x", log=lambda *_: None)
+    c.server_seq_next = first_server_seq
+    c.sent = {7: b"old-heartbeat-7", 8: b"old-heartbeat-8"}
+    c.sock.close()
+    c.sent_log = []
+
+    class FakeSock:
+        def send(self, data):
+            c.sent_log.append(data)
+
+    c.sock = FakeSock()
+    return c
+
+
+def test_stale_requests_in_a_resent_heartbeat_are_ignored():
+    c = _client_after_accept(10)
+    c._on_server_heartbeat(P.Heartbeat(True, 9, requests=[7]))  # old copy: ignore
+    assert c.sent_log == []
+    c._on_server_heartbeat(P.Heartbeat(True, 10, requests=[8]))  # new: honour
+    assert c.sent_log == [b"old-heartbeat-8"] and c.stats.resent_on_request == 1
+
+
+def test_gap_in_server_heartbeats_is_requested_and_wraps():
+    c = _client_after_accept(0xFFFFFFFE)
+    c._on_server_heartbeat(P.Heartbeat(True, 0xFFFFFFFE))
+    assert c.server_seq_next == 0xFFFFFFFF
+    c._on_server_heartbeat(P.Heartbeat(True, 1))  # 0xFFFFFFFF and 0 missing
+    c.server_gap_since = time.monotonic() - 1
+    c._on_server_heartbeat(P.Heartbeat(True, 2))
+    assert c.requests_out == [0xFFFFFFFF, 0]
+    c._on_server_heartbeat(P.Heartbeat(True, 0xFFFFFFFF))
+    c._on_server_heartbeat(P.Heartbeat(True, 0))
+    assert c.server_seq_next == 3 and c.requests_out == [] and not c.server_pending

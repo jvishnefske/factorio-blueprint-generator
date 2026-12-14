@@ -62,6 +62,9 @@ def mine_nearest_tree(client: NetClient, mem: ServerMemory, char: int) -> dict:
     last, last_t = pos, time.monotonic()
     while time.monotonic() - t0 < 30:
         p = mem.position(char)
+        if p is None:
+            client.act(P.ACTION["StopWalking"])
+            return {**out, "ok": False, "why": "character vanished (died / respawned?)"}
         tx, ty = nearest(p)
         dx, dy = tx - p[0], ty - p[1]
         if dx * dx + dy * dy < 2.5**2:
@@ -78,6 +81,8 @@ def mine_nearest_tree(client: NetClient, mem: ServerMemory, char: int) -> dict:
     client.act(P.ACTION["StopWalking"])
     time.sleep(0.3)
     p = mem.position(char)
+    if p is None:
+        return {**out, "ok": False, "why": "character vanished (died / respawned?)"}
     tx, ty = nearest(p)
     out.update(
         reached=p,
@@ -120,7 +125,7 @@ def _probe(args, client: NetClient, server: PristineServer, report: dict) -> int
         client.start_background()
     time.sleep(5.0)
     report["disconnected_reason"] = client.disconnected_reason
-    report["latency_events"] = [t for t in client.trace if t[1] != "send"]
+    report["latency_events"] = [t for t in client.trace_snapshot() if t[1] != "send"]
     client.stop_background()
     if client.disconnected_reason is None:
         client.leave()
@@ -159,6 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     server.start()
     report["server_dir"] = str(server.dir)
     report["server_pid"] = server.pid
+    mem = None
     try:
         mem = ServerMemory(server.pid)
         report["characters_before_join"] = mem.characters()
@@ -187,7 +193,9 @@ def main(argv: list[str] | None = None) -> int:
         report["stayed_s"] = round(time.monotonic() - t_stay, 1)
         report["disconnected_reason"] = client.disconnected_reason
         if client.disconnected_reason:
-            (server.dir / "netclient-trace.txt").write_text("\n".join(map(str, client.trace)))
+            (server.dir / "netclient-trace.txt").write_text(
+                "\n".join(map(str, client.trace_snapshot()))
+            )
             raise RuntimeError(client.disconnected_reason)
 
         before = mem.position(addr)
@@ -224,14 +232,19 @@ def main(argv: list[str] | None = None) -> int:
         }
         report["client_states"] = [s for _, s in st.states]
         report["latency_events"] = [
-            t for t in client.trace if t[1] in ("latency", "skipped", "resend", "request")
+            t
+            for t in client.trace_snapshot()
+            if t[1] in ("latency", "skipped", "resend", "request")
         ]
-        (server.dir / "netclient-trace.txt").write_text("\n".join(map(str, client.trace)))
+        (server.dir / "netclient-trace.txt").write_text(
+            "\n".join(map(str, client.trace_snapshot()))
+        )
         client.stop_background()
         client.leave()
         time.sleep(1.0)
-        mem.close()
     finally:
+        if mem is not None:
+            mem.close()
         server.stop()
     log = server.log_text()
     report["server_log_join_lines"] = [

@@ -283,7 +283,12 @@ def _pt_string(r: Reader) -> None:
         r.str()
 
 
-def _skip_property_tree(r: Reader) -> None:
+MAX_TREE_DEPTH = 64
+
+
+def _skip_property_tree(r: Reader, depth: int = 0) -> None:
+    if depth > MAX_TREE_DEPTH:
+        raise ProtocolError("PropertyTree nested too deeply")
     kind = r.u8()
     r.u8()  # any-type flag
     if kind == 0:
@@ -297,7 +302,7 @@ def _skip_property_tree(r: Reader) -> None:
     elif kind in (4, 5):
         for _ in range(r.u32()):
             _pt_string(r)
-            _skip_property_tree(r)
+            _skip_property_tree(r, depth + 1)
     else:
         raise ProtocolError(f"bad PropertyTree type {kind}")
 
