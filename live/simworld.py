@@ -541,6 +541,7 @@ class SimWorld:
         self.calibration = calibration.for_speed(self.speed) if calibration else None
         # Technology -> game time it finished (for the autosave latency).
         self.research_done_at: dict[str, float] = {}
+        self._prepared: str | None = None  # the step whose overhead was spent
         self.map = sim_map or SimMap.nauvis_like()
         # The freeplay start kit, as the real game hands it out.
         self.inventory: dict[str, int] = dict(
@@ -1416,7 +1417,9 @@ class SimWorld:
         speed 10 it let a burner drill burn its three coal before the check
         that it holds any, and the retry fed it the furnace's coal.
         """
-        if self.calibration is not None:
+        if self.calibration is not None and step.id != self._prepared:
+            # once per step: the fitted overhead already averages the live retries
+            self._prepared = step.id
             self.advance(self.calibration.overhead(step.kind) * self.speed)
 
     def settle(self, step: Step) -> None:

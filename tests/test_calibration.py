@@ -610,6 +610,9 @@ def test_the_pipeline_fits_on_training_runs_and_reports_the_held_out_ones(tmp_pa
         markdown_path=md,
         split={**split, "run-missing": "heldout"},
     )
+    prov = json.loads(constants.read_text())["provenance"]
+    assert prov["train_runs"] == ["run-a", "run-b", "run-c"]  # never run-d
+    assert prov["fit_counts"]["walk"] == 4  # two walks in each of the two speed-1 runs
     params = json.loads(constants.read_text())["params"]
     assert params["walk_detour"] == pytest.approx(1.25, abs=0.02)
     assert params["overhead_wall_s"]["walk"] == pytest.approx(1.5, abs=0.1)
@@ -692,3 +695,67 @@ def test_the_cli_recomputes_from_run_dirs(tmp_path, monkeypatch):
     assert cb.main(argv[:-2]) == 0  # no --lp-report: the kept table is reused
     report = json.loads((tmp_path / "o" / "report.json").read_text())
     assert report["lp_forecast"] == {"lp": {"plan_start_s": None, "goals": {}}}
+
+
+# -- review fixes: supervisor repairs, accepted steps, block choice, retries ---------
+
+
+def test_repair_steps_outside_the_mission_do_not_shift_the_anchors():
+    entries = [
+        {"step": "s0", "status": "verified", "duration": 1.0},
+        {"step": "s1", "status": "verified", "duration": 1.0},
+        {"step": "repair-1", "status": "verified", "duration": 2.0},
+        {"step": "s2", "status": "verified", "duration": 1.0},
+        {"step": "s3", "status": "verified", "duration": 1.0},
+    ]
+    run = fake_run(entries, anchors=[(2, 240), (4, 840)])
+    run.mission_ids = frozenset({"s0", "s1", "s2", "s3"})
+    game, _ = cb.live_game_seconds(run)
+    # block 2 is repair + s2 + s3: 600 ticks over 4 wall s
+    assert game[2:] == pytest.approx([5.0, 2.5, 2.5])
+    run.game_s = game
+    live = cb.last_entries(run)
+    assert "repair-1" not in live
+    assert live["s2"][1] == pytest.approx(7.5)  # the repair's time goes to the next step
+
+
+def test_a_line_without_ticks_does_not_turn_off_exact_ticks_for_the_run():
+    entries = [
+        {"step": "a", "tick0": 600, "tick1": 1200, "duration": 9},
+        {"step": "b", "duration": 0.0, "status": "verified"},  # accepted by the supervisor
+        {"step": "c", "tick0": 1260, "tick1": 1500, "duration": 4},
+    ]
+    run = fake_run(entries, has_ticks=any("tick0" in e for e in entries))
+    game, start = cb.live_game_seconds(run)
+    assert game == pytest.approx([10.0, 1.0, 4.0]) and start == 600
+    first_missing = [{"step": "x", "duration": 1}, *entries]
+    game, start = cb.live_game_seconds(fake_run(first_missing, has_ticks=True))
+    assert game[0] == 0.0 and start == 600
+
+
+def test_a_fast_run_uses_the_fast_block_in_replay_and_predict_whatever_its_speed():
+    cal = Calibration.from_dict(
+        {"overhead_wall_s": {"walk": 1.0}, "fast": {"overhead_wall_s": {"walk": 5.0}}}
+    )
+    mission = Mission(name="t", steps=[walk(SPEED, 0, "a")])
+    slow_host = cb.replay(
+        mission, SimMap.nauvis_like(), {}, (0.0, 0.0), calibration=cal, speed=0.9, fast=True
+    )
+    assert slow_host[0].game_s - slow_host[0].phys_s == pytest.approx(4.5)
+    params = {"overhead_wall_s": {"walk": 1.0}, "fast": {"overhead_wall_s": {"walk": 5.0}}}
+    assert cb.predict(row("walk", 1.0, 0, speed=0.9, fast=1), params) == pytest.approx(5.5)
+    default = cb.replay(
+        mission, SimMap.nauvis_like(), {}, (0.0, 0.0), calibration=cal, speed=2.0, fast=False
+    )
+    assert default[0].game_s - default[0].phys_s == pytest.approx(2.0)
+
+
+def test_a_retried_step_spends_its_overhead_once():
+    cal = Calibration(overhead_wall_s={"insert": 3.0})
+    world = SimWorld(gd=GD, calibration=cal)
+    ins = Step(id="i", kind="insert", params={}, expect=[has_item("x", 0)])
+    world.prepare(ins)
+    world.prepare(ins)  # the engine's retry
+    assert world.time == pytest.approx(3.0)
+    world.prepare(Step(id="j", kind="insert", params={}, expect=[has_item("x", 0)]))
+    assert world.time == pytest.approx(6.0)
