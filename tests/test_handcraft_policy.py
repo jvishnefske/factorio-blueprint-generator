@@ -150,6 +150,22 @@ def test_a_long_order_after_automation_runs_in_a_powered_cell_in_the_simulator()
     assert not any(s.params["item"] == "transport-belt" for s in m5_crafts)
 
 
+def test_an_order_reloading_its_machines_does_not_spend_what_another_order_made():
+    """m8-10034 (model M8, CI slow job): a power row asked for 64 pipes and 16
+    steam engines in one list. Both went to the cell; the pipe order was
+    emptied first, and the steam-engine order's second round (10 of 16 fit a
+    machine) topped its pipes up from the projected stock, which now held the
+    64 just made: 30 went into the engine machine and the row ran out of pipe
+    on its 35th piece. Each order of a list keeps what the others made."""
+    c, mission = m3_then({"pipe": 64, "steam-engine": 16})
+    assert {"pipe", "steam-engine"} <= {o["item"] for o in c.cell_log}
+    assert c.stock.get("pipe", 0) >= 64 and c.stock.get("steam-engine", 0) >= 16
+    world, bad = run(mission)
+    assert not bad, bad[:5]
+    assert world.inventory.get("pipe", 0) >= 64
+    assert world.inventory.get("steam-engine", 0) >= 16
+
+
 def test_the_cell_stands_on_its_own_ground_next_to_the_plant(m5):
     c, mission = m5
     placed = [s for s in mission.steps if s.kind == "place"]
