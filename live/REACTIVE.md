@@ -65,13 +65,13 @@ F. **TEST/TOOLS/RECORDERS**: `tools/netcap_session`, `tools/netbot_spike`, `reco
    - Accordingly, `driver.wait_loaded` polls for `LOADED_MARKERS = (b"to(InGame)", b"Checksum for script")`
      with `extra` (8.0 s) as timeout and `fallback_s` upper bound. On the live path,
      `ensure_ingame()` immediately follows and pixel-verifies HUD rendering and intro dismissal.
-2. **Restructuring `rig.boot` post-boot settle (`rig.boot.settle`)**:
-   The old `time.sleep(8)` ran *before* `State.attach` and `acquire_tick`, when no tick sensor
-   existed yet. With the least change to boot order, we moved the settle step immediately *after*
-   `acquire_tick()` as `wait_tick_steady(self.tick, ...)` (requires `tick_rate >= 0.8 * 60` UPS
-   and `<= rate_band(speed)[1]` over a 0.5 s wall sample, with 8.0 s `fallback_s`). `State.attach`
-   uses one-shot hardware breakpoints and does not depend on tick stability; `acquire_tick` already
-   tolerates bursty ticks (`SCAN_LO_HZ = 1.0`) and retries up to 5 times.
+2. **`rig.boot` post-boot settle (`rig.boot.settle`): NOT converted (tried, failed live).**
+   The old `time.sleep(8)` runs *before* `State.attach` and `acquire_tick`, when no tick sensor
+   exists yet. A first version moved it after `acquire_tick()` as `wait_tick_steady`. In a live
+   probe (3 boots of the old code against 3 of the new, same checkpoint) 1 of 3 new boots failed:
+   the tick scan ran inside the chunk-generation burst and locked a wrong counter (tick 86,
+   6 UPS), then `FastModeError: game speed 10 not reached`. The settle is a fixed 8 s sleep before
+   the scan again. A reactive version needs a readiness signal that exists before the tick is found.
 3. **`live/awaiting.py` API**:
    Implemented as a pure, I/O-free module with injectable `clock` and `sleep`:
    - `WaitTimeout(RuntimeError)` carrying `.what`, `.waited`, `.last_value`
@@ -114,8 +114,8 @@ F. **TEST/TOOLS/RECORDERS**: `tools/netcap_session`, `tools/netbot_spike`, `reco
 | Category | File / Site | Status | Site name(s) / Reason |
 |---|---|---|---|
 | **D (Boot)** | `live/driver.py` `start()` Xvfb 1.5 s | **converted** | `driver.start.xvfb`: polls UNIX socket `/tmp/.X11-unix/X<n>` (rejecting pre-existing stale sockets), dead-process check immediate, 1.5 s `fallback_s`. |
-| **D (Boot)** | `live/driver.py` `wait_loaded()` 8.0 s margin | **converted** | `driver.wait_loaded.margin`: polls `game.log` for `Checksum for script` (46/46 loaded GUI runs) or `to(InGame)` (48/48 oracle runs), dead-process check immediate, 8.0 s `fallback_s`. |
-| **D (Boot)** | `live/rig.py` `boot()` 8.0 s settle | **converted** | `rig.boot.settle`: moved after `acquire_tick()`; `wait_tick_steady` checks `tick_rate >= 48 UPS` (0.8x nominal) over 0.5 s wall sample, dead-process check immediate, 8.0 s `fallback_s`. |
+| **D (Boot)** | `live/driver.py` `wait_loaded()` 8.0 s margin | **converted** | `driver.wait_loaded.margin`: polls `game.log` for `Checksum for script` (46/46 loaded GUI runs, logged 1-7 ms after the load line) or `to(InGame)` (oracle only), dead-process check immediate, 8.0 s `fallback_s`; a 4 s floor (`LOADED_MARGIN_FLOOR_S`) stays because the marker is no readiness signal. |
+| **D (Boot)** | `live/rig.py` `boot()` 8.0 s settle | **instrumented-only** | `rig.boot.settle`: a reactive version after the tick scan locked a wrong counter in 1 of 3 live boots; it is a fixed 8 s sleep before the scan again, recorded. |
 | **D (Boot)** | `live/rig.py` `boot()` 2.0 s mirror settle | **instrumented-only** | `rig.boot.mirror_settle`: gives short-lived heap tick mirrors time to die before `promote_mirror()`; mirror lifetime cannot be observed or verified without a live run. |
 | **D (Boot)** | `live/rig.py` `restart_from_autosave()` 3.0 s | **instrumented-only** | `rig.restart.cooldown`: post-`close()` OS teardown grace; left fixed pending live verification. |
 | **D (Boot)** | `live/speedrun.py` `cmd_live()` 8.0 s settle | **instrumented-only** | `speedrun.live.settle`: legacy `live` subcommand runs single-shot `TickSensor.find` with no retry and no `State.attach` beforehand; unsafe to reorder without a live run. |
@@ -144,9 +144,8 @@ F. **TEST/TOOLS/RECORDERS**: `tools/netcap_session`, `tools/netbot_spike`, `reco
 - **Live (pending owner run)**: cannot run Factorio in this workspace. Owner should run the same
   mission from the same checkpoint before/after and check:
   1. `[boot]` timings in `run.log` and `"waits"` in `report.json` (confirm `driver.start.xvfb`,
-     `driver.wait_loaded.margin`, and `rig.boot.settle` exit early rather than falling back).
-  2. Confirm `State.attach` and `acquire_tick` succeed cleanly without the pre-attach 8 s sleep
-     (3-run flake probe).
+     `driver.wait_loaded.margin` exit early rather than falling back).
+  2. Done once (boot probe, 3 boots of the final code): all reached a readable pose and a running tick.
   3. Confirm `ensure_ingame()` cleanly handles entering immediately after `Checksum for script`
      with no extra recoveries.
 
@@ -156,8 +155,8 @@ F. **TEST/TOOLS/RECORDERS**: `tools/netcap_session`, `tools/netbot_spike`, `reco
   the wall fallback when Phase 3 lands.
 - Over-eager early exit makes input race the game (`DWELL` exists because the pointer is sampled
   once per frame).
-- Moving `rig.boot.settle` after `acquire_tick` assumes `State.attach` and `acquire_tick` handle
-  initial chunk-generation bursts without an upfront 8 s pause; needs the live 3-run flake probe.
+- Moving `rig.boot.settle` after `acquire_tick` failed live (see item 2 above); do not retry it
+  without a readiness signal that exists before the tick is found.
 - Exiting `wait_loaded` on `Checksum for script` relies on `ensure_ingame()` (which immediately
   follows on every production caller) to wait for the first rendered HUD frame; legacy
   `live/memscan_selftest.py` calls `session.key("Tab")` right after `wait_loaded()` without
