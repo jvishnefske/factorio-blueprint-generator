@@ -564,6 +564,8 @@ class LiveBackend:
         if self.mover is None or step.kind not in REAPPROACH_KINDS or "x" not in step.params:
             return None
         target = (float(step.params["x"]), float(step.params["y"]))
+        if "tx" in step.params:  # a mine aimed off the trunk: go round the trunk
+            target = (float(step.params["tx"]), float(step.params["ty"]))
         clearance = STEP_CLEARANCE.get(step.kind, 1.0)
         if step.kind == "place":
             clearance = max(_entity_size(step.params["entity"])) / 2
@@ -802,7 +804,12 @@ class LiveBackend:
         Closed loop on memory rather than a duration: mining times vary with
         the entity and the game's UPS (DESIGN.md lesson 7).
         """
-        center = (float(step.params["x"]), float(step.params["y"]))
+        aim = (float(step.params["x"]), float(step.params["y"]))
+        # A tree whose trunk lies in the box of the tree in front of it is
+        # aimed at higher up (live m5-0724); what is mined stands at tx/ty.
+        center = (
+            (float(step.params["tx"]), float(step.params["ty"])) if "tx" in step.params else aim
+        )
         tol = float(step.params.get("tol", 0.6))
         timeout = float(step.params.get("mine_timeout", step.timeout or 60.0))
         self.clear_hand()  # mining with a building in hand costs ~16 s per entity
@@ -813,7 +820,7 @@ class LiveBackend:
         targets = {t for t in targets if t[0] != "character"}
         if not targets:
             return f"nothing to mine at {center}"
-        sx, sy = self.aim(center, clearance=1.0)
+        sx, sy = self.aim(aim, clearance=1.0)
         self.session.mouse_move(sx, sy)
         self.sleep(DWELL)
         self.session.mouse_down(3)

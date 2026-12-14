@@ -221,6 +221,38 @@ class SimEntity:
         return (self.x, self.y)
 
 
+# Selection boxes (left, top, right, bottom around the position) of the
+# trees and rocks on a nauvis map, from the 2.0.77 data dump
+# (data.raw.tree / data.raw["simple-entity"]). The game hands the cursor to
+# whatever selection box it is in, and a tree's box reaches 2.2 tiles above
+# its trunk: live m5-0724-chop aimed at a tree-04's trunk (116.94, -11.31)
+# that sat inside the box of the tree-04 in front of it (116.375, -9.625),
+# the game selected that one (frame 41:10 of run-20261214-090852: its box
+# drawn exactly there, in red) and 3 x 90 s of mining got no wood.
+TREE_SELECTION = (-0.9, -2.2, 0.9, 0.6)
+NATURAL_SELECTION = {
+    "dry-tree": (-0.6, -1.5, 0.6, 0.3),
+    "dead-tree-desert": (-0.8, -0.8, 0.8, 0.8),
+    "dead-grey-trunk": (-0.8, -0.8, 0.8, 0.8),
+    "dead-dry-hairy-tree": (-0.8, -0.8, 0.8, 0.8),
+    "dry-hairy-tree": (-0.8, -0.8, 0.8, 0.8),
+    "huge-rock": (-1.7, -1.3, 1.7, 1.3),
+    "big-rock": (-1.2, -1.2, 1.2, 1.2),
+    "big-sand-rock": (-1.0, -1.0, 1.0, 0.75),
+}
+# How far inside its own selection box, and outside every other one, a moved
+# aim must stay (a click on an edge is a coin toss), and the grid it is
+# searched on.
+AIM_MARGIN = 0.15
+AIM_GRID = 0.1
+
+
+def selection_box(name: str) -> tuple[float, float, float, float]:
+    """A tree's or rock's selection box around its position (tree by default:
+    a map dump without names says every tree is a tree-01)."""
+    return NATURAL_SELECTION.get(name, TREE_SELECTION)
+
+
 @dataclass
 class SimMap:
     """The terrain facts the bot's actions depend on."""
@@ -238,20 +270,91 @@ class SimMap:
     # from the oracle. The tiles above are the floor of that position.
     boxes: dict[tuple[int, int], tuple[float, ...]] = field(default_factory=dict)
 
+    def position(self, tile: tuple[int, int]) -> tuple[float, float]:
+        """Where the tree or rock on `tile` stands (the tile centre if unknown)."""
+        box = self.boxes.get(tile)
+        if box is None:
+            return (tile[0] + 0.5, tile[1] + 0.5)
+        return (box[0], box[1])
+
+    def natural(self, tile: tuple[int, int]) -> str | None:
+        return self.trees.get(tile) or self.rocks.get(tile)
+
+    def selected(self, point: tuple[float, float]) -> tuple[int, int] | None:
+        """The tree or rock the game selects under `point`: of the selection
+        boxes that hold it, the one drawn in front (the largest y).
+
+        Only things with a known position count (an oracle map); on a map
+        without them it is the tile under the point, as before."""
+        best: tuple[int, int] | None = None
+        best_y = -math.inf
+        fx, fy = int(math.floor(point[0])), int(math.floor(point[1]))
+        for dx in range(-3, 4):
+            for dy in range(-2, 4):
+                t = (fx + dx, fy + dy)
+                name = self.natural(t)
+                if name is None or t not in self.boxes:
+                    continue
+                x, y = self.position(t)
+                left, top, right, bottom = selection_box(name)
+                if x + left <= point[0] <= x + right and y + top <= point[1] <= y + bottom:
+                    if y > best_y:
+                        best, best_y = t, y
+        return best
+
+    def occluded(
+        self, point: tuple[float, float], tile: tuple[int, int], margin: float = 0.0
+    ) -> bool:
+        """Does another tree's or rock's selection box (grown by `margin`) hold `point`?"""
+        fx, fy = int(math.floor(point[0])), int(math.floor(point[1]))
+        for dx in range(-3, 4):
+            for dy in range(-2, 4):
+                t = (fx + dx, fy + dy)
+                name = self.natural(t)
+                if t == tile or name is None or t not in self.boxes:
+                    continue
+                x, y = self.position(t)
+                left, top, right, bottom = selection_box(name)
+                if (
+                    x + left - margin <= point[0] <= x + right + margin
+                    and y + top - margin <= point[1] <= y + bottom + margin
+                ):
+                    return True
+        return False
+
     def aim(self, tile: tuple[int, int]) -> tuple[float, float]:
         """Where to point at the tree or rock on `tile`: the tile's centre,
         unless that misses the thing's box, then the thing itself. Live
         m5-0397-chop aimed at (-30.5, -42.5) for a tree at (-30.69, -43.0)
         whose box ends at y -42.60, mined nothing, and the plan counted the
-        wood anyway (every run since iter 6)."""
+        wood anyway (every run since iter 6).
+
+        Neither may lie in another tree's or rock's selection box (the game
+        selects that one instead, live m5-0724): then the point of this
+        one's own selection box, clear of every other, nearest its position.
+        """
         cx, cy = tile[0] + 0.5, tile[1] + 0.5
         box = self.boxes.get(tile)
         if box is None:
             return (cx, cy)
         x, y, x0, y0, x1, y1 = box
-        if x0 <= cx <= x1 and y0 <= cy <= y1:
-            return (cx, cy)
-        return (x, y)
+        first = (cx, cy) if x0 <= cx <= x1 and y0 <= cy <= y1 else (x, y)
+        if not self.occluded(first, tile):
+            return first
+        left, top, right, bottom = selection_box(self.natural(tile) or "")
+        best, best_d = first, math.inf
+        nx = int(round((right - left - 2 * AIM_MARGIN) / AIM_GRID))
+        ny = int(round((bottom - top - 2 * AIM_MARGIN) / AIM_GRID))
+        for i in range(nx + 1):
+            for j in range(ny + 1):
+                p = (
+                    round(x + left + AIM_MARGIN + i * AIM_GRID, 4),
+                    round(y + top + AIM_MARGIN + j * AIM_GRID, 4),
+                )
+                d = math.hypot(p[0] - x, p[1] - y)
+                if d < best_d and not self.occluded(p, tile, AIM_MARGIN):
+                    best, best_d = p, d
+        return best
 
     def resource_at(self, tile: tuple[int, int]) -> str | None:
         return self.resources.get(tile)
@@ -1884,11 +1987,23 @@ class SimWorld:
                         self.inventory[name] = self.inventory.get(name, 0) + int(amount)
             self.advance((info.mining_time or 0.5) if info is not None else 0.5)
             return f"mined {ent.name} at ({x}, {y})"
-        tile = (int(math.floor(x)), int(math.floor(y)))
-        box = self.map.boxes.get(tile)
-        if box is not None and not (box[2] <= x <= box[4] and box[3] <= y <= box[5]):
-            # The cursor is beside the tree, not on it (live m5-0397).
-            return f"nothing to mine at ({x}, {y})"
+        if "tx" in step.params:
+            # The aim is off the trunk (another tree's box covers it): the
+            # game mines what is selected under the cursor, or nothing.
+            target = (float(step.params["tx"]), float(step.params["ty"]))
+            tile = (int(math.floor(target[0])), int(math.floor(target[1])))
+            if self.map.selected((x, y)) != tile:
+                return f"nothing to mine at ({x}, {y}): another tree is selected there"
+        else:
+            tile = (int(math.floor(x)), int(math.floor(y)))
+            box = self.map.boxes.get(tile)
+            if box is not None and not (box[2] <= x <= box[4] and box[3] <= y <= box[5]):
+                # The cursor is beside the tree, not on it (live m5-0397).
+                return f"nothing to mine at ({x}, {y})"
+            front = self.map.selected((x, y))
+            if front is not None and front != tile:
+                # Another tree's box is drawn over this one here (live m5-0724).
+                return f"nothing to mine at ({x}, {y}): {front} is selected there"
         natural = self.map.trees.pop(tile, None) or self.map.rocks.pop(tile, None)
         if natural is None:
             return f"nothing to mine at ({x}, {y})"
