@@ -3376,7 +3376,24 @@ class Compiler:
         self.boiler_topup()
         for pos in boilers:
             self.ensure_fuel(self.ROW_BOOT_COAL)
-            self.insert(pos, FUEL, self.ROW_BOOT_COAL)
+            # Up to a level, not a count: the belt's inserter may have fed the
+            # boiler already, and its slot holds one stack (live m5-1037: 5
+            # coal in it, 45 of 50 went in, the step wanted all 50 to leave).
+            self.walk_to(pos[0], pos[1], reach=7.0, tol=2.0, stand_off=3.0)
+            self.emit(
+                "insert",
+                {
+                    "x": pos[0],
+                    "y": pos[1],
+                    "item": FUEL,
+                    "count": self.ROW_BOOT_COAL,
+                    "fill_to": self.ROW_BOOT_COAL,
+                },
+                [m.entity_contains(pos[0], pos[1], FUEL, 1)],
+                tag="insert",
+                timeout=90.0,
+            )
+            self.stock[FUEL] = max(0, self.stock.get(FUEL, 0) - self.ROW_BOOT_COAL)
         plant = next((p for p in self.power_rows if p["pump"] == pump_tile), None)
         if plant is None:
             plant = {"pump": pump_tile, "dir": facing, "n": width, "rows": 0, "boilers": []}
