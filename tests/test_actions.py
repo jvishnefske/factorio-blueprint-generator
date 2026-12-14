@@ -2151,3 +2151,12 @@ def test_set_recipe_clicks_the_picker_result_the_step_names():
     assert clicks[-1] == (actions.RECIPE_PICKER_SLOT[0] + 30, actions.RECIPE_PICKER_SLOT[1])
     assert actions.RECIPE_PICKER_SLOT not in clicks
     assert "set inserter" in detail
+
+
+def test_set_recipe_types_the_hyphen_in_long_handed():
+    """Live m5-1653: "long handed inserter" found nothing in the picker."""
+    state = FakeState(pose=(0.0, 0.0), entities=[_assembler()])
+    live, session, _ = backend(state=state)
+    detail = live.do_set_recipe(step("set_recipe", x=2.5, y=0.5, recipe="long-handed-inserter"))
+    assert ("type", "long-handed inserter") in session.calls
+    assert "set long-handed inserter" in detail

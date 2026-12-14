@@ -50,6 +50,7 @@ import time
 from pathlib import Path
 
 from live import cheapinsert as ci
+from live import craftsearch
 from live.bpimport import PX_PER_TILE, world_to_screen
 from live.engine import BackendError
 from live.gui import WINDOW, WORLD, GuiTimeout, PixelGui
@@ -674,7 +675,7 @@ class LiveBackend:
         item = step.params["item"]
         count = int(step.params["count"])
         recipe = step.params.get("recipe") or item
-        name = recipe.replace("-", " ")
+        name = craftsearch.query(recipe)
         # One click is one *craft*, and a craft can make several items (two
         # cables, two belts): clicking once per item would spend twice the
         # plates the plan budgeted.
@@ -1208,7 +1209,7 @@ class LiveBackend:
         fully verifiable even though its pixel constants are still uncalibrated.
         """
         center = (float(step.params["x"]), float(step.params["y"]))
-        recipe = str(step.params["recipe"]).replace("-", " ")
+        recipe = craftsearch.query(str(step.params["recipe"]))
         self.clear_hand()
         current = self._machine_recipe(center)
         sx, sy = self.aim(center, clearance=2.5)

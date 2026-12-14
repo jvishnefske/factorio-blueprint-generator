@@ -32,7 +32,7 @@ def test_inserter_is_the_second_result_of_its_own_search():
     }
     assert cs.result_slot("inserter", tech) == (1, 0)
     assert cs.result_slot("burner-inserter", tech) == (0, 0)
-    assert cs.result_slot("long-handed-inserter", tech) == (0, 0)  # every word must match
+    assert cs.result_slot("long-handed-inserter", tech) == (0, 0)  # the whole name must match
 
 
 def test_most_searches_find_their_recipe_first():
@@ -109,3 +109,14 @@ def test_the_simulator_sets_what_the_clicked_picker_result_is():
     assert _assembler({"recipe": "inserter"}) == "burner-inserter"
     assert _assembler({"recipe": "inserter", "slot": [1, 0]}) == "inserter"
     assert _assembler({"recipe": "iron-gear-wheel"}) == "iron-gear-wheel"
+
+
+def test_the_search_types_the_name_as_the_game_spells_it():
+    """Live m5-1653 (run-20261214-164200, 9:31): the picker showed "Nothing
+    found" for "long handed inserter"; the name is "Long-handed inserter"."""
+    tech = unlocked(*AFTER_M3)
+    assert cs.query("long-handed-inserter") == "long-handed inserter"
+    assert cs.query("iron-gear-wheel") == "iron gear wheel"
+    assert cs.query("battery-equipment") == "battery equipment"  # unresolved locale
+    assert cs.layout("long handed inserter", tech) == {}
+    assert cs.layout(cs.query("long-handed-inserter"), tech) == {(0, 0): "long-handed-inserter"}
