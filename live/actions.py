@@ -112,6 +112,7 @@ CRAFT_FILTER_SETTLE = 0.6  # name typed -> the filtered result is drawn
 CRAFT_CLICK_GAP = 0.1  # between two clicks on the recipe
 DROP_HOLD = 0.09  # seconds the drop key stays down: longer than one frame
 DROP_GAP = 0.11  # and up for as long again, so every press is its own event
+DROP_SETTLE = 0.3  # seconds a press may take to show in the cursor count
 INSERT_ROUNDS = 4  # re-count and top up this many times before giving up
 CRAFT_STALL = 45.0  # seconds without a new item before a craft wait gives up
 MINE_STALL = 6.0  # seconds without a new item before a resource tile counts as empty
@@ -1038,12 +1039,7 @@ class LiveBackend:
                 # hands over 0 or 2 (live/fastmode.py), so precise() slows the
                 # game down for exactly these presses.
                 with self.precise():
-                    for _ in range(left):
-                        self.session.key_down("z")
-                        self.sleep(DROP_HOLD)
-                        self.session.key_up("z")
-                        self.sleep(DROP_GAP)
-                    self.sleep(AFTER_CLICK)
+                    self._drop(item, left)
             finally:
                 self.sleep(AFTER_CLICK)
                 self.clear_hand()
@@ -1052,6 +1048,43 @@ class LiveBackend:
             # in the inventory array, so the count is meaningless until then.
             moved = have - self.state.read_inventory().get(item, 0)
         return f"dropped {moved}/{want}x {item} into the entity at {center}"
+
+    def _drop(self, item: str, count: int) -> None:
+        """Press the drop key until `count` items have left the cursor.
+
+        Counted off the cursor stack in memory after every press, not by
+        the number of presses: live at x10, inside precise(), a press now
+        and then hands over two (m5-1097, run-20261214-142137: 21 of 20
+        gears went into the first assembler, the second got 19 and could
+        make only 3 of its 4 drills; m5-1037 the same day: 42 of 40 coal).
+        A press that moves nothing (swallowed) is pressed again, at most
+        `count` times in all; the caller's rounds re-count from there.
+        """
+        start = self._held_count(item)
+        if start is None:
+            return
+        held, misses = start, 0
+        while start - held < count and held > 0 and misses < count:
+            before = held
+            self.session.key_down("z")
+            self.sleep(DROP_HOLD)
+            self.session.key_up("z")
+            self.sleep(DROP_GAP)
+            # The count can lag the press by a frame: wait for it to move.
+            self._await_hand(lambda h, b=before: self._count_of(h, item) != b, DROP_SETTLE)
+            held = self._held_count(item) or 0
+            if held == before:
+                misses += 1
+        self.sleep(AFTER_CLICK)
+
+    def _held_count(self, item: str) -> int | None:
+        """How many of `item` are on the cursor (None: something else or nothing)."""
+        held = self.held()
+        return held[1] if held and held[0] == item else None
+
+    @staticmethod
+    def _count_of(held: tuple[str, int] | None, item: str) -> int:
+        return held[1] if held and held[0] == item else 0
 
     def _insert_stack(self, item: str, center: tuple[float, float]) -> str:
         """ctrl+click with the stack held: everything in that stack goes in."""
