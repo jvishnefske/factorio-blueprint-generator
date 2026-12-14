@@ -1,0 +1,31 @@
+# Systemd user unit for the factorio-speedrun LAN video server.
+#
+# Install and enable (run as your regular user, not root):
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/videoserve.service ~/.config/systemd/user/videoserve.service
+#   # Edit WorkingDirectory or append --root/--bind/--port if your paths differ.
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now videoserve.service
+#
+# Inspect status and logs:
+#   systemctl --user status videoserve.service
+#   journalctl --user -u videoserve.service -f
+#
+# To keep the user service running while logged out:
+#   loginctl enable-linger "$USER"
+
+[Unit]
+Description=Factorio speedrun LAN video server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/src/factorio-bot
+Environment=PATH=%h/.nix-profile/bin:/run/current-system/sw/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env python3 -m live.videoserve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
