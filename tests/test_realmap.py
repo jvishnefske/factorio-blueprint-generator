@@ -10,6 +10,7 @@ within 200 tiles of spawn), so that class of bug is caught without a game.
 
 import gzip
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -270,3 +271,21 @@ def test_m5_on_the_real_map_runs_at_the_live_x10_clock_without_the_boiler_runnin
     report = engine.run(mission)
     bad = [(r.step_id, r.detail) for r in report.results if r.status not in ("verified", "skipped")]
     assert not bad, bad[:5]
+
+
+def test_every_wait_on_an_entity_is_made_from_within_sight_of_it():
+    """Live m5-0558 (run-20261214-044820): a cell wait was issued from the
+    stone patch 140 tiles from the assembler, and the live snapshot (24
+    tiles) answered "no entity within 0.6" four times. The sim sees every
+    entity, so the plan itself has to put the character within sight."""
+    mission = compile_real("M5", finite=True)
+    here = None
+    for step in mission.steps:
+        if step.kind == "walk":
+            here = (step.params["x"], step.params["y"])
+        if step.kind != "wait" or here is None:
+            continue
+        for cond in step.expect:
+            if cond.kind != "near" and "x" in cond.args and "y" in cond.args:
+                far = math.hypot(cond.args["x"] - here[0], cond.args["y"] - here[1])
+                assert far <= co.Compiler.VIEW, (step.id, round(far, 1))
