@@ -39,10 +39,63 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
       [iter 4: set_recipe new+change fixed (PR #22); iter 6: m5-0223 resume pose (PR #24), m5-0454 boiler,
       m5-0558 wait out of sight, m5-0224 dead tick mirror, m5-0617 bad inventory pointer (PR #25); live M5
       now 752/5121; iter 7: m5-0753 fixed offline (belt-fed boiler rows, PR #26), NOT run live;
-      next: live run from the M3 checkpoint, and the x10-sim stall at m5-4345 (row coal column runs dry)]
+      next: live run from the M3 checkpoint, and the x10-sim stall at m5-4345 (row coal column runs dry);
+      iter 8: m5-4345 fixed offline (x10 sim M5 passes), m5-0556/m5-0397/m5-0609 fixed live (PR #27),
+      first boiler row built live; next: carry the live x10 run on past m5-0616]
       memory reads of assembler contents) and record which are real.
 - [ ] C5 M6 (green science, growing mining/smelting) the same way, from the M5 checkpoint.
 - [ ] C6 M7 (oil) and M8 (blue science) as far as the time allows: pipes/fluids layout is the next router.
+- [ ] C8 TICK TRACE + STALL DETECTOR (owner asked for it; do it ALONGSIDE live runs, not instead of C2b/C4). Step 1,
+      cheap, do first: a per-tick trace recorder for live runs, built on the merged live/tickstream.py + live/events.py
+      (B1 core): one compact file per run (e.g. trace.jsonl.gz / npz in the run dir, NOT the video archive) with, per game tick
+      or per N ticks: tick, pose, inventory deltas, entity-content/fuel diffs, held keys/clicks sent, current step id, gui
+      state. Reads only (memory read-only), runs in the recorder thread so it can never slow the run, off by default
+      cost: < 1 % of a tick; flag `--trace`/default on if cheap. Tests with a fake tick source. Step 2: a rule-based STALL
+      detector over the event stream (no net yet): "no progress" = no inventory/entity-content change, no pose change
+      during a wait/craft/mine for T game ticks, boiler/furnace fuel running out, ore under a drill reaching 0 (the
+      m5-0381 class). It raises an engine event within seconds instead of the 960 s wait timeout; the engine reacts by
+      refuelling/re-planning or failing the step early with the reason. Replay it over every saved journal/run in
+      ~/.hermes/cache/scratch/fbot/runs to measure false positives/negatives against the known stalls (m5-0381, m5-0753).
+      A small learned model (numpy MLP on CPU per tick; torch+ROCm GPU for training is available via
+      `nix-shell --impure -p "python3.withPackages(p:[p.torchWithRocm])"`, Vega gfx900, probe in
+      ~/.hermes/cache/scratch/rocm-probe) is a LATER step. OWNER DECISION (overrides "advisory"): the neural model is a
+      FEATURE-FLAGGED controller (`--neural PATH`, default OFF; off = today's deterministic path, byte-identical, a test
+      asserts it and that no torch/ROCm import happens) with FULL AUTHORITY over the action space, including BUILDING
+      and DELETING structures (place, rotate, pick up/mine any entity, insert/take, set recipe, walk), not just advice.
+      Authority is not restricted; engineering guardrails around it are required and are not authority limits:
+        (a) every neural action is logged with tick, features, action, outcome, so any run is replayable;
+        (b) TEARING DOWN ITS OWN FACTORY IS A LEGAL, INTENDED MOVE (owner: the point is the model and the metric so the
+            optimiser (Adam) finds the most efficient input sequence to win; demolishing and rebuilding is part of the
+            optimum). Nothing may penalise deletion per se, and no episode is "discarded because it deleted things".
+            Checkpoints (C1) exist only so live trials can be resumed/compared, never to veto the policy;
+        (f) THE METRIC IS THE WHOLE PROJECT; design it first, in live/neural/metric.py with tests:
+            - terminal objective: game ticks to rocket launch (the one number that matters), measured on the
+              calibrated sim; unreached = max horizon + penalty proportional to the goals-DAG distance remaining;
+            - dense shaping by a POTENTIAL FUNCTION Phi(state) built from live/goals.py (progress along the
+              prerequisite DAG: techs researched, goal predicates met, sustained production rates weighted by what they
+              unlock), reward r_t = gamma*Phi(s') - Phi(s) - tick_cost, so shaping cannot change the optimum
+              (potential-based, Ng et al.); no reward for entity counts, packs in chests or anything the policy can farm;
+            - a resource-discounted term only through real time (ticks), since tick is the true cost of everything:
+              walking, crafting, waiting, GUI overhead from the calibration constants;
+            - held-out checks against reward hacking: replay the top policies' action sequences through the unmodified
+              simulator variants (different seeds/ore layouts, calibrated GUI overhead +-20 %), and live from a checkpoint
+              at --fast; record sim-vs-live metric gap per replay in live/CALIBRATION.md (the sim is the metric: any gap is
+              a metric bug to fix, e.g. belts/trains not modelled);
+        (g) the optimiser: Adam on the parameters of either (i) a policy over MACRO actions (the verified primitives and
+            the compiler/LP build actions: "build module M at site S", "demolish entity set X", "walk", "wait", "research T"),
+            trained by policy gradient / evolution strategies with a baseline on the sim, or (ii) a learned differentiable
+            dynamics surrogate of the sim (trained on millions of sim rollouts on the ROCm GPU), then Adam directly on the
+            action sequence through the surrogate, re-checked in the exact sim. Raw per-tick keypresses are NOT the action
+            space (credit assignment over ~10^6 ticks is hopeless); the primitives already verify themselves.
+        (c) the engine's read-back verification still runs on every action (the neural layer decides WHAT, the
+            existing actions decide HOW and verify), and failed placements are fed back as training signal;
+        (d) train in the calibrated sim first (live/simworld.py with finite ore and belt flow), imitation from the
+            compiler's plans as the starting policy, then RL on sim time-to-milestone; only then a live trial from a
+            checkpoint at --fast, flagged non-pristine;
+        (e) the reports record `neural: PATH, actions N, builds N, deletes N`; the run never counts a milestone the
+            neural policy reached unless the live report lists it.
+      Rule fallback (the compiler's mission) takes over if the policy stalls (C8 step 2 detector fires) and the neural
+      episode is rolled back. The bot's default path stays numpy-only; torch is for offline training tools only.
 - [ ] C7 Calibration refresh: re-run `python -m live.calibrate` with the new live runs, extend the dataset beyond M3,
       re-check the sim tolerances, and use the calibrated clock for planner decisions.
 
@@ -179,4 +232,30 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
   column on the richest site or more drills as the patch depletes), re-run the calibrated x10 sim to the end;
   (2) live x10 from checkpoints/M3-run-20261213-223312 --through M5 to check the row's pump/pipe/boiler/
   inserter geometry in the game (the fluid connections follow M3's checked drawing but have never run live).
+- 2026-12-14 iter 8, C4 (not done; 4 blockers fixed, 3 live-verified). PR
+  https://github.com/jvishnefske/factorio-blueprint-generator/pull/27 (branch campaign/c4-feed-craft = `campaign`,
+  stacked on #26/#25/#23/#17); code commits c94a17f ef6c276 af8a1a2 328ee97, PROGRESS dcc5795 1d0bf6e 6e04498 (+1).
+  All live runs x10 from checkpoints/M3-run-20261213-223312, NON-PRISTINE. (1) m5-4345 (offline): the calibrated
+  x10 sim reproduced it on old code (game 115335 s, the first row's 2 coal drills at 0 left of 37531/16909, on the
+  patch edge; the next row's column on top of the first one's area) -> SiteBook.find_column: nearest column holding
+  Config.feed_horizon_s (200000 s) of the consumer's rate and sharing no ore with other drills, else richest within
+  32 tiles; belted_feed grows a short column (up to 2n+2). The x10 sim now finishes M5 with 0 failures (game 152207 s).
+  (2) m5-0556-craft (run-20261214-064456, 555/5515): the search "inserter" lists burner inserter first, bot made
+  burner inserters (journal +2 burner-inserter, frame 26:41) -> live/craftsearch.py + live/data/craft-search.json
+  (tools/craft_search.py from the raw dump + locale); craft steps carry `slot` when it isn't the first result,
+  do_craft clicks 30 px per slot, sim crafts what is at the clicked slot. Live-verified in run-20261214-072119
+  (+2 inserter first try). (3) m5-0562 (run-20261214-072119, 561/5882): wood short because m5-0397-chop aimed at the
+  tile centre outside the tree's box (tree at (-30.69,-43.0), oracle on a copy at tick 1325234: still standing), and
+  its check passed -> SimMap.boxes/aim aim at the tree when the centre misses; sim refuses a click beside a box.
+  Live-verified in run-20261214-075355 (wood +4 first try). That run built the FIRST BELT-FED BOILER ROW LIVE
+  (m5-0575..0598: pump, pipes, 2 boilers, 4 engines, belt, inserters, all first try), then (4) m5-0609-walk: m5-0607
+  stood the character in the 1-tile gap between the engine columns and m5-0608's pole sealed it (stopped by hand
+  after 2 recoveries, m5 verified through m5-0608) -> place() passes its footprint as `seal` and a stand spot must
+  still lead out once it stands. Live-verified in run-20261214-083517 (328ee97): m5-0604..0616 first try,
+  0 recoveries in the whole run, M5 verified through m5-0616 (396 M5 steps, tick 1370775); stopped by hand at the time budget. 9 new tests (each fails on the
+  old code), fast suite 1473 passed (2 test_perf: matplotlib not in the dev shell), cov 95.55%, ruff clean. The M3
+  checkpoint still resumes (222 kept; checked offline after each fix). NEXT: rerun live from the M3 checkpoint
+  past m5-0616 (row coal feed column m5-0682.., boot coal, does the row make power, then m5-0753-type waits);
+  C3c live check rides along. Unverified: the row's boilers burning belt coal live; the 200000 s horizon under
+  real load; the "search opens the first matching group" assumption for multi-group results (no M5 craft hits it).
 

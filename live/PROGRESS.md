@@ -980,7 +980,7 @@ the gap's poles sealed it, and the walk ended 3.4 tiles short from inside. **Fix
 position too) must still lead out once that footprint stands (`free_after`). m5-0607
 now stands east of the engines; the M3 checkpoint still resumes. Live run-20261214-083517
 (328ee97, x10): m5-0604..0613 all verified first try, 0 recoveries (m5-0607 at
-(-31.05, -13.18)); stopped by hand at the iteration's time budget (see CAMPAIGN log).
+(-31.05, -13.18)), 0 recoveries in the whole run; stopped by hand at the time budget after m5-0616.
 
 ## Next
 
