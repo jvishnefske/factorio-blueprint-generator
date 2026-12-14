@@ -535,6 +535,10 @@ def test_steam_chain_makes_900kw_per_engine():
         assert "placed" in act(
             world, "place", entity=name, x=center[0], y=center[1], direction=facing
         )
+    # A hand-placed engine delivers only where a pole covers it (the game's
+    # rule, C4): one on the engine's centre.
+    engine = GD.entity_center("steam-engine", shore[0] + 8, shore[1])
+    world.entities.append(sw.SimEntity("small-electric-pole", *engine))
     boiler = GD.entity_center("boiler", shore[0] + 4, shore[1])
     act(world, "insert", x=boiler[0], y=boiler[1], item="coal", count=50)
     world.advance(10)
