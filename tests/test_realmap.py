@@ -429,7 +429,7 @@ def test_no_placement_walls_in_the_character_that_placed_it():
     that gap; the poles above and below sealed it and m5-0609-walk failed
     from inside four times. After every placement, the spot it was made
     from must still lead out (not a pocket)."""
-    from live.simworld import walled_in
+    from live.simworld import walk_over, walled_in
 
     mission = compile_real("M5", finite=True)
     built: set[tuple[int, int]] = set()
@@ -440,6 +440,10 @@ def test_no_placement_walls_in_the_character_that_placed_it():
         if step.kind == "walk":
             pos = (p["x"], p["y"])
         elif step.kind == "place":
+            if walk_over(p["entity"]):
+                # The character walks across belts (no "player" collision
+                # layer in 2.0.77), so a belt is no wall of a pocket.
+                continue
             w, h = GD.entity_size(p["entity"], p.get("direction", 0))
             x0, y0 = math.floor(p["x"] - w / 2 + 0.01), math.floor(p["y"] - h / 2 + 0.01)
             built.update((x0 + i, y0 + j) for i in range(w) for j in range(h))
