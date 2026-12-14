@@ -58,7 +58,7 @@ from live.goals import goal_order  # noqa: E402
 from live.mission import Mission  # noqa: E402
 from live.perf import provenance  # noqa: E402
 from live.runstats import RunStats  # noqa: E402
-from live.simworld import SimMap, SimWorld  # noqa: E402
+from live.simworld import CALIBRATION_FILE, SimMap, SimWorld, load_calibration  # noqa: E402
 from live.stream import STREAM_PORT  # noqa: E402
 
 
@@ -152,7 +152,18 @@ def cmd_describe(args) -> int:
 def cmd_sim(args) -> int:
     """Execute the mission against the offline model."""
     mission = build_mission(args)
-    world = SimWorld(gd=gamedata.load(), sim_map=load_terrain(args), log=log)
+    calibration = None
+    if getattr(args, "calibrated", None):
+        path = None if args.calibrated == "default" else args.calibrated
+        calibration = load_calibration(path)
+        log(f"calibrated timings ({path or CALIBRATION_FILE}), game speed {args.speed}")
+    world = SimWorld(
+        gd=gamedata.load(),
+        sim_map=load_terrain(args),
+        log=log,
+        calibration=calibration,
+        speed=getattr(args, "speed", 1.0),
+    )
     engine = Engine(
         world,
         journal=args.journal,
@@ -786,6 +797,20 @@ def main(argv: list[str] | None = None) -> int:
         default="default",
         help="build order after M3: the fixed milestone order (default) or the MILP "
         "build-order planner (live/buildorder.py)",
+    )
+    ap.add_argument(
+        "--calibrated",
+        nargs="?",
+        const="default",
+        metavar="PATH",
+        help="sim: time every action as the live bot was measured to "
+        "(live/data/sim-calibration.json, or PATH; live/CALIBRATION.md)",
+    )
+    ap.add_argument(
+        "--speed",
+        type=float,
+        default=1.0,
+        help="sim with --calibrated: the game.speed of the run modelled (--fast N live)",
     )
     ap.add_argument("--resume", action="store_true", help="skip steps a journal already verified")
     ap.add_argument("--verbose", action="store_true")

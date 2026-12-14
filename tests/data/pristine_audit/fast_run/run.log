@@ -1,0 +1,22 @@
+20:25:30 [speedrun] run directory /home/j/.hermes/cache/scratch/fbot/runs/run-20261212-202530
+20:25:30 [speedrun] progress log /home/j/.hermes/cache/scratch/fbot/runs/run-20261212-202530/run.log, report /home/j/.hermes/cache/scratch/fbot/runs/run-20261212-202530/report.json
+20:25:30 [speedrun] FAST MODE: game.speed=10 through the console; achievements are disabled for this game and the report will say pristine: false
+20:25:31 [speedrun] reading the map through the oracle (on a copy of the save)
+20:25:34 [video] recording to /home/j/Videos/factorio-speedrun/run-20261212-202530/run.mp4 (10 fps)
+20:25:34 [rig] booting the game on :96 from game-save.zip
+20:26:19 [state] parsing symtab of /nix/store/abpw0vjyakaln493j027lqhjp5r3scwq-factorio-space-age-2.0.77/bin/.factorio-wrapped
+20:26:20 [hw] exec breakpoint @ 0x5771abab7f90 armed on 91 threads
+20:26:21 [hw] exec breakpoint @ 0x5771ac640f00 armed on 91 threads
+20:26:26 [rig] pose from the character entity: (0.7421875, 0.0)
+20:26:51 [fast] sent '/c game.speed=10' (1): 60 -> 60 UPS
+20:26:55 [fast] sent '/c game.speed=10' (2): 60 -> 595 UPS
+20:42:20 [engine] m3-0211-checkpoint checkpoint(name='m3-first-research')
+20:42:21 [progress] MILESTONE M3 REACHED (all its steps verified), tick 462812
+20:42:21 [progress] M3 211/211 steps verified (100.0%), 0 recoveries, tick 462812
+20:42:21 [engine] speedrun-m3: 211 verified, 0 failed, 0 unverified, 0 blocked, 0 skipped
+20:42:21 [supervisor] speedrun-m3: 211/211 steps verified, furthest milestone M3, 0 recoveries, rocket launched: no
+20:42:21 [speedrun] speedrun-m3: 211/211 steps verified, furthest milestone M3, 0 recoveries, rocket launched: no
+20:42:21 [speedrun] pristine: no console commands, vanilla + DLC only
+20:42:22 [video] keeping the newest 5 runs: deleted the recording of run-20261212-193710
+20:42:22 [video] /home/j/Videos/factorio-speedrun/run-20261212-202530/run.mp4: h264 1280x720, 10074 frames, 1007.4 s, 84.8 MB
+20:42:22 [speedrun] report written to /home/j/.hermes/cache/scratch/fbot/runs/run-20261212-202530/report.json

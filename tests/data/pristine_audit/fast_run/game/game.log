@@ -1,0 +1,25 @@
+   0.000 2026-12-12 20:25:36; Factorio 2.0.77 (build 84539, linux64, full, space-age)
+   0.000 Operating system: Linux
+   0.000 Program arguments: "/nix/store/abpw0vjyakaln493j027lqhjp5r3scwq-factorio-space-age-2.0.77/bin/.factorio-wrapped" "-c" "/home/j/.factorio/config.cfg" "-c" "/home/j/.hermes/cache/scratch/fbot/runs/run-20261212-202530/game/config.ini" "--disable-migration-window" "--load-game" "/home/j/.hermes/cache/scratch/fbot/runs/run-20261212-202530/game-save.zip" 
+   0.000 Config path: /home/j/.hermes/cache/scratch/fbot/runs/run-20261212-202530/game/config.ini
+   0.000 Read data path: /nix/store/abpw0vjyakaln493j027lqhjp5r3scwq-factorio-space-age-2.0.77/share/factorio/data
+   0.000 Write data path: /home/j/.hermes/cache/scratch/fbot/runs/run-20261212-202530/game [37463/502868MB]
+   0.000 Binaries path: /nix/store/abpw0vjyakaln493j027lqhjp5r3scwq-factorio-space-age-2.0.77
+   0.006 System info: [CPU: 13th Gen Intel(R) Core(TM) i5-13600K, 20 cores, RAM: 63941 MB]
+   0.007 Environment: DISPLAY=:96 WAYLAND_DISPLAY=wayland-0 DESKTOP_SESSION=gnome XDG_SESSION_DESKTOP=gnome XDG_CURRENT_DESKTOP=GNOME SDL_VIDEODRIVER=<unset> __GL_FSAA_MODE=<unset> __GL_LOG_MAX_ANISO=<unset> __GL_SYNC_TO_VBLANK=<unset> __GL_SORT_FBCONFIGS=<unset> __GL_YIELD=<unset>
+   0.007 Display options: [FullScreen: false] [VSync: true] [UIScale: automatic (100.0%)] [Native DPI: true] [Screen: 255] [Special: lmw] [Lang: en]
+   0.018 Video driver: x11
+   0.018 Available displays: 1
+   0.018  [0]: screen - {[0,0], 1280x720, SDL_PIXELFORMAT_RGB888, 0Hz}
+   0.053 Initialised OpenGL:[0] llvmpipe (LLVM 21.1.8, 256 bits); driver: 4.6 (Core Profile) Mesa 26.1.8
+   0.053   [Extensions] s3tc:yes; KHR_debug:yes; ARB_clear_texture:yes, ARB_copy_image:yes, ARB_pipeline_statistics_query:yes, ARB_gl_spirv:yes, ARB_ES2_compatibility:yes
+ 976.875 Info AppManager.cpp:324: Saving to _autosave2 (blocking).
+ 977.073 Info AppManagerStates.cpp:2111: Saving finished
+ 989.136 Info AppManager.cpp:324: Saving to _autosave3 (blocking).
+ 989.351 Info AppManagerStates.cpp:2111: Saving finished
+1001.441 Info AppManager.cpp:324: Saving to _autosave1 (blocking).
+1001.638 Info AppManagerStates.cpp:2111: Saving finished
+1005.578 Received SIGTERM, shutting down
+1005.586 Quitting: signal.
+1005.586 Info GlobalContext.cpp:781: Deleting active scenario.
+1005.703 Goodbye

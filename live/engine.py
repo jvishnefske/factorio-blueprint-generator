@@ -93,6 +93,11 @@ class StepResult:
     duration: float = 0.0
     detail: str = ""
     milestone: str = ""
+    # Game ticks at the step's first and last look (None when the backend
+    # cannot see the tick). With them a journal pairs each step's game time
+    # with its wall `duration` (live/calibrate.py).
+    tick0: int | None = None
+    tick1: int | None = None
 
     @property
     def ok(self) -> bool:
@@ -110,6 +115,7 @@ class StepResult:
             "duration": round(self.duration, 3),
             "detail": self.detail,
             "milestone": self.milestone,
+            **{k: v for k, v in (("tick0", self.tick0), ("tick1", self.tick1)) if v is not None},
         }
 
 
@@ -214,6 +220,9 @@ class Engine:
         handler = getattr(self.backend, f"do_{step.kind}", None)
         if handler is None:
             raise BackendError(f"backend cannot perform {step.kind!r}")
+        prepare = getattr(self.backend, "prepare", None)
+        if prepare is not None:  # time the backend spends before the action lands
+            prepare(step)
         detail = handler(step)
         settle = getattr(self.backend, "settle", None)
         if settle is not None:
@@ -248,6 +257,8 @@ class Engine:
         )
         t0 = self.clock()
         before = self.backend.observe()
+        result.tick0 = before.tick
+        result.tick1 = before.tick
 
         if step.require:
             verdict, checks = evaluate_all(step.require, before)
@@ -299,6 +310,7 @@ class Engine:
                     after = self.backend.observe()
                     verdict, checks = evaluate_all(step.expect, after, before)
 
+            result.tick1 = after.tick
             result.verdict = verdict.value
             result.checks = [{"cond": c.as_dict(), **chk.as_dict()} for c, chk in checks]
             result.delta = {

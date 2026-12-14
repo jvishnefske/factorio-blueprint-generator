@@ -1,0 +1,100 @@
+{
+ "params": {
+  "walk_detour": 1.2051,
+  "mine_factor": 1.0556,
+  "craft_factor": 1.011,
+  "overhead_wall_s": {
+   "walk": 0.48,
+   "mine_resource": 0.919,
+   "craft": 2.438,
+   "mine": 0.789,
+   "place": 1.849,
+   "rotate": 0.563,
+   "take": 0.847,
+   "checkpoint": 0.675,
+   "insert": 3.088,
+   "research": 8.054
+  },
+  "research_confirm_game_s": 81.1,
+  "research_seen_after_game_s": 43.5,
+  "default_overhead_wall_s": 0.2,
+  "fast": {
+   "walk_detour": 1.4603,
+   "mine_factor": 1.2488,
+   "craft_factor": 1.0117,
+   "overhead_wall_s": {
+    "walk": 1.273,
+    "mine_resource": 1.643,
+    "craft": 4.589,
+    "mine": 0.851,
+    "place": 2.589,
+    "rotate": 0.83,
+    "take": 1.481,
+    "checkpoint": 0.55,
+    "insert": 5.464,
+    "research": 8.054
+   },
+   "research_confirm_game_s": 81.1,
+   "research_seen_after_game_s": 43.5,
+   "default_overhead_wall_s": 0.2
+  }
+ },
+ "provenance": {
+  "fitted_by": "python -m live.calibrate --fit",
+  "code_commit": "7726af4",
+  "train_runs": [
+   "run-20261212-095604",
+   "run-20261212-102914",
+   "run-20261212-112517",
+   "run-20261212-201444",
+   "run-20261212-204422",
+   "run-20261212-205503"
+  ],
+  "heldout_runs": [
+   "run-20261212-202530",
+   "run-20261212-204425",
+   "run-20261213-185048"
+  ],
+  "fit_counts": {
+   "walk": 177,
+   "mine_resource": 81,
+   "craft": 90,
+   "mine": 9,
+   "place": 65,
+   "rotate": 3,
+   "take": 63,
+   "checkpoint": 11,
+   "set_recipe": 0,
+   "insert": 135,
+   "fast:walk": 93,
+   "fast:mine_resource": 42,
+   "fast:craft": 52,
+   "fast:mine": 8,
+   "fast:place": 41,
+   "fast:rotate": 3,
+   "fast:take": 30,
+   "fast:checkpoint": 10,
+   "fast:set_recipe": 0,
+   "fast:insert": 65,
+   "research": 7
+  },
+  "method": "per-kind non-negative least squares of live game seconds on (sim physics seconds, game speed, constant), speed-1 and --fast runs apart; then the research-wait autosave latency as the mean residual of the calibrated replay on the training runs' research waits"
+ },
+ "tolerances": {
+  "milestone_err_pct": {
+   "M1": 15.0,
+   "M2": 10.0,
+   "M3": 10.0
+  },
+  "step_total_err_pct": 5.0,
+  "kind_total_err_pct": {
+   "walk": 10.0,
+   "mine_resource": 10.0,
+   "craft": 10.0,
+   "insert": 15.0,
+   "place": 15.0,
+   "take": 15.0,
+   "wait": 15.0
+  }
+ }
+}

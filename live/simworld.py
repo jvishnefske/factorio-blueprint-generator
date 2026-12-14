@@ -55,10 +55,12 @@ memory reader can answer, where "the bus" is not.
 
 from __future__ import annotations
 
+import json
 import math
 import random
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from factorio_bot import gamedata
 from factorio_bot.gamedata import GameData
@@ -102,6 +104,72 @@ STEAM_BUFFER_SECONDS = 5.0
 # What an idle electric machine draws, as a share of its working usage: the
 # game's default drain is 1/30 (assembling-machine-1: 75 kW + 2.5 kW drain).
 IDLE_DRAIN = 1.0 / 30.0
+
+
+@dataclass(frozen=True)
+class Calibration:
+    """How much longer the live bot takes than the model's physics, per action.
+
+    Fitted on live runs by live/calibrate.py and stored, with its provenance,
+    in live/data/sim-calibration.json (:func:`load_calibration`). The default
+    SimWorld has none and keeps its idealised timings (a 0.2 s settle after
+    every action, straight-line walks); with one, every action costs what the
+    live bot was measured to spend on it:
+
+    - game-time terms (the game's own clock, whatever the speed): walks are
+      ``walk_detour`` times the straight line, hand mining and crafting take
+      ``mine_factor``/``craft_factor`` times their recipe time, and a research
+      step waits ``research_confirm_game_s`` for the autosave that confirms it;
+    - wall-time terms (clicks, GUI settles, read-backs): ``overhead_wall_s`` per
+      step kind. At ``game.speed`` N they cost N times as many game seconds,
+      which is why fast mode spends more ticks than the default;
+    - ``fast``: the same terms fitted on --fast runs, used when speed > 1;
+    - ``research_seen_after_game_s``: a wait on a technology sees it finished
+      only when an autosave shows it (live/actions.AutosaveResearch).
+    """
+
+    walk_detour: float = 1.0
+    mine_factor: float = 1.0
+    craft_factor: float = 1.0
+    overhead_wall_s: dict = field(default_factory=dict)
+    research_confirm_game_s: float = 0.0
+    research_seen_after_game_s: float = 0.0
+    default_overhead_wall_s: float = 0.2
+    #: The same terms measured in fast mode (game.speed > 1), where every
+    #: action spends more wall time (speed changes around exact-count inserts,
+    #: more mover corrections); None: use the speed-1 terms at every speed.
+    fast: Calibration | None = None
+
+    def overhead(self, kind: str) -> float:
+        return float(self.overhead_wall_s.get(kind, self.default_overhead_wall_s))
+
+    def for_speed(self, speed: float) -> Calibration:
+        """The terms that apply at this game speed."""
+        return self.fast if (speed > 1.0 and self.fast is not None) else self
+
+    @classmethod
+    def from_dict(cls, raw: dict) -> Calibration:
+        params = raw.get("params", raw)
+        fast = params.get("fast")
+        return cls(
+            walk_detour=float(params.get("walk_detour", 1.0)),
+            mine_factor=float(params.get("mine_factor", 1.0)),
+            craft_factor=float(params.get("craft_factor", 1.0)),
+            overhead_wall_s=dict(params.get("overhead_wall_s", {})),
+            research_confirm_game_s=float(params.get("research_confirm_game_s", 0.0)),
+            research_seen_after_game_s=float(params.get("research_seen_after_game_s", 0.0)),
+            default_overhead_wall_s=float(params.get("default_overhead_wall_s", 0.2)),
+            fast=cls.from_dict(fast) if fast else None,
+        )
+
+
+#: The fitted constants (live/calibrate.py writes them, with provenance).
+CALIBRATION_FILE = Path(__file__).resolve().parent / "data" / "sim-calibration.json"
+
+
+def load_calibration(path: Path | str | None = None) -> Calibration:
+    """The committed calibration (or the one at `path`)."""
+    return Calibration.from_dict(json.loads(Path(path or CALIBRATION_FILE).read_text()))
 
 
 @dataclass
@@ -464,8 +532,16 @@ class SimWorld:
         max_substeps: int = 400,
         min_dt: float = 0.05,
         log=None,
+        calibration: Calibration | None = None,
+        speed: float = 1.0,
     ):
         self.gd = gd or gamedata.load()
+        # Live timings (None: the idealised model) and the game.speed they run at.
+        self.speed = float(speed)
+        self.calibration = calibration.for_speed(self.speed) if calibration else None
+        # Technology -> game time it finished (for the autosave latency).
+        self.research_done_at: dict[str, float] = {}
+        self._prepared: str | None = None  # the step whose overhead was spent
         self.map = sim_map or SimMap.nauvis_like()
         # The freeplay start kit, as the real game hands it out.
         self.inventory: dict[str, int] = dict(
@@ -1223,6 +1299,7 @@ class SimWorld:
                 continue
             if self.trigger_satisfied(name):
                 self.researched.add(name)
+                self.research_done_at[name] = self.time
                 self._unlocked_cache = None
                 granted.append(name)
                 self.events.append(f"triggered {name}")
@@ -1232,6 +1309,7 @@ class SimWorld:
     def _finish_research(self) -> None:
         tech = self.research_queue.pop(0)
         self.researched.add(tech)
+        self.research_done_at[tech] = self.time
         self.research_units = 0.0
         self._unlocked_cache = None
         self.events.append(f"researched {tech}")
@@ -1283,12 +1361,22 @@ class SimWorld:
             tick=int(self.time * 60),
             inventory={k: int(v) for k, v in self.inventory.items() if int(v) > 0},
             entities=entities,
-            researched=frozenset(self.researched),
+            researched=frozenset(self._researched_as_seen()),
             researching=self.research_queue[0] if self.research_queue else None,
             research_queue=tuple(self.research_queue),
             rockets_launched=self.rockets_launched,
             production=dict(self.production),
         )
+
+    def _researched_as_seen(self) -> set[str]:
+        """What a live read would report: a finished technology (lab or trigger)
+        shows up an autosave later."""
+        lag = self.calibration.research_seen_after_game_s if self.calibration else 0.0
+        if lag <= 0:
+            return self.researched
+        return {
+            t for t in self.researched if self.time - self.research_done_at.get(t, -math.inf) >= lag
+        }
 
     def _bus_window(self, slots: int, filters: tuple[str, ...] | None = None) -> dict[str, int]:
         """What a connected chest shows of the shared pool.
@@ -1320,9 +1408,31 @@ class SimWorld:
 
     # -- actions (the backend protocol) ------------------------------------
 
+    def prepare(self, step: Step) -> None:
+        """Calibrated: the live bot's per-action overhead (wall seconds of
+        approach, clicks and GUI settles, N game seconds each at speed N).
+
+        It comes before the action lands, as live: a read-back right after a
+        click sees the world as the click left it. Spent after the action, at
+        speed 10 it let a burner drill burn its three coal before the check
+        that it holds any, and the retry fed it the furnace's coal.
+        """
+        if self.calibration is not None and step.id != self._prepared:
+            # once per step: the fitted overhead already averages the live retries
+            self._prepared = step.id
+            self.advance(self.calibration.overhead(step.kind) * self.speed)
+
     def settle(self, step: Step) -> None:
-        """Let the factory run briefly after every action, as the real one would."""
-        self.advance(float(step.params.get("settle", 0.2)))
+        """Let the factory run briefly after every action, as the real one would.
+
+        Calibrated, the overhead went in :meth:`prepare`; what is left is a
+        research step's wait for the autosave that confirms it.
+        """
+        cal = self.calibration
+        if cal is None:
+            self.advance(float(step.params.get("settle", 0.2)))
+        elif step.kind == "research":
+            self.advance(cal.research_confirm_game_s)
 
     def do_walk(self, step: Step) -> str:
         tx, ty = float(step.params["x"]), float(step.params["y"])
@@ -1338,7 +1448,8 @@ class SimWorld:
             return f"({tx}, {ty}) cannot be reached on foot from ({self.x:.1f}, {self.y:.1f})"
         dist = math.hypot(tx - self.x, ty - self.y)
         speed = self.gd.character.running_speed * 60  # tiles/sec
-        self.advance(dist / speed if speed else 0.0)
+        detour = self.calibration.walk_detour if self.calibration else 1.0
+        self.advance(detour * dist / speed if speed else 0.0)
         self.x, self.y = tx, ty
         return f"walked {dist:.1f} tiles"
 
@@ -1398,6 +1509,8 @@ class SimWorld:
             self.inventory[res.name] = self.inventory.get(res.name, 0) + got
             self.production[res.name] = self.production.get(res.name, 0.0) + got
         seconds = crafts * recipe.energy / CHARACTER_CRAFTING_SPEED
+        if self.calibration is not None:
+            seconds *= self.calibration.craft_factor
         self.hand_craft_seconds += seconds
         self.advance(seconds)
         return None
@@ -1433,7 +1546,8 @@ class SimWorld:
             self.inventory[res.name] = self.inventory.get(res.name, 0) + got
             self.production[res.name] = self.production.get(res.name, 0.0) + got
         self.mined.add(name)
-        self.advance(cycles * minable.mining_time / self.gd.character.mining_speed)
+        factor = self.calibration.mine_factor if self.calibration else 1.0
+        self.advance(factor * cycles * minable.mining_time / self.gd.character.mining_speed)
         return f"mined {cycles * per}x {name}"
 
     def do_mine(self, step: Step) -> str:

@@ -48,7 +48,10 @@ compiler bugs that would each have cost a live evening:
 It is explicit about what it idealises: **logistics**. Belts, inserters and
 pipes are not simulated; entities flagged `connected` share one item pool and
 one pool per fluid. So a green simulator run means *the resources, the tech
-order and the rates are coherent*, not *the belts are right*. A connected
+order and the rates are coherent*, not *the belts are right*.
+Its clock is calibrated against live runs (`live/CALIBRATION.md`,
+`speedrun.py sim --calibrated`): as it stands it is about 27 % short of the
+game at M3 because it leaves out the bot's per-action GUI time. A connected
 chest mirrors that pool, which keeps the conditions live-checkable —
 `entity_contains` on a chest is something the memory reader can answer.
 
