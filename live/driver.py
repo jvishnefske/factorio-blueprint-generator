@@ -96,6 +96,22 @@ def hud_panel(px) -> bool:
     return min(px) >= 40 and max(px) <= 85 and max(px) - min(px) <= 10
 
 
+#: The ALT button at the bottom right of the HUD (1280x720 window). It is flat grey
+#: (140, 140, 140) with alt mode off and amber (241, 190, 100) with it on; pressing the
+#: Alt key toggles it (measured on a live game, 2.0.77).
+ALT_BUTTON = (808, 630)
+
+
+def alt_mode_on(px: tuple[int, int, int]) -> bool | None:
+    """Is alt mode (the entity-info overlay) on, from the ALT button's pixel? None: unreadable."""
+    r, g, b = px
+    if r >= 200 and b <= 140 and r - b >= 80:
+        return True
+    if max(px) - min(px) <= 12 and 100 <= r <= 180:
+        return False
+    return None
+
+
 def ingame_without_dialog(hud, d1, d2) -> bool:
     """The world is rendering and the freeplay intro dialog is not over it."""
 
@@ -322,6 +338,27 @@ class GameSession:
             rgb = line[line.index("(") + 1 : line.index(")")].split(",")
             out.append(tuple(int(float(v.rstrip("%"))) for v in rgb[:3]))
         return out
+
+    def ensure_alt_mode(self, want: bool = True, log=print, tries: int = 3) -> bool:
+        """Put alt mode on (or off), read back from the ALT button. True when it is as asked.
+
+        Alt mode shows the recipe and content icons over machines, which is what a
+        recording needs to be readable. It is one key press, not a console command,
+        so the pristine audit has nothing to flag. The toggle is a per-player
+        setting that a reloaded save does not keep: call this after every boot.
+        """
+        for _ in range(tries):
+            state = alt_mode_on(self.pixels([ALT_BUTTON])[0])
+            if state is want:
+                log(f"[gui] alt mode {'on' if want else 'off'}")
+                return True
+            if state is None:
+                time.sleep(0.5)  # a frame mid-fade or a dialog over the HUD: look again
+                continue
+            self.key("alt")
+            time.sleep(0.6)
+        log(f"[gui] alt mode could not be set to {'on' if want else 'off'}")
+        return False
 
     def gui_state(self) -> str:
         """GUI state from pixel probes: "menu" | "tech" | "window" | "world"."""
