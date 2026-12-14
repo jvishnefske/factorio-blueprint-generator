@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT))
 from factorio_bot import gamedata, techstate  # noqa: E402
 from live import compiler as co  # noqa: E402
 from live.engine import Engine  # noqa: E402
+from live.mission import Step  # noqa: E402
 from live.simworld import (  # noqa: E402
     FACING,
     SimMap,
@@ -862,3 +863,49 @@ def test_later_power_grows_behind_the_first_row_not_along_new_shore():
     assert sum(len(p["boilers"]) for p in comp.power_rows) * 1.8e6 + 0.9e6 >= 0.99 * (
         comp.power_capacity
     )
+
+
+def test_a_chop_aims_at_the_tree_when_its_tile_centre_misses_the_tree():
+    """Live m5-0397-chop (every run since iter 6; oracle on a copy of
+    run-20261214-072119 at tick 1325234: the tree still stands): the chop
+    aimed at the tile centre (-30.5, -42.5), outside the box of the tree at
+    (-30.69, -43.0) (y -43.40..-42.60), mined nothing, and its own check
+    (no tree within 0.45 of the aim) passed, so the plan counted 4 wood
+    that never came and m5-0562's third pole craft starved."""
+    db = {
+        "trees": [
+            # The live tree: its tile centre misses it.
+            {
+                "x": -30.6875,
+                "y": -43.0,
+                "x0": -31.0859,
+                "y0": -43.3984,
+                "x1": -30.2890,
+                "y1": -42.6016,
+            },
+            # m1-0002's tree: its tile centre hits it, so that step is unchanged.
+            {
+                "x": 19.1875,
+                "y": -42.375,
+                "x0": 18.789,
+                "y0": -42.7734,
+                "x1": 19.5859,
+                "y1": -41.9766,
+            },
+        ]
+    }
+    terrain = SimMap.from_oracle(db)
+    assert terrain.aim((-31, -43)) == (-30.6875, -43.0)
+    assert terrain.aim((19, -43)) == (19.5, -42.5)
+    comp = co.Compiler(terrain=terrain, gd=GD)
+    comp.pos = (-30.0, -40.0)
+    comp.chop_wood(8)
+    aims = [(s.params["x"], s.params["y"]) for s in comp.steps if s.kind == "mine"]
+    assert (-30.6875, -43.0) in aims and (19.5, -42.5) in aims
+    # The simulator refuses what the game refused: beside the tree is nothing.
+    world = SimWorld(gd=GD, sim_map=SimMap.from_oracle(db))
+    world.x, world.y = -30.5, -41.0
+    miss = Step(id="a", kind="mine", params={"x": -30.5, "y": -42.5, "tol": 0.45})
+    assert "nothing to mine" in world.do_mine(miss)
+    hit = Step(id="b", kind="mine", params={"x": -30.6875, "y": -43.0, "tol": 0.45})
+    assert "mined" in world.do_mine(hit) and world.inventory.get("wood", 0) == 4
