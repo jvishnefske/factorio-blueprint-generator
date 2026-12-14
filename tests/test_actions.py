@@ -387,6 +387,20 @@ def test_craft_searches_the_recipe_clicks_and_waits_for_the_items():
     assert ("close_guis",) in session.calls
 
 
+def test_craft_clicks_the_result_slot_the_step_names():
+    """Live m5-0556 (run-20261214-064456): "inserter" lists the burner
+    inserter first, and clicking the first result crafted burner inserters.
+    The step's slot (column, row) moves the click by the grid pitch (30 px
+    on the video)."""
+    state = crafting_state("inserter")
+    live, session, _ = backend(state=state)
+    detail = live.do_craft(step("craft", item="inserter", count=2, slot=[1, 0], timeout=60.0))
+    at = (actions.FIRST_RECIPE_SLOT[0] + 30, actions.FIRST_RECIPE_SLOT[1])
+    assert session.calls.count(("click", *at, 1)) == 2
+    assert ("click", *actions.FIRST_RECIPE_SLOT, 1) not in session.calls
+    assert "crafted 2x inserter" in detail
+
+
 def test_a_one_item_craft_spends_under_two_seconds_in_fixed_pauses():
     """Measured live: 3.05 s of the 4.9 s a craft took were fixed sleeps
     (live/runs/m3/timing-before.json). The pauses are named constants now;
