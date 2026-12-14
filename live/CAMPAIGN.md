@@ -27,7 +27,10 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
 - [x] C2 FINITE ORE: carry per-tile ore amounts into the compiler and simworld; drills are placed/relocated on
       remaining ore and the bootstrap pairs hand over before depletion (the live m5-0381 stall: drill at (65,15) exhausted).
       Sim M5 on the real map with finite ore must pass; then prove it live from the M3 checkpoint.
-- [ ] C3 LOGISTICS v1 (M5): route belts from electric drills to the smelter columns and between blocks (smelters ->
+- [~] C3 LOGISTICS v1 (M5): split. C3a DONE (iter 3, see log): traced belts in the sim, red science -> labs ->
+      chest on a routed belt, poles chained to the plant. Left: C3b route smelter output lanes into the red lanes and
+      drills into the smelters (fuel on the ore lane), removing the taps; C3c live check (blocked by m5-0333-recipe).
+      Original text: route belts from electric drills to the smelter columns and between blocks (smelters ->
       red science -> labs), power poles reaching every block; emit them as ordinary place steps with a sim that models
       belt/inserter flow and REFUSES what the game refuses. No more "connected pool" for M5's chain. Verify live: items
       actually move (plates counted at the far end by memory reads), red packs reach the labs.
@@ -68,3 +71,17 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
   --from-checkpoint ~/.hermes/cache/scratch/fbot/checkpoints/M3-run-20261213-223312 --through M5 --fast 10.
   Next blocker: m5-0333-recipe (assembler recipe GUI: recipe stays None after every click), C3/C4 material; live
   depletion past M5 unverified until then.
+- 2026-12-14 iter 3, C3a DONE (C3 split: too large for one iteration). Branch campaign/c3-logistics-v1, commits
+  3fcf52c 42fe517 3ca8ed2 (stacked on #16/#17). live/beltnet.py traces belts/undergrounds (paired by placement order)/
+  splitters/inserters/drill outputs; simworld moves `belted` items only downstream along them (15/s per network, 8
+  items/belt tile, inserters only with a wired pole). live/beltroute.py: A* belts with underground hops (35 tests).
+  Compiler (Config.belt_logistics, default on): M5 red science + a 12-lab row belted, red packs on a routed belt into
+  the lab row's chest, which the M5 wait/checkpoint now read. Poles are chained to the plant by _wire_chain. Plates
+  into the red lanes and green/blue into the labs still come off the bus through 4 taps (layout gaps; live, they
+  are chests nobody fills). Offline: real map + finite ore M5 0 failures, 12239 s (was 11891 s). Model-map M5, M8 and
+  LP pass after two fixes the slow suite found (the chain spent the module's poles; tapped packs jammed the red belt,
+  m8-7281). M10 m9-13126-take fails on the baseline 0015bec too (pre-existing, not C3). Fast suite 1347 passed,
+  cov 95.52%. The M3-run-20261213-223312 checkpoint still resumes (222 steps kept). NO live run: a live M5 stops at
+  m5-0333-recipe before any belted module is built. Unverified in the game: the inserter direction convention, the
+  facing an underground exit reads back with, taps. Next blocker: m5-0333-recipe (C4's first bug) gates every live
+  C3 check, so the next iteration should take C3b offline or C4's recipe GUI.
