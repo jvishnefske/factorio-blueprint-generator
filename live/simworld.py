@@ -67,7 +67,7 @@ from pathlib import Path
 
 from factorio_bot import gamedata
 from factorio_bot.gamedata import GameData
-from live import beltnet
+from live import beltnet, craftsearch
 from live.engine import BackendError
 from live.mission import EntitySpec, Step, WorldView
 
@@ -1719,6 +1719,21 @@ class SimWorld:
             raise BackendError(f"{recipe_name!r} is not hand-craftable")
         if recipe_name not in self._unlocked_recipes():
             raise BackendError(f"{recipe_name!r} is not unlocked")
+        # The game crafts what sits at the clicked search result, not what
+        # the step names (live m5-0556: "inserter", first result -> burner
+        # inserters). Recipes the table does not know keep the old model.
+        if recipe_name in craftsearch.table():
+            slot = tuple(step.params.get("slot") or (0, 0))
+            shown = craftsearch.layout(craftsearch.query(recipe_name), self._unlocked_recipes())
+            clicked = shown.get(slot)
+            if clicked is None:
+                return f"recipe search for {recipe_name!r} showed no result at slot {slot}"
+            if clicked != recipe_name:
+                # One click is one craft of whatever was clicked.
+                per = self.gd.recipes[recipe_name].result_amount(item) or 1
+                count = int(math.ceil(count / per))
+                recipe_name, item = clicked, self.gd.recipes[clicked].results[0].name
+                count *= self.gd.recipes[recipe_name].result_amount(item) or 1
         recipe = self.gd.recipes[recipe_name]
         per_craft = recipe.result_amount(item)
         if per_craft <= 0:

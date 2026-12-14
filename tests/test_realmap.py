@@ -405,3 +405,14 @@ def test_no_two_coal_feed_columns_mine_the_same_ore():
             assert not shared, (columns[a], columns[b])
     first = sum(terrain.amount(t) for t in areas[0] if terrain.resources.get(t) == "coal")
     assert first > 150_000, (columns[0], first)
+
+
+def test_inserter_crafts_name_the_second_search_result_and_m3_has_no_slots():
+    """Live m5-0556: the first result of "inserter" is the burner inserter.
+    The compiler names the slot; M1-M3 crafts are all first results, so the
+    M3 checkpoint's steps are unchanged."""
+    mission = compile_real("M5", finite=True)
+    crafts = [s for s in mission.steps if s.kind == "craft"]
+    inserters = [s for s in crafts if (s.params.get("recipe") or s.params["item"]) == "inserter"]
+    assert inserters and all(s.params.get("slot") == [1, 0] for s in inserters)
+    assert not [s.id for s in crafts if s.milestone in ("M1", "M2", "M3") and "slot" in s.params]
