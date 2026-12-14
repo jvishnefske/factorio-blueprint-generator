@@ -275,9 +275,13 @@ def test_m5_red_packs_ride_a_belt_from_the_assemblers_to_the_lab_chest(m5):
     (into_chest,) = net.draws[id(chest)]
     feeds = [link.tile for e in makers for link in net.feeds[id(e)] if link.tile]
     assert any(net.reaches(t, into_chest.tile) for t in feeds)
+    red_net = into_chest.net
     for lab in labs:
-        (link,) = net.draws[id(lab)]
-        assert any(net.reaches(t, link.tile) for t in feeds)
+        links = net.draws[id(lab)]
+        assert any(any(net.reaches(t, link.tile) for t in feeds) for link in links)
+        # The tapped packs come on belts of their own: they cannot jam the red one.
+        assert sum(1 for link in links if link.net == red_net) == 1
+        assert len({link.net for link in links}) == len(links)
 
 
 def test_m5_belted_machines_are_powered_by_poles_wired_to_the_plant(m5):
@@ -324,3 +328,19 @@ def test_belt_logistics_off_keeps_the_legacy_pool():
     config = co.Config(start_inventory=dict(START), belt_logistics=False)
     mission = co.Compiler(terrain=real_map(True), gd=RGD, config=config).compile(through="M5")
     assert not any(s.params.get("belted") for s in mission.steps if s.kind == "place")
+
+
+def test_a_wire_chain_brings_its_own_poles_and_leaves_the_modules_alone():
+    """The chain used to top the stock up to one pole per hop, spending the
+    poles the module had already acquired (model map, m5-3050: no pole left)."""
+    from live import compiler as co
+
+    comp = co.Compiler(terrain=sw.SimMap(), gd=GD, config=co.Config())
+    comp._milestone = "M5"
+    comp.wired_poles = [(0.5, 0.5)]
+    comp.stock = {co.CELL_POLE: 4, "wood": 50, "copper-cable": 50, "copper-plate": 50}
+    comp._wire_chain([(30.5, 0.5)])
+    placed = [s for s in comp.steps if s.kind == "place"]
+    assert len(placed) >= 3
+    assert all(abs(s.params["x"] - 0.5) <= 30 for s in placed)
+    assert comp.stock.get(co.CELL_POLE, 0) == 4
