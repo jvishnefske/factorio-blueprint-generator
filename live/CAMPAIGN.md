@@ -258,4 +258,6 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
   past m5-0616 (row coal feed column m5-0682.., boot coal, does the row make power, then m5-0753-type waits);
   C3c live check rides along. Unverified: the row's boilers burning belt coal live; the 200000 s horizon under
   real load; the "search opens the first matching group" assumption for multi-group results (no M5 craft hits it).
+  PR #27 shows CONFLICTING: it carries the unmerged #17/#23/#25/#26 stack, which conflicts with squash-merged main;
+  merge the stack in order or rebase it (only --force-with-lease on campaign/* branches) before #27 can land.
 
