@@ -146,6 +146,40 @@ def _finish_timeout(
     raise WaitTimeout(what, waited, last_value)
 
 
+def _check_timeout_and_poll(timeout: float, poll: float) -> None:
+    if timeout < 0:
+        raise ValueError(f"timeout must be non-negative, got {timeout}")
+    if poll <= 0:
+        raise ValueError(f"poll must be positive, got {poll}")
+
+
+class _Stability:
+    """Tracks how long a polled value has stayed the same."""
+
+    def __init__(self, still_for: float) -> None:
+        self._still_for = still_for
+        self._has_value = False
+        self._value: Any = None
+        self._stable_until = 0.0
+
+    def reset(self) -> None:
+        self._has_value = False
+
+    def settled(self, val: Any, now: float) -> bool:
+        """Record `val` read at `now`; True once it has been unchanged for still_for."""
+        if not self._has_value or val != self._value:
+            self._has_value = True
+            self._value = val
+            self._stable_until = now + self._still_for
+        return now >= self._stable_until
+
+    def next_step(self, step: float, now: float) -> float:
+        """Shorten a poll step so it does not oversleep the moment the value settles."""
+        if self._has_value:
+            return min(step, self._stable_until - now)
+        return step
+
+
 def wait_until(
     pred: Callable[[], T],
     timeout: float,
@@ -221,35 +255,25 @@ def wait_stable(
     """Poll ``read()`` until its value stays unchanged for ``still_for`` seconds."""
     if still_for < 0:
         raise ValueError(f"still_for must be non-negative, got {still_for}")
-    if timeout < 0:
-        raise ValueError(f"timeout must be non-negative, got {timeout}")
-    if poll <= 0:
-        raise ValueError(f"poll must be positive, got {poll}")
+    _check_timeout_and_poll(timeout, poll)
 
     start = clock()
     deadline = start + timeout
-    has_value = False
-    stable_val: Any = None
-    stable_until = start
+    tracker = _Stability(still_for)
     last_value: Any = None
     while True:
         now = clock()
         try:
             val = read()
         except TRANSIENT_ERRORS as exc:
-            has_value = False
+            tracker.reset()
             last_value = exc
         else:
             last_value = val
-            if not has_value or val != stable_val:
-                has_value = True
-                stable_val = val
-                stable_until = now + still_for
-            if now >= stable_until:
-                waited = max(0.0, now - start)
+            if tracker.settled(val, now):
                 if record is not None:
-                    record(what, waited, "ok")
-                return stable_val
+                    record(what, max(0.0, now - start), "ok")
+                return val
 
         if now >= deadline:
             return _finish_timeout(
@@ -263,7 +287,4 @@ def wait_stable(
                 record=record,
                 log=log,
             )
-        step = min(poll, deadline - now)
-        if has_value:
-            step = min(step, stable_until - now)
-        sleep(step)
+        sleep(tracker.next_step(min(poll, deadline - now), now))

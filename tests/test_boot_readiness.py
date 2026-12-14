@@ -265,7 +265,8 @@ def test_wait_tick_steady_waits_out_bursty_start_then_returns_early():
     # Bursty 10 UPS for first 1.0 s, then steady 60 UPS
     tick = PieceWiseTick(clock, [(1.0, 10.0), (100.0, 60.0)])
     rate = rig.wait_tick_steady(tick, alive=lambda: True, clock=clock, sleep=clock.sleep)
-    assert rate is not None and rate >= 48.0
+    assert rate is not None
+    assert rate >= 48.0
     assert 1.0 < clock.now < 2.5
     assert WAIT_LOG.summary()["rig.boot.settle"]["outcomes"]["ok"] == 1
 
