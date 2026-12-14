@@ -1082,6 +1082,51 @@ def test_insert_counts_the_cursor_and_stops_when_a_press_hands_over_two():
     assert "dropped 20/20x" in detail
 
 
+def refilling_hand(ore: int, double_at: int):
+    """A drop-key backend whose hand refills from the inventory when it runs
+    out (the game does), and whose press number `double_at` hands over two."""
+    state = dropping_state({"copper-ore": ore})
+    state.stack_size = 50
+    live, session = drop_backend(state, item="copper-ore")
+    original = session.key_up
+    presses = {"n": 0}
+
+    def key_up(keysym):
+        original(keysym)
+        if keysym == "z":
+            presses["n"] += 1
+            if presses["n"] == double_at:
+                state.use_one()
+            if state.cursor is None and state.inventory.get("copper-ore"):
+                take = min(state.inventory["copper-ore"], state.stack_size)
+                state.cursor = ("copper-ore", take)
+                state.inventory["copper-ore"] -= take
+
+    session.key_up = key_up
+    return state, live
+
+
+def carried(state, item="copper-ore"):
+    held = state.cursor[1] if state.cursor and state.cursor[0] == item else 0
+    return state.read_inventory().get(item, 0) + held
+
+
+def test_insert_counts_across_the_hand_refilling_from_the_inventory():
+    """Live x10, run-20261214-143935 m5-1128: 86 of 50 copper ore went in.
+    When the cursor stack runs out the game refills the hand from the
+    inventory, so a count off the cursor alone starts over; the count is
+    inventory plus cursor."""
+    state, live = refilling_hand(86, double_at=2)
+    detail = live.do_insert(step("insert", x=2.0, y=0.0, item="copper-ore", count=50))
+    assert carried(state) == 36
+    assert "dropped 50/50x" in detail
+    # An order larger than the stack in the hand: 60 of 86.
+    state, live = refilling_hand(86, double_at=0)
+    detail = live.do_insert(step("insert", x=2.0, y=0.0, item="copper-ore", count=60))
+    assert carried(state) == 26
+    assert "dropped 60/60x" in detail
+
+
 def test_insert_gives_up_after_bounded_rounds_and_reports_what_moved():
     state = dropping_state({"coal": 6}, lose_first=10**6)
     live, session = drop_backend(state)
