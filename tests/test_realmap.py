@@ -233,7 +233,7 @@ def test_the_hand_fed_boiler_is_topped_up_before_the_cell_works_and_m3_is_unchan
     the cell (and on research) while the boiler is the only power is now
     preceded by a `fill_to` top-up; M1-M3, which resume from checkpoints,
     keep their steps."""
-    mission = compile_real("M5", finite=True)
+    mission = compile_real("M5")
     fills = [s for s in mission.steps if s.params.get("fill_to")]
     assert fills and all(s.milestone == "M5" and s.params["item"] == "coal" for s in fills)
     assert all(s.params["fill_to"] <= 50 for s in fills)  # one coal stack: the fuel slot
@@ -257,10 +257,10 @@ def test_m5_on_the_real_map_runs_at_the_live_x10_clock_without_the_boiler_runnin
     m5-0540-wait with every machine unpowered."""
     from live.simworld import load_calibration
 
-    mission = compile_real("M5", finite=True)
+    mission = compile_real("M5")
     world = SimWorld(
         gd=GD,
-        sim_map=real_map(finite=True),
+        sim_map=real_map(),
         inventory=dict(START),
         calibration=load_calibration(),
         speed=10.0,
