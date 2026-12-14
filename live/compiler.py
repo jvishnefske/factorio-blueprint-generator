@@ -1975,11 +1975,14 @@ class Compiler:
         while came[t] is not None:
             chain.append(t)
             t = came[t]
+        # Poles of its own: the module's are already in the stock, and topping
+        # up to one (ensure_item) spent them on the wire, leaving the module
+        # short (offline, model map: m5-3050 had no pole left to place).
+        self.acquire({CELL_POLE: len(chain)})
         for tile in reversed(chain):
             if not self.sites.blocked(tile, avoid_resources=False):
                 self.sites.reserve_tiles([tile])
             self.clear_block(tile[0], tile[1], 1, 1)
-            self.ensure_item(CELL_POLE, 1)
             self.place(CELL_POLE, tile, tag="wire-pole")
 
     def machine_only(self, items: dict[str, int]) -> dict[str, int]:
@@ -2443,17 +2446,30 @@ class Compiler:
 
         The belt enters at (0, 0) flowing east; each lab has an inserter off
         it and a small pole in the gap after it; the last inserter empties the
-        belt into the chest, which is what the run watches. `tapped`: packs
-        that come from the bus through a tap side-loading the belt (made by
-        modules not belted yet).
+        belt into the chest, which is what the run watches.
+
+        `tapped`: packs made by modules not belted yet, fed from the bus. Each
+        gets a dead-end belt of its own south of the labs (rows 6 and 7, an
+        inserter and a long-handed one per lab), with a tap at its head. On
+        the red belt they jammed it: the bus never backs up, so the tap filled
+        the belt with green packs and the red ones could not get on
+        (offline, model map, m8-7281: twelve labs with green and blue, no red).
+        A dead-end belt backs up and throttles its tap instead.
         """
+        if len(tapped) > 2:
+            raise CompileError(f"a lab row has belts for two tapped packs, not {tapped}")
         ents: list[Entity] = []
+        end = 4 * count
         for i in range(count):
             bx = 4 * i
             ents.append(Entity("lab", bx + 1.5, 3.5))
             ents.append(Entity("inserter", bx + 1.5, 1.5, 0))  # picks (bx+1, 0)
             ents.append(Entity(CELL_POLE, bx + 3.5, 1.5))
-        end = 4 * count
+            if tapped:
+                ents.append(Entity(CELL_POLE, bx + 3.5, 5.5))
+                ents.append(Entity("inserter", bx + 1.5, 5.5, 8))  # picks (bx+1, 6)
+            if len(tapped) > 1:
+                ents.append(Entity("long-handed-inserter", bx + 2.5, 5.5, 8))  # (bx+2, 7)
         ents += [Entity("transport-belt", x + 0.5, 0.5, 4) for x in range(end)]
         ents.append(Entity("inserter", end + 0.5, 0.5, 12))  # picks (end-1, 0)
         ents.append(Entity(self.cfg.monitor_chest, end + 1.5, 0.5))
@@ -2466,11 +2482,13 @@ class Compiler:
             port_dir=4,
             sink=(end + 1, 0),
         )
+        for row, item in zip((6, 7), sorted(tapped), strict=False):
+            ents += [Entity("transport-belt", x + 0.5, row + 0.5, 4) for x in range(end)]
+            ents.append(Entity("inserter", -0.5, row + 0.5, 12))  # picks the chest
+            ents.append(Entity(self.cfg.monitor_chest, -1.5, row + 0.5))
+            mod.tap_chests[(-1.5, row + 0.5)] = [item]
         if tapped:
-            # Side-load at (1, 0) from the north: chest (1, -2), inserter (1, -1).
-            ents.append(Entity("inserter", 1.5, -0.5, 0))
-            ents.append(Entity(self.cfg.monitor_chest, 1.5, -1.5))
-            mod.tap_chests[(1.5, -1.5)] = sorted(tapped)
+            ents.append(Entity(CELL_POLE, -0.5, 5.5))
             self.layout_gaps.append(f"labs: {', '.join(sorted(tapped))} tapped from the bus")
         return mod
 
