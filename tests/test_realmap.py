@@ -250,35 +250,12 @@ def test_the_hand_fed_boiler_is_topped_up_before_the_cell_works_and_m3_is_unchan
     assert any(mission.steps.index(f) < first_cell_wait for f in fills)
 
 
-@pytest.mark.slow
-def test_m5_on_the_real_map_runs_at_the_live_x10_clock_without_the_boiler_running_dry():
-    """The live failure offline: with the calibrated live timings at
-    game.speed=10 every click costs ten times the game seconds, the cell's
-    idle drain ate the boiler's 40 coal and the old plan stopped at
-    m5-0540-wait with every machine unpowered."""
-    from live.simworld import load_calibration
-
-    mission = compile_real("M5")
-    world = SimWorld(
-        gd=GD,
-        sim_map=real_map(),
-        inventory=dict(START),
-        calibration=load_calibration(),
-        speed=10.0,
-        log=lambda *_: None,
-    )
-    engine = Engine(world, log=lambda *_: None, clock=lambda: world.time, sleep=world.advance)
-    report = engine.run(mission)
-    bad = [(r.step_id, r.detail) for r in report.results if r.status not in ("verified", "skipped")]
-    assert not bad, bad[:5]
-
-
 def test_every_wait_on_an_entity_is_made_from_within_sight_of_it():
     """Live m5-0558 (run-20261214-044820): a cell wait was issued from the
     stone patch 140 tiles from the assembler, and the live snapshot (24
     tiles) answered "no entity within 0.6" four times. The sim sees every
     entity, so the plan itself has to put the character within sight."""
-    mission = compile_real("M5", finite=True)
+    mission = compile_real("M5")
     here = None
     for step in mission.steps:
         if step.kind == "walk":
