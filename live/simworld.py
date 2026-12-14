@@ -725,10 +725,14 @@ class SimWorld:
         first steam plant against.
         """
         poles = [e for e in self.entities if not e.ghost and e.name in self.gd.poles]
+        # A hand-placed generator is on a network only where a pole covers it
+        # too (the game's rule for every electric entity, producers included).
         consumers = [
             e
             for e in self.entities
-            if not e.ghost and not e.connected and self.electric_consumer(e)
+            if not e.ghost
+            and not e.connected
+            and (self.electric_consumer(e) or e.name in self.gd.generators)
         ]
         if not poles or not consumers:
             return set()
@@ -1085,6 +1089,14 @@ class SimWorld:
                     ent.outputs.pop(item)
                 else:
                     ent.outputs[item] = left
+        if ent.name in self.gd.boilers:
+            # A belted boiler burns only what its inserters bring off the
+            # belt (no shared pool: m5-0753 live, a pool-fed boiler was coal
+            # nobody delivered).
+            for link in self._belt_links(ent, "draws"):
+                if link.net is not None and self._link_live(link):
+                    self._belt_fuel(ent, link, INSERTER_ITEMS_PER_SEC * dt * self.power_ratio)
+            return
         if self.is_container(ent.name) and ent.connected:
             # A tap (live/compiler.add_taps): a chest on the shared bus whose
             # inserter puts its filtered items onto a belt.
@@ -1199,8 +1211,10 @@ class SimWorld:
             if ent.name in self.gd.solar_panels:
                 free += self.gd.solar_panels[ent.name]["production"]
                 ent.status = WORKING
-            elif ent.name in self.gd.generators:
+            elif ent.name in self.gd.generators and (ent.connected or id(ent) in self._grid):
                 generators.append(ent)
+            elif ent.name in self.gd.generators:
+                ent.status = NO_POWER  # no pole takes its power anywhere
 
         nominal = sum(self.gd.generator_power(e.name) for e in generators)
         want = max(0.0, demand - free)
