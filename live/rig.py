@@ -26,13 +26,73 @@ foundation of everything else (roadmap R11).
 from __future__ import annotations
 
 import shutil
+import struct
 import time
 from pathlib import Path
 
 from live import fastmode
-from live.awaiting import timed_sleep
+from live.awaiting import WAIT_LOG, timed_sleep, wait_until
 from live.gameclock import GameClock
-from live.sensors import CharacterPose, SensorSuite, acquire_tick
+from live.sensors import CharacterPose, SensorSuite, acquire_tick, rate_band, tick_rate
+
+POST_BOOT_SETTLE_S = 8.0
+STEADY_SAMPLE_S = 0.5
+STEADY_NOMINAL_UPS = 60.0
+STEADY_MIN_FACTOR = 0.8
+
+
+def wait_tick_steady(
+    tick,
+    *,
+    speed: float = 1.0,
+    nominal_ups: float = STEADY_NOMINAL_UPS,
+    sample_s: float = STEADY_SAMPLE_S,
+    fallback_s: float = POST_BOOT_SETTLE_S,
+    alive=None,
+    clock=time.monotonic,
+    sleep=time.sleep,
+    record=WAIT_LOG,
+    log=None,
+) -> float | None:
+    """Wait until ``tick`` advances at >= 0.8x nominal UPS over ``sample_s`` wall seconds.
+
+    Replaces the fixed 8 s post-boot chunk-generation sleep while keeping
+    ``fallback_s`` as the exact worst-case upper bound. Raises ``RuntimeError``
+    immediately if ``alive`` reports that the game process has exited.
+    """
+    min_ups = STEADY_MIN_FACTOR * nominal_ups
+    _, hi_ups = rate_band(speed)
+    deadline = clock() + fallback_s
+
+    def steady() -> float | str | bool:
+        if alive is not None and not alive():
+            return "dead"
+        if tick is None:
+            return False
+        if deadline - clock() < sample_s:
+            return False
+        try:
+            rate = tick_rate(tick, sample_s=sample_s, sleep=sleep, clock=clock)
+        except struct.error as exc:
+            raise ValueError(f"tick read failed: {exc}") from exc
+        if min_ups <= rate <= hi_ups:
+            return rate
+        return False
+
+    res = wait_until(
+        steady,
+        fallback_s,
+        what="rig.boot.settle",
+        clock=clock,
+        sleep=sleep,
+        poll=0.05,
+        fallback_s=fallback_s,
+        record=record,
+        log=log,
+    )
+    if res == "dead" or (alive is not None and not alive()):
+        raise RuntimeError("factorio exited during post-boot tick settle")
+    return res
 
 
 def free_display(start: int = 95, end: int = 140) -> str:
@@ -163,10 +223,6 @@ class LiveRig:
         self.xi = XInput(self.session.display)
 
         t0 = time.monotonic()
-        timed_sleep("rig.boot.settle", 8, sleep=time.sleep)  # post-boot chunk gen is bursty
-        _phase("settle", time.monotonic() - t0)
-
-        t0 = time.monotonic()
         self.session.close_guis()
         self.state = State.attach(
             self.session,
@@ -190,12 +246,26 @@ class LiveRig:
         )
         _phase("tick acquire", time.monotonic() - t0)
 
+        # Post-boot chunk generation settles once the tick counter runs at
+        # >= 0.8x nominal UPS over 0.5 s wall time (8 s upper-bound fallback).
+        t0 = time.monotonic()
+        wait_tick_steady(
+            self.tick,
+            speed=self.speed,
+            alive=self.alive,
+            clock=time.monotonic,
+            sleep=time.sleep,
+            log=self.log,
+        )
+        _phase("settle", time.monotonic() - t0)
+
         self.state.tick = self.tick
         self.suite = SensorSuite(
             self.session, self.tick, self.pose, self.state, log=self.log, speed=self.speed
         )
         # The scan reads the first of ~140 mirrors, and that one may be a
-        # short-lived copy: settle on the group that is still counting.
+        # short-lived copy: wait for short-lived copies to die, then promote.
+        # Kept instrumented-only: mirror lifetime cannot be observed without a live run.
         t0 = time.monotonic()
         timed_sleep("rig.boot.mirror_settle", 2.0, sleep=time.sleep)
         self.suite.promote_mirror()

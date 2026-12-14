@@ -149,6 +149,7 @@ def test_rig_boot_logs_all_boot_phases(tmp_path, monkeypatch):
             self.display = display
             self.fbdir = fbdir
             self.boot_timings = {}
+            self.game = type("FakeProc", (), {"poll": staticmethod(lambda: None)})()
 
         def start(self):
             now[0] += 0.4
@@ -196,7 +197,7 @@ def test_rig_boot_logs_all_boot_phases(tmp_path, monkeypatch):
         ups = 60.0
 
         def read(self):
-            return 1000
+            return 1000 + int(now[0] * 60)
 
     class FakeSuite:
         def __init__(self, *a, **kw):
@@ -259,5 +260,6 @@ def test_rig_boot_logs_all_boot_phases(tmp_path, monkeypatch):
         )
         assert phase in lr.boot_timings
 
-    assert WAIT_LOG.summary()["rig.boot.settle"]["total"] == pytest.approx(8.0)
+    assert WAIT_LOG.summary()["rig.boot.settle"]["total"] == pytest.approx(0.5)
+    assert WAIT_LOG.summary()["rig.boot.settle"]["outcomes"]["ok"] == 1
     assert WAIT_LOG.summary()["rig.boot.mirror_settle"]["total"] == pytest.approx(2.0)
