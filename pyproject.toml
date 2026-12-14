@@ -51,6 +51,11 @@ source = [
     "live.runstats",
     "live.buildorder",
     "live.bench_planner",
+    "live.netproto",
+    "live.netproto_names",
+    "live.netclient",
+    "live.udpproxy",
+    "live.servermem",
 ]
 
 [tool.coverage.report]

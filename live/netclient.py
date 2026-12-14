@@ -1,0 +1,485 @@
+"""A Factorio multiplayer client without the game: native protocol, no simulation.
+
+Spike for the "headless bot" route (live/PROTOCOL.md section 0): joins a server
+over UDP the way the real client does (handshake, map download, the join state
+machine), then keeps the connection alive with one heartbeat per tick carrying
+empty tick closures, and can put InputActions (StartWalking, ...) into a
+closure. It never simulates the game, so it never checks the server's CRCs: in
+Factorio 2.0.77 desync detection is client-side (the server only sends
+CheckCRCHeuristic actions; see PROTOCOL.md), which is what makes this work.
+
+State is not read from the network: read the server process's memory
+(live/servermem.py) instead.
+
+Usage (spike):
+
+    python -m live.netclient --server 127.0.0.1:34197 --stay 300 --walk east:1.0
+"""
+
+from __future__ import annotations
+
+import argparse
+import random
+import selectors
+import socket
+import threading
+import time
+import zlib
+from collections import deque
+from dataclasses import dataclass, field
+
+from live import netproto as P
+
+#: Values a real 2.0.77 client with base + space-age + quality + elevated-rails sends
+#: in ConnectionRequestReplyConfirm (captured, tests/fixtures/netcap-handshake.fcap).
+CORE_CHECKSUM = 0xF99EB575
+PROTOTYPE_CHECKSUM = 0xC472F368
+MODS = [
+    P.ModID(b"base", (2, 0, 77), 0x70059C86),
+    P.ModID(b"elevated-rails", (2, 0, 77), 0x04317902),
+    P.ModID(b"quality", (2, 0, 77), 0x441A8746),
+    P.ModID(b"space-age", (2, 0, 77), 0x5A0AE76B),
+]
+EMPTY_STARTUP_SETTINGS = bytes([5, 0, 0, 0, 0, 0])  # PropertyTree: empty dictionary
+
+TICK_SECONDS = 1 / 60
+MAX_OUTSTANDING_BLOCKS = 64
+BLOCK_RETRY_S = 0.3
+
+
+class JoinError(RuntimeError):
+    pass
+
+
+@dataclass
+class Stats:
+    s2c_heartbeats: int = 0
+    c2s_heartbeats: int = 0
+    resent_on_request: int = 0
+    skipped_closures: int = 0
+    crc_actions_seen: int = 0
+    closures_sent: int = 0
+    echoed_actions: list = field(default_factory=list)
+    states: list = field(default_factory=list)
+
+
+class NetClient:
+    def __init__(self, server: tuple[str, int], username: str = "netbot", log=print):
+        self.server = server
+        self.username = username.encode()
+        self.log = log
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.connect(server)
+        self.sel = selectors.DefaultSelector()
+        self.sel.register(self.sock, selectors.EVENT_READ)
+        self.stats = Stats()
+        # set by the handshake
+        self.peer_id: int | None = None
+        self.accept: P.ConnectionAcceptOrDeny | None = None
+        self.seq = 0
+        # heartbeat bookkeeping
+        self.sent: dict[int, bytes] = {}
+        self.sent_order: deque[int] = deque()
+        self.server_seq_next = 0  # next server heartbeat sequence number to process
+        self.server_pending: dict[int, P.Heartbeat] = {}
+        self.server_gap_since: float | None = None
+        self.last_server_tick: int | None = None  # newest server tick closure processed
+        self.sync_out: list[P.SyncAction] = []
+        self.requests_out: list[int] = []
+        # game join
+        self.client_state = P.CLIENT_STATE["Ready"]
+        self.map_ready: P.MapReady | None = None
+        self.blocks: dict[int, bytes] = {}
+        self.block_asked: dict[int, float] = {}
+        self.map_bytes: bytes | None = None
+        self.map_crc_matches: list[str] = []
+        self.start_tick: int | None = None
+        self.next_closure_tick: int | None = None
+        self.latency = 4
+        self.pending_actions: list[P.InputAction] = []
+        self.sent_actions: list[tuple[int, P.InputAction]] = []
+        self.disconnected_reason: str | None = None
+        self.confirm_skip = False
+        self.trace: deque = deque(maxlen=400)
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self.server_peer_disconnects: list[int] = []
+
+    # -- low level -------------------------------------------------------------
+
+    def _send(self, header: P.Header, body) -> bytes:
+        header.random_bit = random.random() < 0.5
+        data = P.encode(P.Datagram(header, body))
+        self.sock.send(data)
+        return data
+
+    def _recv(self, timeout: float) -> list[P.Datagram]:
+        out = []
+        deadline = time.monotonic() + timeout
+        while True:
+            left = deadline - time.monotonic()
+            if not self.sel.select(timeout=max(0.0, left)):
+                break
+            while True:
+                try:
+                    data = self.sock.recv(65535, socket.MSG_DONTWAIT)
+                except BlockingIOError:
+                    break
+                except ConnectionRefusedError:
+                    raise JoinError("server port closed (ICMP refused)") from None
+                try:
+                    out.append(P.decode(data))
+                except P.ProtocolError as e:
+                    self.log(f"[net] undecodable datagram ({e}): {data[:48].hex()}")
+            if out or left <= 0:
+                break
+        return out
+
+    # -- handshake ---------------------------------------------------------------
+
+    def handshake(self, timeout: float = 10.0) -> P.ConnectionAcceptOrDeny:
+        req_id = random.getrandbits(32)
+        deadline = time.monotonic() + timeout
+        reply = None
+        while reply is None:
+            if time.monotonic() > deadline:
+                raise JoinError("no ConnectionRequestReply")
+            self._send(
+                P.Header(P.CONNECTION_REQUEST, msg_id=0),
+                P.ConnectionRequest(P.GAME_VERSION, req_id),
+            )
+            for d in self._recv(0.5):
+                if (
+                    isinstance(d.body, P.ConnectionRequestReply)
+                    and d.body.client_request_id == req_id
+                ):
+                    reply = d.body
+        self.log(
+            f"[net] reply: server version {reply.version} "
+            f"server_request_id={reply.server_request_id:#x}"
+        )
+        confirm = P.ConnectionRequestReplyConfirm(
+            req_id,
+            reply.server_request_id,
+            random.getrandbits(32),
+            self.username,
+            b"",
+            b"",
+            b"",
+            CORE_CHECKSUM,
+            PROTOTYPE_CHECKSUM,
+            MODS,
+            EMPTY_STARTUP_SETTINGS,
+        )
+        accept = None
+        while accept is None:
+            if time.monotonic() > deadline:
+                raise JoinError("no ConnectionAcceptOrDeny")
+            self._send(P.Header(P.CONNECTION_REQUEST_REPLY_CONFIRM, msg_id=1), confirm)
+            for d in self._recv(0.5):
+                if isinstance(d.body, P.ConnectionAcceptOrDeny):
+                    accept = d.body
+                elif isinstance(d.body, P.Heartbeat):
+                    self._on_server_heartbeat(d.body)  # may arrive before the accept
+        if accept.status != 0:
+            raise JoinError(f"connection denied, status {accept.status}")
+        self.accept = accept
+        self.peer_id = accept.peer_id
+        self.seq = accept.client_first_sequence_number
+        self.server_seq_next = accept.first_sequence_number
+        self.log(
+            f"[net] accepted: peer {self.peer_id}, server seq {self.server_seq_next}, "
+            f"client seq {self.seq}, server name {accept.server_name!r}"
+        )
+        return accept
+
+    # -- heartbeats ----------------------------------------------------------------
+
+    def _on_server_heartbeat(self, hb: P.Heartbeat) -> None:
+        self.stats.s2c_heartbeats += 1
+        if hb.sequence < self.server_seq_next:
+            # A duplicate (e.g. a resend we asked for). Its request list is stale:
+            # honouring it would resend old closures, which the server rejects
+            # ("Received wrong tick closure (old) instead of (expected)").
+            return
+        self.server_pending[hb.sequence] = hb
+        while self.server_seq_next in self.server_pending:
+            self._process(self.server_pending.pop(self.server_seq_next))
+            self.server_seq_next += 1
+        if self.server_pending:
+            self.server_gap_since = self.server_gap_since or time.monotonic()
+            if time.monotonic() - self.server_gap_since > 0.05:
+                missing = [
+                    s
+                    for s in range(self.server_seq_next, max(self.server_pending))
+                    if s not in self.server_pending
+                ]
+                self.requests_out = missing[:32]
+                self._trace("request", self.requests_out[:4])
+        else:
+            self.server_gap_since = None
+            self.requests_out = []
+
+    def _process(self, hb: P.Heartbeat) -> None:
+        for q in hb.requests:
+            if q in self.sent:
+                self.sock.send(self.sent[q])
+                self.stats.resent_on_request += 1
+                self._trace("resend", q)
+        for c in hb.closures:
+            self.last_server_tick = (
+                c.tick if self.last_server_tick is None else max(self.last_server_tick, c.tick)
+            )
+            for a in c.actions:
+                if a.type in (P.ACTION["CheckCRCHeuristic"], P.ACTION["CheckCRC"]):
+                    self.stats.crc_actions_seen += 1
+                elif a.player != P.SERVER_PLAYER:
+                    self.stats.echoed_actions.append((c.tick, a.player, a.name, a.data))
+        for s in hb.sync_actions:
+            self._on_sync(s)
+
+    def _on_sync(self, s: P.SyncAction) -> None:
+        name = s.name
+        if name == "MapReadyForDownload" and s.peer == self.peer_id:
+            self.map_ready = s.data[0]
+            self.log(
+                f"[net] map ready: {self.map_ready.size}+{self.map_ready.aux_size} bytes, "
+                f"{self.map_ready.blocks} blocks, crc {self.map_ready.crc:#x}, "
+                f"tick {self.map_ready.tick}"
+            )
+            self._set_state("ConnectedDownloadingMap")
+        elif name == "ClientShouldStartSendingTickClosures" and s.peer == self.peer_id:
+            self.start_tick = s.data[0]
+            self.next_closure_tick = self.start_tick
+            self.log(f"[net] start sending tick closures at {self.start_tick}")
+            self._set_state("InGame")
+        elif name == "SkippedTickClosure":
+            # The server ran a tick without our closure (it came late). The real client
+            # keeps its closure sequence and confirms with the first tick it will send
+            # after the current heartbeat (capture: skip 2768 -> closure 2771 + confirm 2772).
+            self.stats.skipped_closures += 1
+            self.confirm_skip = True
+            self._trace("skipped", s.data, s.peer)
+        elif name == "ChangeLatency":
+            # Latency (ticks our closures run ahead) changed. On an increase by n the
+            # real client skips n closure ticks and says so: IncreasedLatencyConfirm(first
+            # skipped tick, n); the server then expects the next closure at tick + n
+            # (capture: ChangeLatency 4->5, confirm (3003, 1), next closure 3004).
+            new = s.data[0]
+            self._trace("latency", self.latency, new)
+            if new > self.latency and self.next_closure_tick is not None:
+                n = new - self.latency
+                self.sync_out.append(
+                    P.SyncAction(P.SYNC["IncreasedLatencyConfirm"], (self.next_closure_tick, n))
+                )
+                self.next_closure_tick += n
+            self.latency = new
+        elif name == "PeerDisconnect":
+            self.server_peer_disconnects.append(s.peer)
+            if s.peer == self.peer_id:
+                self.disconnected_reason = f"server dropped us (reason {s.data[0]})"
+                self.log(f"[net] {self.disconnected_reason}")
+
+    def _trace(self, what: str, *data) -> None:
+        self.trace.append((round(time.monotonic(), 3), what, *data))
+
+    def _set_state(self, name: str) -> None:
+        self.client_state = P.CLIENT_STATE[name]
+        self.stats.states.append((time.monotonic(), name))
+        self.sync_out.append(P.SyncAction(P.SYNC["ClientChangedState"], (self.client_state,)))
+
+    def _send_heartbeat(self) -> None:
+        hb = P.Heartbeat(s2c=False, sequence=self.seq)
+        if self.next_closure_tick is not None and self.last_server_tick is not None:
+            target = self.last_server_tick + self.latency + 1
+            while self.next_closure_tick <= target:
+                tc = P.TickClosure(self.next_closure_tick)
+                if self.pending_actions:
+                    tc.actions = sorted(self.pending_actions, key=lambda a: a.player)
+                    self.sent_actions.extend((tc.tick, a) for a in tc.actions)
+                    self.pending_actions = []
+                hb.closures.append(tc)
+                self.next_closure_tick += 1
+                self.stats.closures_sent += 1
+        hb.next_server_tick = (self.last_server_tick or 0) + 1
+        if self.confirm_skip and self.next_closure_tick is not None:
+            self.sync_out.append(
+                P.SyncAction(P.SYNC["SkippedTickClosureConfirm"], (self.next_closure_tick,))
+            )
+            self.confirm_skip = False
+        hb.sync_actions, self.sync_out = self.sync_out, []
+        hb.requests = list(self.requests_out)
+        data = self._send(P.Header(P.C2S_HEARTBEAT), hb)
+        if hb.closures or hb.sync_actions:
+            self._trace(
+                "send",
+                self.seq,
+                [c.tick for c in hb.closures][:3],
+                len(hb.closures),
+                [a.name for a in hb.sync_actions],
+            )
+        self.sent[self.seq] = data
+        self.sent_order.append(self.seq)
+        while len(self.sent_order) > 600:
+            self.sent.pop(self.sent_order.popleft(), None)
+        self.seq = (self.seq + 1) & 0xFFFFFFFF
+        self.stats.c2s_heartbeats += 1
+
+    # -- map download ----------------------------------------------------------------
+
+    def _pump_download(self) -> None:
+        m = self.map_ready
+        if m is None or self.map_bytes is not None:
+            return
+        now = time.monotonic()
+        outstanding = [b for b, t in self.block_asked.items() if b not in self.blocks]
+        for b in outstanding:
+            if now - self.block_asked[b] > BLOCK_RETRY_S:
+                self.block_asked[b] = now
+                self._send(P.Header(P.TRANSFER_BLOCK_REQUEST), P.TransferBlockRequest(b))
+        nxt = len(self.block_asked)
+        while nxt < m.blocks and len(outstanding) < MAX_OUTSTANDING_BLOCKS:
+            self.block_asked[nxt] = now
+            self._send(P.Header(P.TRANSFER_BLOCK_REQUEST), P.TransferBlockRequest(nxt))
+            outstanding.append(nxt)
+            nxt += 1
+        if len(self.blocks) == m.blocks:
+            data = b"".join(self.blocks[i] for i in range(m.blocks))[: m.size + m.aux_size]
+            self.map_bytes = data
+            crc = zlib.crc32(data[: m.size])
+            variants = {
+                "map": crc,
+                "map+aux": zlib.crc32(data),
+                "aux+map": zlib.crc32(data[m.size :] + data[: m.size]),
+                "aux": zlib.crc32(data[m.size :]),
+            }
+            hit = [k for k, v in variants.items() if v == m.crc]
+            self.map_crc_matches = hit
+            tried = {k: hex(v) for k, v in variants.items()}
+            self.log(
+                f"[net] map downloaded: {len(data)} bytes; announced crc {m.crc:#x} "
+                f"matches crc32 of {hit or f'none of {tried}'}"
+            )
+            # The real client now loads the map and simulates to catch up. We do neither:
+            # report the same state transitions and finish at once.
+            for st in (
+                "ConnectedLoadingMap",
+                "TryingToCatchUp",
+                "WaitingForCommandToStartSendingTickClosures",
+            ):
+                self._set_state(st)
+
+    # -- public loop -----------------------------------------------------------------
+
+    def join(self, timeout: float = 60.0) -> None:
+        if self.accept is None:
+            self.handshake()
+        self._set_state("ConnectedWaitingForMap")
+        deadline = time.monotonic() + timeout
+        while self.client_state != P.CLIENT_STATE["InGame"]:
+            if time.monotonic() > deadline:
+                raise JoinError(f"join timed out in state {P.CLIENT_STATES[self.client_state]}")
+            self.step()
+
+    def step(self, duration: float = TICK_SECONDS) -> None:
+        """One heartbeat period: receive, download, send one heartbeat."""
+        end = time.monotonic() + duration
+        while True:
+            left = end - time.monotonic()
+            for d in self._recv(max(0.0, min(left, 0.005))):
+                if isinstance(d.body, P.Heartbeat):
+                    self._on_server_heartbeat(d.body)
+                elif isinstance(d.body, P.TransferBlock):
+                    if d.body.block not in self.blocks:
+                        self.blocks[d.body.block] = d.body.data
+                    self._pump_download()
+            self._pump_download()
+            if time.monotonic() >= end:
+                break
+        self._send_heartbeat()
+
+    def run_for(self, seconds: float) -> None:
+        end = time.monotonic() + seconds
+        next_beat = time.monotonic()
+        while time.monotonic() < end and self.disconnected_reason is None:
+            next_beat += TICK_SECONDS
+            self.step(max(0.0, next_beat - time.monotonic()))
+
+    def start_background(self) -> None:
+        """Keep heartbeating on a thread, so the caller may block (memory scans...)."""
+        if self._thread is not None:
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._background, name="netclient", daemon=True)
+        self._thread.start()
+
+    def stop_background(self) -> None:
+        if self._thread is None:
+            return
+        self._stop.set()
+        self._thread.join(timeout=5)
+        self._thread = None
+
+    def _background(self) -> None:
+        next_beat = time.monotonic()
+        while not self._stop.is_set() and self.disconnected_reason is None:
+            next_beat = max(next_beat + TICK_SECONDS, time.monotonic() - 0.1)
+            with self._lock:
+                self.step(max(0.0, next_beat - time.monotonic()))
+
+    def act(self, action_type: int, data: tuple = ()) -> None:
+        """Queue an InputAction for our player; it rides in the next tick closure."""
+        with self._lock:
+            player = self._player_index()
+            self.pending_actions.append(P.InputAction(action_type, player, data))
+
+    def _player_index(self) -> int:
+        # PlayerJoinGame (echoed by the server) carries our player index; default 0.
+        for _tick, _player, name, data in self.stats.echoed_actions:
+            if name == "PlayerJoinGame" and data and data[0] == self.peer_id:
+                return data[1]
+        return 0
+
+    def leave(self) -> None:
+        self.sync_out.append(P.SyncAction(P.SYNC["PeerDisconnect"], (0,)))
+        self._set_state("DisconnectScheduled")
+        self._send_heartbeat()
+        for _ in range(5):
+            self._send(
+                P.Header(P.REQUEST_FOR_HEARTBEAT_WHEN_DISCONNECTING),
+                P.RequestForHeartbeatWhenDisconnecting(self.seq, [self.server_seq_next]),
+            )
+            self._recv(0.03)
+        self.sock.close()
+
+
+WALK_DIRS = {"east": (1.0, 0.0), "west": (-1.0, 0.0), "south": (0.0, 1.0), "north": (0.0, -1.0)}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--server", required=True)
+    ap.add_argument("--name", default="netbot")
+    ap.add_argument("--stay", type=float, default=10.0, help="seconds to idle after joining")
+    ap.add_argument("--walk", default=None, help="direction:seconds, e.g. east:1.0")
+    args = ap.parse_args(argv)
+    host, _, port = args.server.rpartition(":")
+    c = NetClient((host, int(port)), args.name)
+    c.join()
+    c.run_for(args.stay)
+    if args.walk:
+        d, secs = args.walk.split(":")
+        c.act(P.ACTION["StartWalking"], WALK_DIRS[d])
+        c.run_for(float(secs))
+        c.act(P.ACTION["StopWalking"])
+        c.run_for(1.0)
+    print(c.stats)
+    c.leave()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
