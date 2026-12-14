@@ -49,7 +49,9 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
       next: m5-1037 live, sim fuel-slot cap (model m5-0873 furnace overfuel);
       iter 11: m5-1037 verified live, sim fuel-slot cap + compiler fill_to (model M5 5174/5174), drop key
       counted in memory (m5-1097/1128/1096), m5-1105 verified live, PR #33, live 1550/5941;
-      next: m5-1551-recipe (picker clicks its first result: burner-inserter for inserter)]
+      next: m5-1551-recipe (picker clicks its first result: burner-inserter for inserter);
+      iter 12: m5-1551 picker slot + m5-1653 picker spelling fixed and verified live, PR #35, live 2818/5941;
+      next: m5-2819-wait, the bus chest is a sim-only connected pool nothing feeds live (C3c work)]
       memory reads of assembler contents) and record which are real.
 - [ ] C5 M6 (green science, growing mining/smelting) the same way, from the M5 checkpoint.
 - [ ] C6 M7 (oil) and M8 (blue science) as far as the time allows: pipes/fluids layout is the next router.
@@ -104,6 +106,33 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
             neural policy reached unless the live report lists it.
       Rule fallback (the compiler's mission) takes over if the policy stalls (C8 step 2 detector fires) and the neural
       episode is rolled back. The bot's default path stays numpy-only; torch is for offline training tools only.
+- [ ] C12 CHEAP TRANSFERS: SPEND LESS TIME PER INSERT (owner: "the bot should know how to control right click to place half of a
+      resource rather than repeated clicking", then "dont micro optimize number of insertions. more important to not spend time").
+      THE METRIC IS WALL SECONDS PER INSERT STEP, NOT PRESS COUNT. Insert steps are 25% of step time (171 steps, 53 s mean in
+      run-20261214-124344). Exact counts are NOT worth time: do_insert presses Z once per item and re-reads memory after every press
+      (_drop/_carried), which is where the seconds go. Where a little more or less is harmless (coal, ore, plates, circuits for the
+      next craft, fuel: anything the plan tops up or that has no cap that matters), a half-stack or whole-stack transfer in one or two
+      presses beats an exact count in forty. Rules:
+      (1) MEASURE FIRST, briefly (on a SAVE COPY, never ~/.factorio/saves): what does ctrl+RIGHT-click do with a stack held, in the world
+      view and in an open entity GUI (expected: moves half the stack; round-up rule and where the rest goes unknown; the module
+      header of live/actions.py says plain one-item-per-right-click did nothing in the world)? Does shift+right/right-click on a
+      stack with an empty cursor pick half? One small probe table in live/HALF.md (S = 1,2,5,11,50,51,100; furnace, assembler,
+      chest, boiler); stop as soon as the rule is clear. Also break down WHERE the 53 s of a typical insert step go (walk,
+      aim, hold, each press, each read-back, each sleep) from the journal/WaitLog timings, so the work targets the real cost.
+      (2) TOLERANCE, NOT EXACTNESS: each insert gets a tolerance from the compiler (default: any amount in [want, want + slack] is
+      fine for fuel/ore/plates, slack = min(want, stack size/2); exact only where the plan says so: e.g. a recipe that needs
+      exactly N and has no top-up, or a machine whose cap makes extra items block the next step). do_insert picks the cheapest
+      sequence that lands inside the tolerance: whole stack (ctrl+left) if it fits, else half (ctrl+right) once or twice, else Z
+      presses for a small remainder only if the tolerance demands it. NO exhaustive planner, no minimising press counts: a
+      greedy rule of a few lines is enough.
+      (3) NO READ-BACK AFTER EVERY PRESS where the tolerance allows: one read after the sequence, and a corrective sequence only
+      if the result is outside the tolerance. Keep the per-press read-back for the exact cases.
+      (4) FLAG `--cheap-inserts on|off` (default off until the live win); the sim models the measured rule and the tolerance so sim
+      and live agree; the run report records seconds per insert step and presses per step.
+      (5) LIVE: M3->M5 at x10 from a checkpoint, same mission as run-20261214-124344: verified steps equal, recoveries not up,
+      mean insert-step seconds compared to 53 s (report the number even if it is bad). Default to on only after a live win, and say
+      plainly if ctrl+right does nothing in this build (then the saving comes from the tolerance and fewer read-backs alone).
+      Use the same idea for `take` only if the probe shows it helps; do not generalise further.
 - [ ] C10 ROUTE-AWARE STEP ORDER (owner, after seeing the robot do very suboptimal things; PRIORITY: do this next, before
       C9, once the C4 live blocker in hand is resolved or parked). Evidence from run-20261214-124344 (1041 steps;
       analysis script ~/.hermes/cache/scratch/agy-eval/analyze_run.py RUN): 283 walks = ~11,700 tiles straight line;
@@ -407,3 +436,26 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
   supervisor accepted m5-1101 (19/20 gears) on "state holds on re-observation" and ignored the item_delta shortfall.
   UNVERIFIED: local slow suite (timed out at 3500 s sharing the host with the game; CI runs it); real-map M5 sim
   not rerun; the m5-1551 picker frame was not captured (frames 49:02-49:04 show only the machine tooltip).
+- 2026-12-14 iter 12, C4 (not done; 2 causes fixed, both verified live). PR
+  https://github.com/jvishnefske/factorio-blueprint-generator/pull/35 (branch campaign/c4-picker-slot = `campaign`,
+  stacked on #31-#33). Commits: 070b6eb (picker slot: the compiler names it per machine via
+  craftsearch.picker_unlocked/result_slot, actions click RECIPE_PICKER_SLOT + 30 px per column (measured from
+  run-20261214-151557 48:58: x 505/535/565), the sim sets what sits at the clicked slot), b26d806 (craftsearch.query
+  types the English name: "long handed inserter" showed "Nothing found", run-20261214-164200 9:31; whole-text match
+  model), d57cb80 + wording (PROGRESS). 6 new tests, each fails on the old code. Fast suite 1638 passed, cov 95.40%,
+  ruff clean (2 test_perf failures = no matplotlib in the local devshell). Real-map finite M5 sim passes.
+  Live, x10 NOT pristine: run-20261214-164200 from new checkpoint M3-run-20261214-151557 (cut from autosave, 1550):
+  m5-1551 verified first try, 1652/5941, stopped at m5-1653. run-20261214-165427 from M3-run-20261214-164200 (1652):
+  m5-1653 verified first try, **2818/5941 verified, 1 recovery**, stopped by hand at m5-2819-wait. New checkpoint
+  M3-run-20261214-165427 (2818 kept).
+  NEXT BLOCKER: m5-2819-wait (chest (-30.5,-41.5) iron-plate 0<24 for 1800 s). Compiler.bus_chest places a
+  `connected=True` filtered wooden chest (m5-0400). SimWorld._bus_window fills connected containers from the shared
+  pool ("Live, each filter is one filtered inserter off the bus"), but nothing is ever placed within 6 tiles of it, so
+  live it holds only the 100 hand-inserted coal. ~60 M5 takes read it. Fix in the compiler: real filtered inserters
+  fed from the plate belts (beltnet), or take from the smelter output instead. The sim must not fill a connected chest
+  nothing feeds. Resume from checkpoints/M3-run-20261214-165427 (note: a compiler change to m5-0400's area changes
+  earlier steps, so check prepare_resume; may need M3-run-20261214-122215).
+  ALSO: m5-1659's attempt 1 was lost to an autosave freeze (the click opened no GUI; the retry passed).
+  test_m5_automates_red_science (model M5) fails its 4 h bound at 14442 s, identical on the parent commit.
+  UNVERIFIED: local slow M10 sim (stopped to keep the host quiet; CI runs it); picker picks other than
+  inserter/long-handed/small-electric-pole live (model M10 has light-oil-cracking (1,0), sulfur (0,1)).
