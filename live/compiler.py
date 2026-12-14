@@ -191,6 +191,63 @@ class SiteBook:
             raise CompileError(f"only {len(out)}/{count} {drill} sites fit on the {resource} patch")
         return out
 
+    def drill_column(
+        self,
+        gd: GameData,
+        resource: str,
+        drill: str,
+        count: int,
+        near: tuple[float, float],
+    ) -> tuple[int, int]:
+        """The top-left tile of a column of `count` drills facing east onto
+        one collector belt, nearest `near` first, and reserve it.
+
+        Drill k stands at (x0, y0 + 3k) with its whole footprint on the patch;
+        the collector runs south down column x0 + 3 from y0 + 1 to one tile
+        past the last drill's output (where the onward belt starts), and the
+        drills' poles stand in column x0 - 1 beside each drill's middle row.
+        """
+        w, h = gd.entity_size(drill)
+        if (w, h) != (3, 3):
+            raise CompileError(f"a drill column wants 3x3 drills, not {drill}")
+        patch = self.terrain.patch(resource)
+        if not patch:
+            raise CompileError(f"no {resource} on this map")
+        patch_set = set(patch)
+        last = 3 * (count - 1) + 2  # collector rows y0+1 .. y0+last
+
+        def free(t: tuple[int, int]) -> bool:
+            return t not in self.reserved and t not in self.terrain.water
+
+        for x0, y0 in sorted(
+            patch, key=lambda t: ((t[0] - near[0]) ** 2 + (t[1] - near[1]) ** 2, t)
+        ):
+            drills = [(x0 + i, y0 + j) for i in range(3) for j in range(3 * count)]
+            belt = [(x0 + 3, y0 + j) for j in range(1, last + 1)]
+            poles = [(x0 - 1, y0 + 3 * k + 1) for k in range(count)]
+            if not all(t in patch_set and free(t) for t in drills):
+                continue
+            if not all(free(t) for t in belt + poles):
+                continue
+            self.reserve_tiles(drills + belt + poles)
+            return (x0, y0)
+        raise CompileError(f"no column of {count} {drill} fits on the {resource} patch")
+
+
+def _median(points: list[tuple[float, float]], rounds: int = 50) -> tuple[float, float]:
+    """The point with the least summed distance to `points` (Weiszfeld)."""
+    x = sum(p[0] for p in points) / len(points)
+    y = sum(p[1] for p in points) / len(points)
+    for _ in range(rounds):
+        wx = wy = wsum = 0.0
+        for px, py in points:
+            d = math.hypot(px - x, py - y)
+            if d < 1e-6:
+                return (px, py)
+            wx, wy, wsum = wx + px / d, wy + py / d, wsum + 1.0 / d
+        x, y = wx / wsum, wy / wsum
+    return (x, y)
+
 
 def _ring(cx: int, cy: int, radius: int) -> list[tuple[int, int]]:
     if radius == 0:
@@ -2509,6 +2566,14 @@ class Compiler:
         ox, oy = src.origin
         sx, sy = STEP_OF[src.port_dir]
         start = (src.out_port[0] + ox + sx, src.out_port[1] + oy + sy)
+        return self.route_into(start, dst, item, src.name)
+
+    def route_into(
+        self, start: tuple[int, int], dst: Module, item: str, src_name: str
+    ) -> list[Entity]:
+        """Lay a belt from the free tile `start` into `dst`'s input port for `item`."""
+        if item not in dst.in_ports:
+            raise CompileError(f"no belt port on {dst.name} for {item}")
         hx, hy = dst.in_ports[item]
         dx, dy = STEP_OF[dst.port_dir]
         goal = (hx + dst.origin[0] - dx, hy + dst.origin[1] - dy)
@@ -2519,7 +2584,7 @@ class Compiler:
         try:
             pieces = beltroute.route_belt(start, goal, blocked, end_dir=dst.port_dir)
         except beltroute.RouteError as exc:
-            raise CompileError(f"belt {src.name} -> {dst.name} ({item}): {exc}") from exc
+            raise CompileError(f"belt {src_name} -> {dst.name} ({item}): {exc}") from exc
         tiles = sorted(beltroute.belt_tiles(pieces))
         self.sites.reserve_tiles([t for t in tiles if not self.sites.blocked(t, False)])
         counts: dict[str, int] = {}
@@ -2539,7 +2604,7 @@ class Compiler:
             )
         self.routes.append(
             {
-                "from": src.name,
+                "from": src_name,
                 "to": dst.name,
                 "item": item,
                 "start": start,
@@ -2548,6 +2613,45 @@ class Compiler:
             }
         )
         return pieces
+
+    def belted_feed(self, resource: str, count: int, dst: Module, item: str) -> None:
+        """Electric drills on `resource` belted into `dst`'s `item` port.
+
+        A column of drills (Sites.drill_column) nearest the port drops onto
+        one collector, which a routed belt carries into the lane head; the
+        drills' poles are chained to the plant. These drills feed only `dst`:
+        they are not bus mining capacity.
+        """
+        drill = "electric-mining-drill"
+        hx, hy = dst.in_ports[item]
+        port = (hx + dst.origin[0], hy + dst.origin[1])
+        x0, y0 = self.sites.drill_column(self.gd, resource, drill, count, near=port)
+        last = 3 * (count - 1) + 1
+        self.acquire(
+            {
+                self.gd.entities[drill].item: count,
+                "transport-belt": last,
+                CELL_POLE: count,
+            }
+        )
+        self.extra_watts += count * self.gd.drills[drill]["energy_usage"]
+        tag = f"feed-{resource}"
+        for k in range(count):
+            self.clear_block(x0, y0 + 3 * k, 3, 3)
+            self.place(drill, (x0, y0 + 3 * k), direction=4, belted=True, tag=tag)
+        for j in range(1, last + 1):
+            self.clear_block(x0 + 3, y0 + j, 1, 1)
+            self.place("transport-belt", (x0 + 3, y0 + j), direction=8, belted=True, tag=tag)
+        # The column's poles reach each other; one chain to the plant (to the
+        # nearest of them) powers them all, as in _place_module.
+        pole_tiles = [(x0 - 1, y0 + 3 * k + 1) for k in range(count)]
+        start = (x0 + 3, y0 + last + 1)
+        self._wire_chain([(t[0] + 0.5, t[1] + 0.5) for t in pole_tiles], avoid={*pole_tiles, start})
+        for t in pole_tiles:
+            self.clear_block(t[0], t[1], 1, 1)
+            self.place(CELL_POLE, t, belted=True, tag=tag)
+        self.route_into(start, dst, item, f"drills-{resource}")
+        self.notes.append(f"{dst.name}: {count}x {drill} on {resource} belted into its {item} lane")
 
     def recipe_limit(self, mod: Module, recipe: str) -> dict[str, int] | None:
         """The output limit a machine of `mod` on `recipe` gets, if any."""
@@ -2979,25 +3083,32 @@ class Compiler:
         )
         smelters = self.smeltery(plan)
         belted = self.cfg.belt_logistics and red.out_port is not None
+        feeders: dict[str, Module] = {}
+        feed_watts = 0.0
         if belted:
-            self.add_taps(red, sorted(red.in_ports))
+            feeders = self.red_feeders(red)
+            self.add_taps(red, sorted(set(red.in_ports) - set(feeders)))
+            feed_watts = self.feed_watts(feeders)
             later = {
                 p for entry in plan.order for p in self.gd.techs[entry.tech].packs if p != pack
             }
             labs = self.lab_row(self.cfg.labs, pack, sorted(later))
         else:
             labs = self.module_from_lines("labs", [(None, "lab", self.cfg.labs)])
-        watts = self.power_for([red, labs, *smelters], extra_watts=1.0e6)
+        load = [red, labs, *smelters, *feeders.values()]
+        watts = self.power_for(load, extra_watts=1.0e6 + feed_watts)
 
         self.mining_module(FUEL, 1.0 + watts / 4.0e6, drill="burner-mining-drill")
         # The plant grows before the electric drills go down: wired load on
         # the first, hand-fuelled boiler alone drains it, and the assembler
         # cell (the hand-craft limit) hangs off the same network.
-        self.power_module(self.power_for([red, labs, *smelters], extra_watts=1.0e6))
+        self.power_module(self.power_for(load, extra_watts=1.0e6 + feed_watts))
         self.supply_ore(smelters)
         for mod in smelters:
             self.build_module(mod, near=(chest[0] + 10, chest[1] - 30))
         self.build_module(red, near=(chest[0] + 10, chest[1]), belted=belted)
+        for plate, feeder in sorted(feeders.items()):
+            self.build_feeder(feeder, red, plate)
         if belted:
             ox, oy = red.origin
             tail = (red.out_port[0] + ox, red.out_port[1] + oy)
@@ -3016,6 +3127,64 @@ class Compiler:
         self.rate_check(pack, rate)
         self.checkpoint("m5-red-automated", [m.entity_contains(watch[0], watch[1], pack, 20)])
         self.research_available(plan, {"automation-science-pack"})
+
+    # -- logistics v1: red science fed by belts end to end (campaign C3b) ----
+
+    def red_feeders(self, red: Module) -> dict[str, Module]:
+        """A belted smelting column per plate lane of `red`, sized for it alone.
+
+        The bus smeltery keeps feeding everything else; these columns exist
+        so red science runs on what belts bring it - live, a tap is a chest
+        nobody fills. A plate whose column the layout engine cannot give belt
+        ports (ore, coal and an output lane) stays on a tap.
+        """
+        out: dict[str, Module] = {}
+        for plate in sorted(red.in_ports):
+            if plate not in ("iron-plate", "copper-plate"):
+                continue
+            mod = self.plate_module(plate, red.inputs.get(plate, 0.0), suffix="-red")
+            ore = self.gd.recipes[plate].ingredients[0].name
+            if mod.out_port is None or not {ore, FUEL} <= set(mod.in_ports):
+                self.notes.append(f"{mod.name}: no belt ports, {plate} stays on a tap")
+                continue
+            out[plate] = mod
+        return out
+
+    def feed_drills(self, feeder: Module) -> dict[str, int]:
+        """Electric drills a feeder's ore and coal lanes need."""
+        speed = self.gd.drills["electric-mining-drill"]["mining_speed"]
+        out = {}
+        for item, rate in sorted(feeder.inputs.items()):
+            if item in feeder.in_ports and item in self.gd.minables:
+                per_drill = speed / self.gd.minables[item].mining_time
+                out[item] = max(1, int(math.ceil(rate * (1.0 + self.MARGIN) / per_drill)))
+        return out
+
+    def feed_watts(self, feeders: dict[str, Module]) -> float:
+        usage = self.gd.drills["electric-mining-drill"]["energy_usage"]
+        return sum(usage * n for f in feeders.values() for n in self.feed_drills(f).values())
+
+    def build_feeder(self, feeder: Module, red: Module, plate: str) -> None:
+        """Build one feeder column by its ore patch, belt its plates into
+        red science, and belt drills on ore and coal into its lanes."""
+        hx, hy = red.in_ports[plate]
+        port = (hx + red.origin[0], hy + red.origin[1])
+        # Three belts meet at the column (ore in, coal in, plates out), so it
+        # goes where their total length is least: near the geometric median
+        # of the ore and coal nearest the port and the port itself. Next to
+        # the ore patch, the real map's coal (60-90 tiles away) cost 250
+        # more belt pieces than this.
+        sources = [self._nearest_tile(item, port) for item in sorted(self.feed_drills(feeder))]
+        self.build_module(feeder, near=_median([port, *sources]), belted=True)
+        self.route_link(feeder, red, plate)
+        for item, count in sorted(self.feed_drills(feeder).items()):
+            self.belted_feed(item, count, feeder, item)
+
+    def _nearest_tile(self, resource: str, to: tuple[float, float]) -> tuple[int, int]:
+        patch = self.terrain.patch(resource)
+        if not patch:
+            raise CompileError(f"no {resource} on this map")
+        return min(patch, key=lambda t: ((t[0] - to[0]) ** 2 + (t[1] - to[1]) ** 2, t))
 
     def smeltery(self, plan) -> list[Module]:
         """Smelting columns sized for the whole plan's ore intake.
