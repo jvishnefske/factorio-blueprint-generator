@@ -911,6 +911,30 @@ a pack.
   module is built. Not checked in the game yet: the inserter direction convention, the
   facing an underground exit reads back with, and taps.
 
+## Campaign C4 iter 7 (2026-12-14): the plant grows by belt-fed boiler rows (m5-0753)
+
+**Live failure (run-20261214-051756, oracle at tick 1685108):** M5's `power_module` placed two
+boilers and four engines `connected` with no pipe, no wire, no pump and no fuel (the sim
+fuelled them off the shared pool and counted the engines wherever they stood), then set
+`grid_fed`, so the hand-fed first boiler was not topped up again; all boilers `no_fuel`,
+every machine unpowered, m5-0753-wait timed out.
+
+**Fix.** With belt logistics on, the plant grows by real rows (`Compiler.power_row`,
+`power_row_layout`): an offshore pump on free shore, a pipe column, boilers end to end
+(pipes between, facing away from the water), two engines stacked behind each boiler, a coal
+belt with one inserter per boiler, poles covering inserters and engines and chained to the
+network, and an electric drill column on coal belted into each row's head. Boot coal (50 per
+boiler) goes in after the feed belt exists. Later calls first lay rows behind an existing
+row (land behind each row is held for that, and routes keep off it), and only then take new
+shore. Sim: a belted boiler is fuelled only by its inserters; a hand-placed engine delivers
+only where a pole covers it. Routes keep off the approach tile of the destination's other
+ports (the model map's coal lane had walled off the ore port).
+
+**Offline:** real map, finite ore, M5 at speed 1: 0 failures, row boilers working on belt
+coal. The first x10 calibrated attempt (boot coal before the belt) stalled at m5-0954 with
+every boiler dry - the reason the boot coal now comes last. Model map: M10 compiles again.
+**Not run live yet.**
+
 ## Next
 
 Session 8 (calibration): the simulator's clock is now checked against the game
