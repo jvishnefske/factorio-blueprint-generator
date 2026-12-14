@@ -648,6 +648,29 @@ def test_mine_stops_when_the_tree_is_gone_even_though_a_stump_took_its_place():
     assert calls["n"] == 3  # it did not wait out the timeout
 
 
+def test_mine_aimed_off_the_trunk_watches_the_trunk():
+    """A tree whose trunk lies in the box of the tree in front is clicked
+    higher up (live m5-0724): the cursor goes to x/y, the tree watched is the
+    one at tx/ty, even though nothing stands within tol of the cursor."""
+    tree = EntityView(ptr=1, cls="Tree", name="tree-04", x=3.5, y=0.5)
+    state = FakeState(pose=(0.0, 0.0), entities=[tree])
+    live, session, _ = backend(state=state)
+    original = state.entities_near
+    calls = {"n": 0}
+
+    def felled(x, y, radius, contents=False):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            state.entities = []
+        return original(x, y, radius, contents)
+
+    state.entities_near = felled
+    detail = live.do_mine(step("mine", x=4.0, y=-1.0, tx=3.5, ty=0.5, tol=0.45, mine_timeout=10.0))
+    assert "mined out" in detail
+    assert ("move", *live.screen((4.0, -1.0))) in session.calls
+    assert ("move", *live.screen((3.5, 0.5))) not in session.calls
+
+
 def test_mine_with_nothing_there_does_not_hold_the_button():
     live, session, _ = backend(state=FakeState(entities=[]))
     assert "nothing to mine" in live.do_mine(step("mine", x=3.5, y=0.5))

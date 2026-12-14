@@ -330,9 +330,18 @@ def _check_entity_at(cond: Condition, after: WorldView, _before) -> Check:
 
 
 def _check_no_entity_at(cond: Condition, after: WorldView, _before) -> Check:
+    """Nothing (or nothing called `name`) stands there. A stump is what a
+    felled tree leaves and the character is not "there", so without a name
+    neither counts."""
     x, y = cond.args["x"], cond.args["y"]
     tol = cond.args.get("tol", 0.6)
-    hit = after.entity_at(x, y, tol, cond.args.get("name"))
+    name = cond.args.get("name")
+    hits = [
+        e
+        for e in after.entities_at(x, y, tol, name)
+        if name is not None or (e.name != "character" and not e.name.endswith("-stump"))
+    ]
+    hit = hits[0] if hits else None
     if hit is None:
         return _ok(f"nothing within {tol} of ({x}, {y})")
     return _no(f"{hit.name} still at ({hit.x}, {hit.y})")
