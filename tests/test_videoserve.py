@@ -1,0 +1,411 @@
+"""Tests for live/videoserve.py (LAN video server with byte-range support)."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import sys
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from live import videoserve  # noqa: E402
+
+
+def request(
+    port: int,
+    method: str,
+    target: str,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    """Issue an HTTP request directly to 127.0.0.1:port without client path normalization."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request(method, target, headers=headers or {})
+        resp = conn.getresponse()
+        body = resp.read()
+        resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+        return resp.status, resp_headers, body
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def video_tree(tmp_path: Path) -> Path:
+    """Create a synthetic recordings directory with multiple runs and non-run files."""
+    videoserve._summary.cache_clear()
+
+    # Older run with report.json and run.srt
+    old_run = tmp_path / "run-2026-01-01-1000"
+    old_run.mkdir()
+    (old_run / "run.mp4").write_bytes(bytes(i % 251 for i in range(1000)))
+    (old_run / "run.srt").write_text("1\n00:00:00,000 --> 00:00:02,000\nhello\n", encoding="utf-8")
+    (old_run / "report.json").write_text(
+        json.dumps(
+            {
+                "fast": 8,
+                "report": {
+                    "furthest_milestone": "M4-green-science",
+                    "verified_steps": 12,
+                    "total_steps": 20,
+                    "stopped_at": "step 13",
+                    "wall_seconds": 360,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (old_run / "secret.txt").write_text("do not serve", encoding="utf-8")
+
+    # Newer run without report.json or srt
+    new_run = tmp_path / "run-2026-02-02-2000"
+    new_run.mkdir()
+    (new_run / "run.mp4").write_bytes(b"NEWMP4" * 50)
+
+    # Incomplete run dir (no run.mp4) should not appear in the index
+    empty_run = tmp_path / "run-2026-03-03-3000"
+    empty_run.mkdir()
+    (empty_run / "report.json").write_text("{}", encoding="utf-8")
+
+    # Non-run directory and top-level secret file
+    other = tmp_path / "notes"
+    other.mkdir()
+    (other / "run.mp4").write_bytes(b"not a run dir")
+    (tmp_path / "top-secret.txt").write_text("nope", encoding="utf-8")
+
+    return tmp_path
+
+
+@pytest.fixture
+def server_port(video_tree: Path) -> Iterator[int]:
+    """Start videoserve on 127.0.0.1:0 in a background thread and shut it down cleanly."""
+    srv = videoserve.make_server(video_tree, "127.0.0.1", 0)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    thread.start()
+    try:
+        yield srv.server_address[1]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=5)
+
+
+def test_index_lists_runs_newest_first_with_summary(server_port: int) -> None:
+    code, headers, body = request(server_port, "GET", "/")
+    html = body.decode("utf-8")
+
+    assert code == 200
+    assert headers["content-type"] == "text/html; charset=utf-8"
+    assert headers["x-content-type-options"] == "nosniff"
+
+    # Newest run appears before older run; incomplete run and non-run dir are omitted.
+    pos_new = html.index("run-2026-02-02-2000")
+    pos_old = html.index("run-2026-01-01-1000")
+    assert pos_new < pos_old
+    assert "run-2026-03-03-3000" not in html
+    assert "notes" not in html
+
+    # Summary line from report.json and fallback for missing report.json
+    assert "furthest M4-green-science, 12/20 steps, stopped at step 13, fast x8, wall 6 min" in html
+    assert "no report" in html
+
+
+def test_run_page_renders_video_and_tracks(server_port: int) -> None:
+    code, headers, body = request(server_port, "GET", "/run-2026-01-01-1000/")
+    html = body.decode("utf-8")
+    assert code == 200
+    assert headers["content-type"] == "text/html; charset=utf-8"
+    assert "<video controls preload=metadata src='/run-2026-01-01-1000/run.mp4'>" in html
+    assert "<track kind=subtitles src='/run-2026-01-01-1000/run.srt' default>" in html
+    assert "report.json" in html
+
+    # Run without srt omits the <track> element
+    code2, _, body2 = request(server_port, "GET", "/run-2026-02-02-2000/")
+    html2 = body2.decode("utf-8")
+    assert code2 == 200
+    assert "<video controls preload=metadata src='/run-2026-02-02-2000/run.mp4'>" in html2
+    assert "<track" not in html2
+
+
+def test_full_get_allowed_files(server_port: int, video_tree: Path) -> None:
+    expected_mp4 = (video_tree / "run-2026-01-01-1000" / "run.mp4").read_bytes()
+    code, headers, body = request(server_port, "GET", "/run-2026-01-01-1000/run.mp4")
+    assert code == 200
+    assert headers["content-type"] == "video/mp4"
+    assert headers["accept-ranges"] == "bytes"
+    assert headers["content-length"] == str(len(expected_mp4))
+    assert "content-range" not in headers
+    assert body == expected_mp4
+
+    code_srt, hdr_srt, body_srt = request(server_port, "GET", "/run-2026-01-01-1000/run.srt")
+    assert code_srt == 200
+    assert hdr_srt["content-type"] == "text/plain; charset=utf-8"
+    assert b"hello" in body_srt
+
+    code_rep, hdr_rep, body_rep = request(server_port, "GET", "/run-2026-01-01-1000/report.json")
+    assert code_rep == 200
+    assert hdr_rep["content-type"] == "application/json"
+    assert json.loads(body_rep)["fast"] == 8
+
+
+def test_byte_range_0_to_99(server_port: int, video_tree: Path) -> None:
+    expected = (video_tree / "run-2026-01-01-1000" / "run.mp4").read_bytes()
+    code, headers, body = request(
+        server_port,
+        "GET",
+        "/run-2026-01-01-1000/run.mp4",
+        headers={"Range": "bytes=0-99"},
+    )
+    assert code == 206
+    assert headers["content-type"] == "video/mp4"
+    assert headers["accept-ranges"] == "bytes"
+    assert headers["content-range"] == f"bytes 0-99/{len(expected)}"
+    assert headers["content-length"] == "100"
+    assert body == expected[:100]
+
+
+def test_open_ended_and_clamped_ranges(server_port: int, video_tree: Path) -> None:
+    expected = (video_tree / "run-2026-01-01-1000" / "run.mp4").read_bytes()
+    size = len(expected)
+
+    code, headers, body = request(
+        server_port,
+        "GET",
+        "/run-2026-01-01-1000/run.mp4",
+        headers={"Range": "bytes=900-"},
+    )
+    assert code == 206
+    assert headers["content-range"] == f"bytes 900-{size - 1}/{size}"
+    assert headers["content-length"] == str(size - 900)
+    assert body == expected[900:]
+
+    code2, headers2, body2 = request(
+        server_port,
+        "GET",
+        "/run-2026-01-01-1000/run.mp4",
+        headers={"Range": "bytes=950-99999"},
+    )
+    assert code2 == 206
+    assert headers2["content-range"] == f"bytes 950-{size - 1}/{size}"
+    assert headers2["content-length"] == str(size - 950)
+    assert body2 == expected[950:]
+
+
+def test_suffix_range(server_port: int, video_tree: Path) -> None:
+    expected = (video_tree / "run-2026-01-01-1000" / "run.mp4").read_bytes()
+    size = len(expected)
+
+    code, headers, body = request(
+        server_port,
+        "GET",
+        "/run-2026-01-01-1000/run.mp4",
+        headers={"Range": "bytes=-50"},
+    )
+    assert code == 206
+    assert headers["content-range"] == f"bytes {size - 50}-{size - 1}/{size}"
+    assert headers["content-length"] == "50"
+    assert body == expected[-50:]
+
+    # Suffix larger than file returns entire file as 206
+    code2, headers2, body2 = request(
+        server_port,
+        "GET",
+        "/run-2026-01-01-1000/run.mp4",
+        headers={"Range": "bytes=-5000"},
+    )
+    assert code2 == 206
+    assert headers2["content-range"] == f"bytes 0-{size - 1}/{size}"
+    assert headers2["content-length"] == str(size)
+    assert body2 == expected
+
+
+@pytest.mark.parametrize(
+    "bad_range",
+    [
+        "bytes=1000-1050",  # start == size
+        "bytes=5000-",  # start > size
+        "bytes=200-100",  # start > end
+        "bytes=-0",  # zero-length suffix
+        "bytes=-",  # empty bounds
+        "bytes=abc-def",  # non-numeric
+        "items=0-10",  # unsupported unit
+        "bytes=0-10, 20-30",  # multi-range not supported
+    ],
+)
+def test_unsatisfiable_and_bad_ranges_return_416(server_port: int, bad_range: str) -> None:
+    code, headers, _ = request(
+        server_port,
+        "GET",
+        "/run-2026-01-01-1000/run.mp4",
+        headers={"Range": bad_range},
+    )
+    assert code == 416
+    assert headers["content-range"] == "bytes */1000"
+
+
+def test_head_requests_return_headers_with_empty_body(server_port: int) -> None:
+    # Index page
+    code, headers, body = request(server_port, "HEAD", "/")
+    assert code == 200
+    assert int(headers["content-length"]) > 0
+    assert body == b""
+
+    # Run page
+    code, headers, body = request(server_port, "HEAD", "/run-2026-01-01-1000/")
+    assert code == 200
+    assert int(headers["content-length"]) > 0
+    assert body == b""
+
+    # Full file
+    code, headers, body = request(server_port, "HEAD", "/run-2026-01-01-1000/run.mp4")
+    assert code == 200
+    assert headers["content-type"] == "video/mp4"
+    assert headers["accept-ranges"] == "bytes"
+    assert headers["content-length"] == "1000"
+    assert body == b""
+
+    # Range HEAD
+    code, headers, body = request(
+        server_port,
+        "HEAD",
+        "/run-2026-01-01-1000/run.mp4",
+        headers={"Range": "bytes=0-99"},
+    )
+    assert code == 206
+    assert headers["content-range"] == "bytes 0-99/1000"
+    assert headers["content-length"] == "100"
+    assert body == b""
+
+    # Missing file
+    code, _, body = request(server_port, "HEAD", "/run-2026-01-01-1000/secret.txt")
+    assert code == 404
+    assert body == b""
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/../top-secret.txt",
+        "/%2e%2e/top-secret.txt",
+        "/run-2026-01-01-1000/../top-secret.txt",
+        "/run-2026-01-01-1000/..%2ftop-secret.txt",
+        "/run-2026-01-01-1000/..%2fnotes%2frun.mp4",
+        "/run-2026-01-01-1000/secret.txt",
+        "/run-2026-01-01-1000/run.mp4/extra",
+        "/run-2026-01-01-1000/missing.mp4",
+        "/run-2026-02-02-2000/report.json",  # allowed name, file absent
+        "/notes/",
+        "/notes/run.mp4",
+        "/top-secret.txt",
+        "/run-9999-99-99/",
+        "/run-2026-01-01-1000%0a/run.mp4",
+        "/etc/passwd",
+    ],
+)
+def test_path_traversal_unknown_files_and_non_run_dirs_return_404(
+    server_port: int, path: str
+) -> None:
+    code, _, _ = request(server_port, "GET", path)
+    assert code == 404, path
+
+
+def test_large_6mb_report_parsed_once_and_cached_by_mtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    videoserve._summary.cache_clear()
+
+    run_dir = tmp_path / "run-2026-05-05-0500"
+    run_dir.mkdir()
+    (run_dir / "run.mp4").write_bytes(b"0" * 128)
+
+    # Build a ~6 MB report.json deterministically
+    report_path = run_dir / "report.json"
+    padding = "x" * (6 * 1024 * 1024)
+    payload = {
+        "fast": 4,
+        "report": {
+            "furthest_milestone": "M9-rocket",
+            "verified_steps": 42,
+            "total_steps": 50,
+            "wall_seconds": 1200,
+        },
+        "trace_blob": padding,
+    }
+    report_path.write_text(json.dumps(payload), encoding="utf-8")
+    assert report_path.stat().st_size > 6 * 1024 * 1024
+
+    parse_calls = 0
+    real_loads = json.loads
+
+    def counting_loads(*args: object, **kwargs: object) -> object:
+        nonlocal parse_calls
+        parse_calls += 1
+        return real_loads(*args, **kwargs)
+
+    monkeypatch.setattr(videoserve.json, "loads", counting_loads)
+
+    srv = videoserve.make_server(tmp_path, "127.0.0.1", 0)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    thread.start()
+    try:
+        port = srv.server_address[1]
+        for _ in range(3):
+            code, _, body = request(port, "GET", "/")
+            assert code == 200
+            assert b"furthest M9-rocket, 42/50 steps, fast x4, wall 20 min" in body
+
+        assert parse_calls == 1
+        info = videoserve._summary.cache_info()
+        assert info.misses == 1
+        assert info.hits == 2
+
+        # Bumping mtime invalidates the cache key and triggers exactly one reparse
+        st = report_path.stat()
+        os.utime(report_path, (st.st_atime, st.st_mtime + 10.0))
+        code, _, _ = request(port, "GET", "/")
+        assert code == 200
+        assert parse_calls == 2
+        assert videoserve._summary.cache_info().misses == 2
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=5)
+
+
+def test_empty_and_unreadable_report_edge_cases(tmp_path: Path) -> None:
+    videoserve._summary.cache_clear()
+
+    # Non-existent root yields an empty index rather than crashing
+    assert "no recordings" in videoserve.index_html(tmp_path / "does-not-exist")
+
+    run_dir = tmp_path / "run-2026-06-06-0600"
+    run_dir.mkdir()
+    (run_dir / "run.mp4").write_bytes(b"mp4")
+    (run_dir / "report.json").write_text("{not valid json", encoding="utf-8")
+
+    html = videoserve.index_html(tmp_path)
+    assert "report unreadable" in html
+
+
+def test_cli_defaults_and_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[Path, str, int]] = []
+    monkeypatch.setattr(
+        videoserve,
+        "serve",
+        lambda root, bind, port: seen.append((root, bind, port)) or 0,
+    )
+
+    assert videoserve.main([]) == 0
+    assert seen[-1] == (
+        Path.home() / "Videos" / "factorio-speedrun",
+        "192.168.1.148",
+        10250,
+    )
+
+    assert videoserve.main(["--root", str(tmp_path), "--bind", "127.0.0.1", "--port", "0"]) == 0
+    assert seen[-1] == (tmp_path, "127.0.0.1", 0)
