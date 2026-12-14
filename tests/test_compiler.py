@@ -959,3 +959,25 @@ def test_a_chop_aims_clear_of_the_tree_drawn_in_front_of_it():
     new = Step(id="b", kind="mine", params=dict(chop.params))
     assert "mined" in world.do_mine(new) and world.inventory.get("wood", 0) == 4
     assert back not in world.map.trees and front in world.map.trees
+
+
+def test_a_ring_of_belts_is_no_wall_but_no_place_to_stand():
+    """CI of PR #26/#27 (model map, m5-4311-walk): a stand spot between two
+    belt columns and two underground ends counted as walled in. The game's
+    character walks across belts (their collision mask has no "player"
+    layer), and the live navigator reads those masks and does. Standing on
+    a belt stays out: it carries the character away."""
+    c = co.Compiler(terrain=SimMap(resources={}, water=set()), gd=GD)
+    ring = {(x, y) for x in range(-3, 4) for y in range(-3, 4)} - {
+        (x, y) for x in range(-2, 3) for y in range(-2, 3)
+    }
+    for x, y in sorted(ring):
+        c.place("transport-belt", (x, y), direction=4)
+    c.pos = (10.5, 10.5)
+    assert c.can_reach(0.5, 0.5)
+    assert not c.can_stand(-2.5, 0.5)  # on the ring itself
+    # A wall of chests is still a wall.
+    c2 = co.Compiler(terrain=SimMap(resources={}, water=set()), gd=GD)
+    c2.built |= ring
+    c2.pos = (10.5, 10.5)
+    assert not c2.can_reach(0.5, 0.5)
