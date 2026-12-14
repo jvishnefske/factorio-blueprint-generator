@@ -180,9 +180,12 @@ def test_wait_loaded_returns_early_when_marker_appears(tmp_path, monkeypatch, ma
     sess.game = FakeProc()
     sess.wait_loaded(extra=8.0)
 
-    assert clock.now == pytest.approx(0.3)
-    assert sum(clock.sleeps) == pytest.approx(0.3)
+    # The marker is seen at 0.3 s, but a marker alone is no readiness signal
+    # (it is logged milliseconds after the script load): the floor stays.
+    assert clock.now == pytest.approx(driver.LOADED_MARGIN_FLOOR_S)
+    assert sum(clock.sleeps) == pytest.approx(driver.LOADED_MARGIN_FLOOR_S)
     assert WAIT_LOG.summary()["driver.wait_loaded.margin"]["outcomes"]["ok"] == 1
+    assert WAIT_LOG.summary()["driver.wait_loaded.floor"]["count"] == 1
 
 
 def test_wait_loaded_without_marker_sleeps_exact_old_constant(tmp_path, monkeypatch):

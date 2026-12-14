@@ -39,6 +39,8 @@ except ImportError:
 #: are accepted; ``wait_loaded`` falls back to its ``extra`` (8 s) upper bound
 #: if neither appears.
 LOADED_MARKERS = (b"to(InGame)", b"Checksum for script")
+#: Least wall seconds kept after the script-load line even when a marker is seen.
+LOADED_MARGIN_FLOOR_S = 4.0
 
 #: Upper-bound fallback for Xvfb readiness (replaces the old fixed 1.5 s sleep).
 XVFB_READY_TIMEOUT_S = 1.5
@@ -272,6 +274,7 @@ class GameSession:
         """Wait for a post-script-load log marker, bounded by `extra` seconds."""
         if extra <= 0:
             return
+        started = time.monotonic()
 
         def ready() -> str | bool:
             if self._game_exited():
@@ -296,6 +299,14 @@ class GameSession:
         )
         if res == "exited" or self._game_exited():
             raise RuntimeError(f"factorio exited early; see {log}")
+        # "Checksum for script" is logged 1-7 ms after "Loading script.dat"
+        # (47 real logs), so the marker alone is no readiness signal: it would
+        # cut the whole margin. Keep a floor until a live run shows a shorter
+        # one is safe (live/REACTIVE.md, boot readiness).
+        floor = min(extra, LOADED_MARGIN_FLOOR_S)
+        remaining = floor - (time.monotonic() - started)
+        if remaining > 0:
+            timed_sleep("driver.wait_loaded.floor", remaining, sleep=time.sleep)
 
     def wait_loaded(self, extra: float = 8.0) -> None:
         """Wait until the map is loaded (log line), then a post-load marker or settle margin."""
