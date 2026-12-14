@@ -271,14 +271,27 @@ def _as_list(value: object) -> list:
     return value if isinstance(value, list) else []
 
 
+def _die_with_parent() -> None:
+    """preexec_fn: the kernel SIGKILLs this child when its parent dies (PR_SET_PDEATHSIG)."""
+    import ctypes
+
+    ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL, 0, 0, 0)
+
+
 def start_server(
-    save_copy: Path, workdir: Path, port: int = PORT, settings: dict | None = None
+    save_copy: Path,
+    workdir: Path,
+    port: int = PORT,
+    settings: dict | None = None,
+    die_with_parent: bool = False,
 ) -> tuple[subprocess.Popen, Path]:
     """Boot a headless server on `save_copy` with `workdir` as its write-dir.
 
     Returns (process, captured-stdout path). Nothing is waited for here: call
     :func:`wait_in_game` before writing to the process's stdin. The caller owns
-    the process and must hand it to :func:`stop_server`.
+    the process and must hand it to :func:`stop_server`. `die_with_parent`: the
+    server is killed by the kernel if the calling process dies (even by kill -9),
+    so a crashed worker never leaves a game behind.
     """
     workdir = Path(workdir).resolve()
     (workdir / "config.ini").write_text(
@@ -302,7 +315,13 @@ def start_server(
         "127.0.0.1",
     ]
     with stdout_log.open("wb") as log:
-        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            preexec_fn=_die_with_parent if die_with_parent else None,
+        )
     return proc, stdout_log
 
 

@@ -346,10 +346,25 @@ class Engine:
         resume: bool = False,
         on_step=None,
         before_step=None,
+        start_at: str | None = None,
     ) -> RunReport:
-        """Execute a whole mission. `resume` skips steps a journal already verified."""
+        """Execute a whole mission. `resume` skips steps a journal already verified.
+
+        `start_at` is an exact resume point (the headless orchestrator's
+        checkpoints, live/orch): every step before that id was already played -
+        verified, failed or skipped - by the process that saved the game, at
+        exactly the tick the save holds. They are reported skipped and not
+        replayed, and no walk back is inserted: the save's pose is the
+        mission's.
+        """
         mission.validate()
         done = verified_steps(self.journal) if (resume and self.journal) else set()
+        before_start: set[str] = set()
+        if start_at is not None:
+            ids = [s.id for s in mission.steps]
+            if start_at not in ids:
+                raise ValueError(f"start_at {start_at!r} is not a step of {mission.name}")
+            before_start = set(ids[: ids.index(start_at)])
         report = RunReport(mission=mission.name, started=time.time())
         skipping_to_checkpoint = False
         # The last walk the resume skipped: where the mission put the
@@ -359,6 +374,17 @@ class Engine:
         resume_walk: Step | None = None
 
         for step in mission.steps:
+            if step.id in before_start:
+                report.results.append(
+                    StepResult(
+                        step_id=step.id,
+                        kind=step.kind,
+                        status=SKIPPED,
+                        detail="played before the resume point",
+                        milestone=step.milestone,
+                    )
+                )
+                continue
             if step.id in done:
                 if step.kind == "walk":
                     resume_walk = step

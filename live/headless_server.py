@@ -49,6 +49,10 @@ ROOT_ENV = "FBOT_HEADLESS_ROOT"
 #: ticks it simulates per wall-clock frame by it, so it is set high.
 GAME_SPEED = 1000.0
 QUERY_TIMEOUT = 60.0
+#: The server's answer to the first console command on a save without console use.
+REPEAT_MARKER = "Please repeat the command to proceed"
+#: How long a save may take to appear and settle on disk.
+SAVE_TIMEOUT = 120.0
 TAINT_NOTE = (
     "This directory belongs to the headless backend (live/headless_backend.py).\n"
     "Lua console commands ran on every save in it, so achievements are OFF for all of\n"
@@ -134,6 +138,14 @@ def ensure_base_save(root: Path, seed: int = SEED) -> Path:
     return save
 
 
+def init_run_dir(run_dir: Path, root: Path) -> Path:
+    """Make `run_dir` (under `root`) a run directory: ``saves/`` and the taint note."""
+    run = assert_confined(run_dir, root)
+    (run / "saves").mkdir(parents=True, exist_ok=True)
+    (run / "TAINTED.txt").write_text(TAINT_NOTE)
+    return run
+
+
 def new_run_dir(root: Path, stamp: str | None = None) -> Path:
     """A fresh run directory under `root`/runs, marked as console-tainted."""
     root = assert_confined(root, root)
@@ -158,7 +170,12 @@ class HeadlessServer:
     """
 
     def __init__(
-        self, run_dir: Path, template: Path, port: int | None = None, root: Path | None = None
+        self,
+        run_dir: Path,
+        template: Path,
+        port: int | None = None,
+        root: Path | None = None,
+        die_with_parent: bool = False,
     ):
         # `root` defaults to the tree the run directory was made in (<root>/runs/<run>).
         run_dir = Path(run_dir)
@@ -172,12 +189,20 @@ class HeadlessServer:
         self.tick = 0
         self._seq = 0
         self._tainted = False  # has the achievements warning been answered yet?
+        #: The kernel kills the server if the process that started it dies.
+        self.die_with_parent = die_with_parent
+
+    @property
+    def pid(self) -> int | None:
+        return self.proc.pid if self.proc is not None else None
 
     # -- lifecycle -------------------------------------------------------
 
     def start(self) -> HeadlessServer:
         shutil.copyfile(self.template, self.save)
-        self.proc, self.stdout_log = oracle.start_server(self.save, self.run_dir, self.port)
+        self.proc, self.stdout_log = oracle.start_server(
+            self.save, self.run_dir, self.port, die_with_parent=self.die_with_parent
+        )
         try:
             oracle.wait_in_game(self.proc, self.stdout_log)
             # The first console command is answered with the achievements
@@ -221,12 +246,17 @@ class HeadlessServer:
             f'local R = {{}}\n{lua}\nhelpers.write_file("{name}", helpers.table_to_json(R))'
         )
         self._send(command)
-        if not self._tainted:
-            time.sleep(0.3)
-            self._send(command)  # the first send only trips the achievements warning
-            self._tainted = True
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
+            if not self._tainted and REPEAT_MARKER in self._log_since(offset):
+                # The first command on an untouched save only trips the
+                # achievements warning; repeating it runs it. A save this
+                # backend made (a checkpoint) is already tainted and runs the
+                # first command at once, so the repeat is sent only when asked.
+                self._tainted = True
+                offset = self.stdout_log.stat().st_size
+                self._send(command)
+                continue
             error = self._console_error(offset)
             if error:
                 raise HeadlessError(error)
@@ -237,6 +267,7 @@ class HeadlessServer:
                     pass  # still being written
                 else:
                     result.unlink(missing_ok=True)
+                    self._tainted = True
                     return data if isinstance(data, dict) else {}
             if self.proc is not None and self.proc.poll() is not None:
                 raise HeadlessError(
@@ -245,10 +276,13 @@ class HeadlessServer:
             time.sleep(0.002)
         raise HeadlessError(f"no answer to query {name} in {timeout}s; see {self.stdout_log}")
 
-    def _console_error(self, offset: int) -> str:
+    def _log_since(self, offset: int) -> str:
         with self.stdout_log.open("rb") as fh:
             fh.seek(offset)
-            new = fh.read().decode(errors="replace")
+            return fh.read().decode(errors="replace")
+
+    def _console_error(self, offset: int) -> str:
+        new = self._log_since(offset)
         for marker in ("Cannot execute command", "Error while running event"):
             at = new.find(marker)
             if at >= 0:
@@ -274,3 +308,41 @@ class HeadlessServer:
             if time.monotonic() > deadline:
                 raise HeadlessError(f"{n} ticks did not finish in {timeout}s (at tick {self.tick})")
             time.sleep(0.003)
+
+    def save_game(self, name: str, timeout: float = SAVE_TIMEOUT) -> Path:
+        """Save the game, paused, at the current tick; return the verified zip.
+
+        ``game.server_save`` writes ``<run_dir>/saves/<name>.zip``. No tick runs
+        while the server is paused between commands, so the save is the state at
+        exactly :attr:`tick`. The call returns once the file exists, its size has
+        stopped changing and every zip member passes its CRC.
+        """
+        if not name.replace("-", "").replace("_", "").isalnum():
+            raise HeadlessError(f"bad save name {name!r}")
+        path = self.run_dir / "saves" / f"{name}.zip"
+        path.unlink(missing_ok=True)
+        got = self.query(f'game.server_save("{name}") R.tick = game.tick')
+        if int(got["tick"]) != self.tick:
+            raise HeadlessError(f"the game moved while saving ({got['tick']} != {self.tick})")
+        deadline = time.monotonic() + timeout
+        last = -1
+        while time.monotonic() < deadline:
+            if path.exists():
+                size = path.stat().st_size
+                if size == last and size > 0 and _zip_ok(path):
+                    return path
+                last = size
+            if self.proc is not None and self.proc.poll() is not None:
+                raise HeadlessError(f"the server exited while saving; see {self.stdout_log}")
+            time.sleep(0.05)
+        raise HeadlessError(f"{path} did not appear complete in {timeout}s")
+
+
+def _zip_ok(path: Path) -> bool:
+    import zipfile
+
+    try:
+        with zipfile.ZipFile(path) as zf:
+            return bool(zf.namelist()) and zf.testzip() is None
+    except (zipfile.BadZipFile, OSError):
+        return False
