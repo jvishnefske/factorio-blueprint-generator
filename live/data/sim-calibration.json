@@ -41,7 +41,7 @@
  },
  "provenance": {
   "fitted_by": "python -m live.calibrate --fit",
-  "code_commit": "502e373",
+  "code_commit": "7726af4",
   "train_runs": [
    "run-20261212-095604",
    "run-20261212-102914",

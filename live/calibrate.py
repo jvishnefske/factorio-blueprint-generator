@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import ast
 import copy
+import dataclasses
 import gzip
 import json
 import math
@@ -173,6 +174,7 @@ class LiveRun:
     start_inventory: dict[str, int]
     start_pose: tuple[float, float]
     has_ticks: bool = False
+    mission_ids: frozenset[str] | None = None  # None: every journal line is a mission step
     start_tick: float | None = None  # game tick at the first step's first look
     game_s: list[float] = field(default_factory=list)  # per entry
 
@@ -194,11 +196,17 @@ def parse_anchors(log_text: str) -> list[tuple[int, int]]:
     return out
 
 
-def load_run(path: Path) -> LiveRun:
-    """A run from its directory, or from its archive in the repo (:func:`archive_run`)."""
+def load_run(path: Path, mission_ids=None) -> LiveRun:
+    """A run from its directory, or from its archive in the repo (:func:`archive_run`).
+
+    `mission_ids`: the mission's step ids, so supervisor repair steps (journaled
+    under other ids, never counted in run.log's progress) stay out of the count.
+    """
     if path.is_file():
         raw = json.loads(gzip.decompress(path.read_bytes()))
-        return build_run(raw["run"], path, raw["report"], raw["run_log"], raw["journal"])
+        return build_run(
+            raw["run"], path, raw["report"], raw["run_log"], raw["journal"], mission_ids
+        )
     report = json.loads((path / "report.json").read_text())
     log_text = (path / "run.log").read_text() if (path / "run.log").exists() else ""
     entries = []
@@ -207,10 +215,17 @@ def load_run(path: Path) -> LiveRun:
             entries.append(json.loads(line))
         except json.JSONDecodeError:  # a half-written last line
             continue
-    return build_run(path.name, path, report, log_text, entries)
+    return build_run(path.name, path, report, log_text, entries, mission_ids)
 
 
-def build_run(run_id: str, path: Path, report: dict, log_text: str, entries: list) -> LiveRun:
+def build_run(
+    run_id: str,
+    path: Path,
+    report: dict,
+    log_text: str,
+    entries: list,
+    mission_ids=None,
+) -> LiveRun:
     fast = report.get(GAME_SPEED_KEY)
     speed = 1.0
     if fast:
@@ -229,7 +244,10 @@ def build_run(run_id: str, path: Path, report: dict, log_text: str, entries: lis
         anchors=parse_anchors(log_text),
         start_inventory=ast.literal_eval(inv.group(1)) if inv else {},
         start_pose=(float(pose.group(1)), float(pose.group(2))) if pose else (0.0, 0.0),
-        has_ticks=bool(entries) and all("tick0" in e for e in entries),
+        # A step the supervisor accepted without running it has no ticks;
+        # one such line must not turn the whole run into a block estimate.
+        has_ticks=any("tick0" in e for e in entries),
+        mission_ids=None if mission_ids is None else frozenset(mission_ids),
     )
     run.game_s, run.start_tick = live_game_seconds(run)
     return run
@@ -289,17 +307,37 @@ def live_game_seconds(run: LiveRun) -> tuple[list[float], float | None]:
     if not entries:
         return [], None
     if run.has_ticks:
+        # a line without ticks (an accepted step) starts where the last one ended
+        t0: list[float | None] = [e.get("tick0") for e in entries]
+        t1: list[float | None] = [e.get("tick1") for e in entries]
+        for i in range(len(entries)):
+            if t0[i] is None and i > 0:
+                t0[i] = t1[i - 1] if t1[i - 1] is not None else t0[i - 1]
+        for i in range(len(entries) - 1, -1, -1):
+            if t0[i] is None:
+                t0[i] = t0[i + 1] if i + 1 < len(entries) else None
+            if t1[i] is None:
+                t1[i] = t0[i]
+        if t0[0] is None:  # pragma: no cover - has_ticks guarantees one tick
+            return [0.0] * len(entries), None
         out = []
-        for i, e in enumerate(entries):
-            end = entries[i + 1]["tick0"] if i + 1 < len(entries) else e["tick1"]
-            out.append(max(0.0, (end - e["tick0"]) / 60.0))
-        return out, float(entries[0]["tick0"])
+        for i in range(len(entries)):
+            end = t0[i + 1] if i + 1 < len(entries) else t1[i]
+            out.append(max(0.0, (end - t0[i]) / 60.0))
+        return out, float(t0[0])
     # block interpolation
     verified = 0
     marks: list[tuple[int, int]] = []  # (entry index the block ends at, tick)
     want = dict(run.anchors)
+    counted: set[str] = set()
     for i, e in enumerate(entries):
-        if e.get("status") == VERIFIED:
+        # run.log counts each mission step once, when it verifies
+        if (
+            e.get("status") == VERIFIED
+            and e["step"] not in counted
+            and (run.mission_ids is None or e["step"] in run.mission_ids)
+        ):
+            counted.add(e["step"])
             verified += 1
             if verified in want and (not marks or marks[-1][1] != want[verified]):
                 marks.append((i, want[verified]))
@@ -379,8 +417,17 @@ def replay(
     calibration: Calibration | None = None,
     speed: float = 1.0,
     stop_after: str | None = None,
+    fast: bool | None = None,
 ) -> list[SimStep]:
-    """Execute a mission in the simulator, timing each step and its physics."""
+    """Execute a mission in the simulator, timing each step and its physics.
+
+    `fast` picks the calibration's fast-mode block (a --fast run, whatever its
+    achieved speed), the same choice :func:`predict` makes; None leaves it to
+    the speed.
+    """
+    if calibration is not None and fast is not None:
+        block = calibration.fast if (fast and calibration.fast is not None) else calibration
+        calibration = dataclasses.replace(block, fast=None)
     world = SimWorld(
         sim_map=copy.deepcopy(sim_map),  # a replay chops trees and spends ore
         inventory=dict(inventory),
@@ -428,9 +475,14 @@ def replay(
 def last_entries(run: LiveRun) -> dict[str, tuple[dict, float]]:
     """step id -> (its last journal line, the game seconds of all its lines)."""
     out: dict[str, tuple[dict, float]] = {}
+    pending = 0.0  # repair steps' time goes to the mission step they served
     for e, g in zip(run.entries, run.game_s, strict=True):
+        if run.mission_ids is not None and e["step"] not in run.mission_ids:
+            pending += g
+            continue
         prev = out.get(e["step"])
-        out[e["step"]] = (e, g + (prev[1] if prev else 0.0))
+        out[e["step"]] = (e, g + pending + (prev[1] if prev else 0.0))
+        pending = 0.0
     return out
 
 
@@ -643,7 +695,8 @@ def predict(row: dict, params: dict) -> float:
     kind = row["kind"]
     if kind in ENDOGENOUS:
         return row["sim_game_s"]
-    cal = Calibration.from_dict(params).for_speed(row["speed"] if row["fast"] else 1.0)
+    cal = Calibration.from_dict(params)
+    cal = cal.fast if (row["fast"] and cal.fast is not None) else cal
     phys = row["sim_phys_s"]
     factor = {
         "walk": cal.walk_detour,
@@ -713,6 +766,7 @@ def evaluate_one(d: RunData, params: dict | None, split: str) -> tuple[list[dict
             calibration=Calibration.from_dict(params),
             speed=run.speed,
             stop_after=stop,
+            fast=bool(run.fast),
         )
         by_id = {s.step: s for s in tuned if s.status == VERIFIED}
         for r in paired:
@@ -790,13 +844,15 @@ def fixture_map() -> SimMap:
 def load_data(path: Path) -> RunData:
     if path.is_file():
         raw = json.loads(gzip.decompress(path.read_bytes()))
-        return RunData(
-            run=load_run(path), mission=Mission.from_dict(raw["mission"]), sim_map=fixture_map()
-        )
+        mission = Mission.from_dict(raw["mission"])
+        sim_map = fixture_map()
+    else:
+        mission = Mission.load(path / "mission.json")
+        sim_map = load_map(path / "map.json")
     return RunData(
-        run=load_run(path),
-        mission=Mission.load(path / "mission.json"),
-        sim_map=load_map(path / "map.json"),
+        run=load_run(path, mission_ids=[s.id for s in mission.steps]),
+        mission=mission,
+        sim_map=sim_map,
     )
 
 
