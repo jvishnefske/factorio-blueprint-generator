@@ -47,6 +47,7 @@ source = [
     "live.stream",
     "live.xdisplay",
     "live.gameclock",
+    "live.awaiting",
     "live.fastmode",
     "live.runstats",
     "live.buildorder",
