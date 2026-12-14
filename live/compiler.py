@@ -1669,7 +1669,23 @@ class Compiler:
             hand = {k: v for k, v in targets.items() if k not in machine}
             out = self._supply(hand, tech, ignore_stock) if hand else plan
             for order in orders:
-                self.cell_collect(order)
+                # Emptying an order can load its machines again, and that
+                # round tops its ingredients up from the projected stock: hide
+                # the rest of this list from it (m8-10034: a steam-engine
+                # order's second round put 30 of the pipe order's 64 pipes
+                # into its machine, and the power row ran out of pipe).
+                held = {
+                    k: min(self.stock.get(k, 0), v)
+                    for k, v in targets.items()
+                    if k != order["item"] and self.stock.get(k, 0) > 0
+                }
+                for k, v in held.items():
+                    self.stock[k] -= v
+                try:
+                    self.cell_collect(order)
+                finally:
+                    for k, v in held.items():
+                        self.stock[k] = self.stock.get(k, 0) + v
             return out
         finally:
             self._supply_depth -= 1
