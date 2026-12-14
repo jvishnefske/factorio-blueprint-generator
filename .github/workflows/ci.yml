@@ -22,6 +22,6 @@ jobs:
       - name: Lint
         run: ruff check .
       - name: Tests with coverage floor
-        run: pytest -m "not game and not slow" --cov --cov-fail-under=93 -q
+        run: pytest -m "not game and not slow" --cov --cov-fail-under=95 -q
       - name: Whole-mission simulator runs
         run: pytest -m slow -q
