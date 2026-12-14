@@ -498,6 +498,12 @@ class Compiler:
         self.first_lab: tuple[float, float] | None = None
         # Tiles under buildings this mission has placed: nobody can stand there.
         self.built: set[tuple[int, int]] = set()
+        # Ore tiles in the mining area of a drill this mission placed. The
+        # drill spends them at its own pace, so the hands must not plan on
+        # them: an electric drill's 5x5 area reaches a tile past its body, and
+        # offline (C3b) a hand-mining order named a copper tile red science's
+        # drill column had already emptied (m5-4055, out of reach).
+        self.drilled: set[tuple[int, int]] = set()
         # Every pole this mission placed (centres), for wiring new ones in.
         self.poles: list[tuple[float, float]] = []
         # The poles really on a wire to the plant: everything but the legacy
@@ -732,7 +738,7 @@ class Compiler:
         spent = self.terrain.take(tile, cycles)
         reach = self.gd.character.resource_reach_distance + 1.0
         while spent < cycles:
-            nxt = self.terrain.nearest(resource, *self.pos, exclude=self.built)
+            nxt = self.terrain.nearest(resource, *self.pos, exclude=self.built | self.drilled)
             if (
                 nxt is None
                 or math.hypot(nxt[0] + 0.5 - self.pos[0], nxt[1] + 0.5 - self.pos[1]) > reach
@@ -758,7 +764,9 @@ class Compiler:
         ore on the free tiles around it: a 14-ore tile beside the drills took
         a 67-ore order (m5-0657, offline).
         """
-        tiles = [t for t in self.terrain.patch(resource) if t not in self.built]
+        tiles = [
+            t for t in self.terrain.patch(resource) if t not in self.built and t not in self.drilled
+        ]
         if not tiles:
             raise CompileError(f"no {resource} on this map")
         tiles.sort(key=lambda t: (t[0] + 0.5 - self.pos[0]) ** 2 + (t[1] + 0.5 - self.pos[1]) ** 2)
@@ -781,7 +789,7 @@ class Compiler:
         for dx in range(-r, r + 1):
             for dy in range(-r, r + 1):
                 t = (tile[0] + dx, tile[1] + dy)
-                if math.hypot(dx, dy) > self.MINING_NEAR or t in self.built:
+                if math.hypot(dx, dy) > self.MINING_NEAR or t in self.built or t in self.drilled:
                     continue
                 if self.terrain.resources.get(t) == resource:
                     total += self.terrain.amount(t)
@@ -856,6 +864,8 @@ class Compiler:
         )
         self.stock[item] = max(0, self.stock.get(item, 0) - 1)
         self.built.update((tile[0] + i, tile[1] + j) for i in range(w) for j in range(h))
+        if entity in self.gd.drills:
+            self.drilled.update(mining_area(entity, cx, cy, self.gd))
         if entity in self.gd.poles:
             self.poles.append((cx, cy))
             if not connected:
