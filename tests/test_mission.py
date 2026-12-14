@@ -345,3 +345,20 @@ def test_production_delta_is_a_rate_check():
     assert m.evaluate(cond, after, view()).verdict is m.Verdict.UNKNOWN
     assert m.evaluate(cond, view(), before).verdict is m.Verdict.UNKNOWN
     assert m.evaluate(cond, after).verdict is m.Verdict.UNKNOWN
+
+
+def test_holds_counts_fuel_once_whether_the_pools_overlap_or_not():
+    """Live, contents already includes the fuel; the sim keeps them apart.
+    Summed, a live boiler with 34 coal read 68 (run-20261214-044820)."""
+    live = m.WorldView(
+        entities=[
+            m.EntitySpec(name="boiler", x=0.5, y=0.0, contents={"coal": 34}, fuel={"coal": 34})
+        ]
+    )
+    sim = m.WorldView(
+        entities=[m.EntitySpec(name="boiler", x=0.5, y=0.0, contents={}, fuel={"coal": 34})]
+    )
+    assert live.holds(0.5, 0.0, "coal") == sim.holds(0.5, 0.0, "coal") == 34
+    assert live.holds(9.0, 9.0, "coal") is None
+    blind = m.WorldView(entities=[m.EntitySpec(name="boiler", x=0.5, y=0.0)])
+    assert blind.holds(0.5, 0.0, "coal") is None

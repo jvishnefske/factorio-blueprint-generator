@@ -914,7 +914,16 @@ def test_insert_of_part_of_a_stack_drops_exactly_that_many():
 
 
 def boiler_holding(coal):
-    return EntityView(ptr=7, cls="Boiler", name="boiler", x=2.0, y=0.0, fuel={"coal": coal})
+    # As state.entity_contents reports it: everything held, and the fuel part.
+    return EntityView(
+        ptr=7,
+        cls="Boiler",
+        name="boiler",
+        x=2.0,
+        y=0.0,
+        contents={"coal": coal},
+        fuel={"coal": coal},
+    )
 
 
 def test_a_fill_to_insert_tops_up_only_what_the_boiler_is_missing():
