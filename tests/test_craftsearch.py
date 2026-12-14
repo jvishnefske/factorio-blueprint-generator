@@ -74,3 +74,38 @@ def test_the_simulator_crafts_what_the_clicked_result_is():
         Step(id="c2", kind="craft", params={"item": "inserter", "count": 2, "slot": [1, 0]})
     )
     assert world.inventory.get("inserter", 0) == 2
+
+
+def test_the_picker_lists_only_what_the_machine_crafts():
+    """Live m5-1551 (run-20261214-151557, 48:58): an assembler's picker shows
+    "inserter"'s three results in the crafting grid's order; a stone furnace
+    recipe never shows in an assembler's picker."""
+    am1 = GD.machines["assembling-machine-1"].categories
+    cat = lambda r: GD.recipes[r].category  # noqa: E731
+    shown = cs.picker_unlocked(unlocked(*AFTER_M3), am1, cat)
+    assert cs.layout("inserter", shown) == {
+        (0, 0): "burner-inserter",
+        (1, 0): "inserter",
+        (2, 0): "long-handed-inserter",
+    }
+    assert "iron-plate" not in shown
+    assert "iron-plate" in cs.picker_unlocked(
+        unlocked(), GD.machines["stone-furnace"].categories, cat
+    )
+
+
+def _assembler(recipe_params: dict) -> str | None:
+    world = SimWorld(gd=GD, inventory={"assembling-machine-1": 1}, researched=set(AFTER_M3))
+    place = {"entity": "assembling-machine-1", "x": 1.5, "y": 1.5, "direction": 0}
+    world.do_place(Step(id="p", kind="place", params=place))
+    world.do_set_recipe(
+        Step(id="r", kind="set_recipe", params={"x": 1.5, "y": 1.5, **recipe_params})
+    )
+    return world.entity_at(1.5, 1.5).recipe
+
+
+def test_the_simulator_sets_what_the_clicked_picker_result_is():
+    """Without the slot, the sim now does what the game did at m5-1551."""
+    assert _assembler({"recipe": "inserter"}) == "burner-inserter"
+    assert _assembler({"recipe": "inserter", "slot": [1, 0]}) == "inserter"
+    assert _assembler({"recipe": "iron-gear-wheel"}) == "iron-gear-wheel"

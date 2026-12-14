@@ -625,6 +625,9 @@ class Compiler:
         self.first_lab: tuple[float, float] | None = None
         # Tiles under buildings this mission has placed: nobody can stand there.
         self.built: set[tuple[int, int]] = set()
+        #: Crafting machine (name) placed at each centre: its recipe picker
+        #: lists only what it can craft, which fixes the slot set_recipe clicks.
+        self.machine_at: dict[tuple[float, float], str] = {}
         # The part of `built` the character walks across (belts and their
         # kin, simworld.walk_over): no place to stand, but no wall either.
         self.walk_over: set[tuple[int, int]] = set()
@@ -1087,6 +1090,8 @@ class Compiler:
         self.stock[item] = max(0, self.stock.get(item, 0) - 1)
         footprint = {(tile[0] + i, tile[1] + j) for i in range(w) for j in range(h)}
         self.built.update(footprint)
+        if entity in self.gd.machines or entity in self.gd.silos:
+            self.machine_at[(cx, cy)] = entity
         if walk_over(entity):
             self.walk_over.update(footprint)
         if entity in self.gd.drills:
@@ -1127,6 +1132,9 @@ class Compiler:
         params: dict = {"x": pos[0], "y": pos[1], "recipe": recipe}
         if limit:
             params["limit"] = dict(limit)
+        slot = self.picker_slot(pos, recipe)
+        if slot is not None and slot != (0, 0):
+            params["slot"] = list(slot)
         self.emit(
             "set_recipe",
             params,
@@ -1134,6 +1142,28 @@ class Compiler:
             tag="recipe",
             timeout=90.0,
         )
+
+    def picker_slot(self, pos: tuple[float, float], recipe: str) -> tuple[int, int] | None:
+        """(column, row) of `recipe` in the recipe picker of the machine at `pos`.
+
+        The picker's search can list others first ("inserter" shows the
+        burner inserter first: live m5-1551 set that). None when the machine
+        has no picker the table models (the silo) or the table does not know
+        the recipe; a known recipe the search hides is a compile error.
+        """
+        machine = self.gd.machines.get(self.machine_at.get(pos, CELL_MACHINE))
+        if machine is None or recipe not in craftsearch.table():
+            return None
+        unlocked = techstate.TechState(gd=self.gd, researched=frozenset(self.researched))
+        shown = craftsearch.picker_unlocked(
+            unlocked.unlocked_recipes,
+            machine.categories,
+            lambda r: self.gd.recipes[r].category if r in self.gd.recipes else None,
+        )
+        slot = craftsearch.result_slot(recipe, shown)
+        if slot is None:
+            raise CompileError(f"the recipe picker's search for {recipe!r} does not show it")
+        return slot
 
     def insert(
         self, pos: tuple[float, float], item: str, count: int, product: str | None = None
