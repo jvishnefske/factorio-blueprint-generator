@@ -6,7 +6,8 @@ milestone counts only when a real run's `report.json` lists it in `milestones_re
 and the checks behind it read game state. Companion docs: `live/ROADMAP.md` (what each
 milestone needs), `live/SPEEDRUN.md` (the engine), `live/DESIGN.md` (lessons).
 
-Last updated: 2026-12-14 (campaign C4 iter 11: live M5 1550/5941 from the M3 checkpoint at x10,
+Last updated: 2026-12-14 (campaign C4 iter 12: live M5 2818/5941 from a mid-M5 checkpoint at x10,
+stopped at m5-2819-wait, the bus chest nothing feeds live; see "Campaign C4 iter 12"). Earlier: 2026-12-14 (campaign C4 iter 11: live M5 1550/5941 from the M3 checkpoint at x10,
 stopped at m5-1551-recipe; see "Campaign C4 iter 11"). Earlier: 2026-12-14 (branch `agy/reactive`: added `live/awaiting.py` wait primitives + `WaitLog`, `timed_sleep` timing seam + report `waits` summary + `[boot]` phase timings, and reactive boot readiness with exact-constant fallbacks for Xvfb, `wait_loaded`, and post-boot tick settle; offline-tested with fakes, live verification pending — see `live/REACTIVE.md`). Prior: 2026-12-13 (session 8, branch `sim-calibration`: the simulator's clock calibrated
 against 9 live runs, held-out M1-M3 within -11..+7.7 %, gated in the fast suite; one fresh
 live `--through M3` run, M3 at tick 165830; `live/CALIBRATION.md`. Session 7: a rocket launched **in the simulator** on the model map,
@@ -1157,6 +1158,49 @@ the crafting search. (2) The drop key's double on the last item under load: no t
 other jobs on the host during live drop presses, or a measured hold that a frame cannot
 repeat. (3) The supervisor accepted m5-1101 (19 of 20 gears) on "state holds on
 re-observation". An item_delta shortfall should not be accepted that way.
+
+## Campaign C4 iter 12 (2026-12-14): the recipe picker's slot and spelling; the bus chest is sim-only
+
+**m5-1551-recipe (070b6eb).** An assembler's recipe picker lays out search results like the
+crafting grid: 10 to a row at 30 px, but only recipes the machine can craft. The frame at
+48:58 of run-20261214-151557 shows "inserter" listing the burner inserter, the inserter and
+the long-handed inserter at x 505, 535 and 565. `do_set_recipe` always clicked the first.
+**Fix:** the compiler records the machine at each spot (`machine_at`) and emits the picker
+`slot` (`craftsearch.picker_unlocked` + `result_slot`). The action moves its click by
+`CRAFT_PITCH`. The sim sets whatever sits at the clicked slot, so a missing slot now fails
+offline.
+
+**m5-1653-recipe (b26d806).** The picker showed "Nothing found" for "long handed inserter"
+(run-20261214-164200, 9:31): the game's search does not read the hyphen in "Long-handed" as a
+space. **Fix:** `craftsearch.query` types the English name as the game spells it, for both
+craft and set_recipe. The model matches the whole text, not word by word, so it predicts
+that miss.
+
+**Live, x10, NOT pristine.** Mid-M5 checkpoints were cut from autosaves with
+`checkpoint.write_checkpoint`:
+- run-20261214-164200, from `M3-run-20261214-151557` (1550 kept): **m5-1551 verified first
+  try**, through the change-recipe path. Then 1652/5941, stopped at m5-1653 (above).
+- run-20261214-165427, from `M3-run-20261214-164200` (1652 kept): **m5-1653 verified first
+  try**. Then **2818/5941 verified with 1 recovery**, stopped by hand at **m5-2819-wait**.
+  m5-1659's first attempt was lost to an autosave: the click landed in the save's freeze and
+  no machine GUI opened. The attempt loop recovered it.
+- New checkpoint `M3-run-20261214-165427` holds 2818 verified steps.
+
+**m5-2819-wait, the next blocker.** The wait asks for 24 iron plates in the bus chest at
+(-30.5,-41.5), and it held 0 for the whole 1800 s. That chest (`Compiler.bus_chest`, placed
+`connected=True` at m5-0400 with filters coal / copper-plate / iron-plate) is a simulator
+abstraction: `SimWorld._bus_window` fills any connected container from the shared pool. Its
+docstring says "Live, each filter is one filtered inserter off the bus", but nothing within
+6 tiles of the chest is ever placed. Live it only ever held the 100 coal inserted by hand.
+Every M5 take from it (m5-2821 onwards, ~60 takes) depends on this.
+
+**Next:** build the bus chest's feed for real. Either a filtered inserter per item, fed
+from the smelter columns' plate belts (C3's beltnet routing), or put the takes on the
+smelter output belts / furnaces themselves. The sim must stop filling "connected"
+containers that nothing feeds (REFUSE what the game refuses).
+
+**Other:** the model-M5 sim test (`test_m5_automates_red_science`) fails its 4 h bound at
+14442 s, the same number on the parent commit (older than this iteration).
 
 ## Next
 
