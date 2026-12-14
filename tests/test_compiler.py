@@ -1014,6 +1014,15 @@ def test_a_tree_whose_box_reaches_into_a_tile_is_cleared_before_building_there()
     comp.clear_block(101, -20, 1, 1)
     (clear,) = [s for s in comp.steps if s.kind == "mine"]
     assert clear.expect[0].args["x"] == 100.6875 and clear.expect[0].args["y"] == -18.9375
+    # Live m5-0847-clear (run-20261214-113419): aimed at the tile centre
+    # (100.5, -18.5) with tol 0.45, the action looked for the trunk within
+    # 0.45 of the aim; it stands 0.48 off, so "nothing to mine" x 3. The step
+    # names the trunk, and the simulator refuses the old one.
+    assert (clear.params["tx"], clear.params["ty"]) == (100.6875, -18.9375)
+    world = SimWorld(gd=GD, sim_map=SimMap.from_oracle(db))
+    world.x, world.y = 101.6, -17.9
+    old = Step(id="o", kind="mine", params={"x": 100.5, "y": -18.5, "tol": 0.45})
+    assert "further off" in world.do_mine(old)
 
     # The simulator refuses what the game refused, until the trunk is mined.
     world = SimWorld(gd=GD, sim_map=SimMap.from_oracle(db), inventory={"transport-belt": 1})
