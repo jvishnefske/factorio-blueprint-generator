@@ -1191,7 +1191,7 @@ that miss.
 `connected=True` at m5-0400 with filters coal / copper-plate / iron-plate) is a simulator
 abstraction: `SimWorld._bus_window` fills any connected container from the shared pool. Its
 docstring says "Live, each filter is one filtered inserter off the bus", but nothing within
-6 tiles of the chest is ever placed. Live it only ever held the 100 coal inserted by hand.
+6 tiles of the chest is ever placed. Live it holds the 100 coal inserted by hand at m5-0404 and no plates.
 Every M5 take from it (m5-2821 onwards, ~60 takes) depends on this.
 
 **Next:** build the bus chest's feed for real. Either a filtered inserter per item, fed
