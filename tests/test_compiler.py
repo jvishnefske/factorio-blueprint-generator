@@ -793,6 +793,21 @@ def test_hand_mining_never_names_ore_under_a_building_or_out_of_reach():
         c.mining_tile("stone")
 
 
+def test_hand_mining_keeps_out_of_a_placed_drills_mining_area():
+    """Offline C3b (m5-4055): an electric drill mines a 5x5 square, a tile
+    past its 3x3 body; the hands named such a tile, the drill had emptied it,
+    and the game (and the simulator) went to ore out of reach instead."""
+    tiles = {(x, 0): "copper-ore" for x in range(12)}
+    c = co.Compiler(terrain=SimMap(resources=tiles), gd=GD, config=co.Config())
+    c.stock["electric-mining-drill"] = 1
+    c.pos = (0.5, 3.5)
+    c.place("electric-mining-drill", (1, -1), direction=4)  # body x 1..3, area x 0..4
+    assert c.mining_tile("copper-ore") == (5, 0)
+    c.pos = (4.5, 3.5)
+    c.mine_resource("copper-ore", 3)
+    assert c.steps[-1].params["x"] == 5.5
+
+
 def test_hand_mining_skips_ore_walled_in_by_buildings():
     """The nearest free copper tile can be a gap between electric drills: no
     ground within reach of it can be walked to, so a farther tile is used."""
