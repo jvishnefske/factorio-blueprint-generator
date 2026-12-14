@@ -981,3 +981,51 @@ def test_a_ring_of_belts_is_no_wall_but_no_place_to_stand():
     c2.built |= ring
     c2.pos = (10.5, 10.5)
     assert not c2.can_reach(0.5, 0.5)
+
+
+def test_a_tree_whose_box_reaches_into_a_tile_is_cleared_before_building_there():
+    """Live m5-0848-belt-coal (run-20261214-095729, frame 46:09): the game
+    refused the coal belt at (101.5, -19.5) with "Dead grey trunk is in the
+    way". The trunk stood at (100.69, -18.94), so the map filed it under tile
+    (100, -19), but its collision box (oracle: x 100.09..101.29, y
+    -19.54..-18.34) reaches into the belt's tile (101, -20). clear_block only
+    looked at the trees filed under the block's own tiles and mined nothing;
+    the simulator, checking the same way, placed the belt."""
+    trunk = {
+        "name": "dead-grey-trunk",
+        "x": 100.6875,
+        "y": -18.9375,
+        "x0": 100.08984375,
+        "y0": -19.53515625,
+        "x1": 101.28515625,
+        "y1": -18.33984375,
+    }
+    # Beside it, a tree whose box only grazes the tile's edge (inside the 0.1
+    # a belt's own box stops short of its tile) is not in the way.
+    graze = {"x": 102.45, "y": -18.45, "x0": 102.05, "y0": -18.85, "x1": 102.85, "y1": -18.05}
+    db = {"trees": [trunk, graze]}
+    terrain = SimMap.from_oracle(db)
+    assert terrain.covering((101, -20)) == [(100, -19)]
+    assert terrain.covering((100, -19)) == [(100, -19)]
+    assert terrain.covering((102, -20)) == []
+
+    comp = co.Compiler(terrain=terrain, gd=GD)
+    comp.pos = (104.9, -18.6)
+    comp.clear_block(101, -20, 1, 1)
+    (clear,) = [s for s in comp.steps if s.kind == "mine"]
+    assert clear.expect[0].args["x"] == 100.6875 and clear.expect[0].args["y"] == -18.9375
+
+    # The simulator refuses what the game refused, until the trunk is mined.
+    world = SimWorld(gd=GD, sim_map=SimMap.from_oracle(db), inventory={"transport-belt": 1})
+    world.x, world.y = 104.9, -18.6
+    belt = Step(
+        id="b",
+        kind="place",
+        params={"entity": "transport-belt", "x": 101.5, "y": -19.5, "direction": 12},
+    )
+    assert "blocked by a dead-grey-trunk" in world.do_place(belt)
+    assert world.inventory["transport-belt"] == 1
+    world.x, world.y = 101.6, -17.9
+    assert "mined" in world.do_mine(Step(id="m", kind="mine", params=dict(clear.params)))
+    world.x, world.y = 104.9, -18.6
+    assert "placed transport-belt" in world.do_place(belt)
