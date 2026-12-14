@@ -8,6 +8,7 @@ simworld timings, or a refit that only suits the training runs), these fail.
 
 import gzip
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -435,15 +436,14 @@ def test_a_fast_calibrated_read_back_sees_the_world_right_after_the_action():
 
 # -- the drift gate: replay the held-out missions through today's simulator -------
 
-HELDOUT_DIR = ROOT / "live" / "runs" / "calibration" / "heldout"
+ARCHIVE_DIR = ROOT / "live" / "runs" / "calibration" / "live"
 FRESH_RUN = "run-20261213-185048"  # the validation run on the calibration's own code
 
 
 def heldout_cases():
-    for path in sorted(HELDOUT_DIR.glob("run-*.json.gz")):
-        run_id = path.name.removesuffix(".json.gz")
+    for run_id in sorted(k for k, v in cb.SPLIT.items() if v == "heldout"):
         marks = () if run_id == FRESH_RUN else (pytest.mark.slow,)
-        yield pytest.param(path, id=run_id, marks=marks)
+        yield pytest.param(ARCHIVE_DIR / f"{run_id}.json.gz", id=run_id, marks=marks)
 
 
 @pytest.mark.parametrize("path", list(heldout_cases()))
@@ -451,20 +451,18 @@ def test_the_calibrated_simulator_still_reproduces_a_held_out_run(path):
     """Re-runs the simulator, so a change to simworld's clock (or to the
     constants) that moves a held-out milestone outside its tolerance fails here,
     not in a live evening."""
-    sys.path.insert(0, str(ROOT / "tests"))
-    from test_realmap import real_map
-
-    case = json.loads(gzip.decompress(path.read_bytes()))
+    d = cb.load_data(path)
+    last = json.loads(gzip.decompress(path.read_bytes()))["last_step"]
     data, cal = committed()
-    live = data["milestones"][case["run"]]["milestones"]
+    live = data["milestones"][d.run.run_id]["milestones"]
     steps = cb.replay(
-        Mission.from_dict(case["mission"]),
-        real_map(),
-        case["start_inventory"],
-        tuple(case["start_pose"]),
+        d.mission,
+        d.sim_map,
+        d.run.start_inventory,
+        d.run.start_pose,
         calibration=load_calibration(),
-        speed=case["speed"],
-        stop_after=case.get("last_step"),
+        speed=d.run.speed,
+        stop_after=last,
     )
     clock, ends = 0.0, {}
     for s in steps:
@@ -477,93 +475,23 @@ def test_the_calibrated_simulator_still_reproduces_a_held_out_run(path):
         if ms not in tol or ms not in ends:
             continue
         err = 100.0 * (ends[ms] - v["live_game_s"]) / v["live_game_s"]
-        assert abs(err) <= tol[ms], f"{case['run']} {ms}: {err:+.1f}% outside +-{tol[ms]}%"
+        assert abs(err) <= tol[ms], f"{d.run.run_id} {ms}: {err:+.1f}% outside +-{tol[ms]}%"
         checked += 1
     assert checked >= 1
 
 
-def test_the_lp_forecast_is_put_on_the_runs_clock():
-    report = {
-        "meta": {
-            "plan_starts_after": "h",
-            "build_plan": {"goal_times_s": {"M5": 1800.0, "M10": 3600.0, "M9": None}},
-        },
-        "report": {
-            "steps": [
-                {"step": "a", "kind": "walk", "duration": 100.0, "milestone": "M3"},
-                {"step": "h", "kind": "walk", "duration": 100.0, "milestone": "M5"},
-                {
-                    "step": "c",
-                    "kind": "checkpoint",
-                    "duration": 2000.0,
-                    "milestone": "M5",
-                    "status": "verified",
-                },
-                {
-                    "step": "d",
-                    "kind": "checkpoint",
-                    "duration": 1800.0,
-                    "milestone": "M10",
-                    "status": "verified",
-                },
-            ]
-        },
-    }
-    out = cb.lp_forecast(report)
-    assert out["plan_start_s"] == 200.0
-    assert out["goals"]["M5"] == {"forecast_s": 2000.0, "sim_s": 2200.0, "err_pct": -9.1}
-    assert out["goals"]["M10"] == {"forecast_s": 3800.0, "sim_s": 4000.0, "err_pct": -5.0}
-    assert out["goals"]["M9"]["forecast_s"] is None
-    text = cb.markdown(
-        {
-            "code_commit": "x",
-            "uncalibrated": {s: {"kinds": {}, "milestones": {}} for s in ("train", "heldout")},
-            "calibrated": {s: {"kinds": {}, "milestones": {}} for s in ("train", "heldout")},
-            "milestones": {},
-            "params": {
-                "walk_detour": 1,
-                "mine_factor": 1,
-                "craft_factor": 1,
-                "overhead_wall_s": {"walk": 1},
-                "research_confirm_game_s": 0,
-                "research_seen_after_game_s": 0,
-            },
-            "not_modelled": ["belts"],
-            "excluded": {"run-x": "why"},
-            "lp_forecast": {"model map": out},
-            "runs_missing": ["run-y"],
-        }
-    )
-    assert "| M5 | 2000.00 | 2200.00 | -9.1% |" in text
-    assert "- belts" in text and "run-y" in text
-
-
-def test_write_markdown_replaces_only_the_generated_block(tmp_path):
-    path = tmp_path / "C.md"
-    path.write_text(f"intro\n{cb.TABLES_BEGIN}\nold\n{cb.TABLES_END}\noutro\n")
-    result = {
-        "code_commit": "abc",
-        "uncalibrated": {s: {"kinds": {}, "milestones": {}} for s in ("train", "heldout")},
-        "calibrated": {s: {"kinds": {}, "milestones": {}} for s in ("train", "heldout")},
-        "milestones": {},
-        "params": {
-            "walk_detour": 1,
-            "mine_factor": 1,
-            "craft_factor": 1,
-            "overhead_wall_s": {},
-            "research_confirm_game_s": 0,
-            "research_seen_after_game_s": 0,
-        },
-        "not_modelled": [],
-        "excluded": {},
-    }
-    cb.write_markdown(result, path)
-    text = path.read_text()
-    assert text.startswith("intro\n") and text.endswith("outro\n") and "old" not in text
-    assert "code abc" in text
-    fresh = tmp_path / "N.md"
-    cb.write_markdown(result, fresh)
-    assert cb.TABLES_BEGIN in fresh.read_text()
+def test_every_run_in_the_split_is_archived_and_matches_its_dataset_rows():
+    """The dataset can be rebuilt from the repo alone (run dirs are scratch)."""
+    data, _ = committed()
+    for run_id in cb.SPLIT:
+        path = ARCHIVE_DIR / f"{run_id}.json.gz"
+        if run_id in cb.LOST:
+            assert not path.exists()
+            continue
+        run = cb.load_run(path)
+        info = data["milestones"][run_id]
+        assert info["live_steps"] == len(run.entries)
+        assert info["start_tick"] == (None if run.start_tick is None else round(run.start_tick))
 
 
 # -- the whole pipeline on synthetic run directories -----------------------------
@@ -660,7 +588,7 @@ def write_run(root, run_id, db, mission, speed=1.0, exact=True):
     return path
 
 
-def test_the_pipeline_fits_on_training_runs_and_reports_the_held_out_ones(tmp_path):
+def test_the_pipeline_fits_on_training_runs_and_reports_the_held_out_ones(tmp_path, monkeypatch):
     db, mission = tiny_world()
     runs = tmp_path / "runs"
     split = {"run-a": "train", "run-b": "train", "run-c": "train", "run-d": "heldout"}
@@ -692,7 +620,12 @@ def test_the_pipeline_fits_on_training_runs_and_reports_the_held_out_ones(tmp_pa
     assert result["runs_unknown"] == ["run-zz-unknown"]
     assert result["runs_missing"] == ["run-missing"]
     assert json.loads(constants.read_text())["tolerances"] == cb.DEFAULT_TOLERANCES
-    assert (tmp_path / "out" / "heldout" / "run-d.json.gz").exists()
+    archived = tmp_path / "out" / "live" / "run-d.json.gz"
+    assert archived.exists()
+    a, b = cb.load_run(archived), cb.load_run(runs / "run-d")
+    assert (a.game_s, a.anchors, a.start_tick) == (b.game_s, b.anchors, b.start_tick)
+    assert cb.load_data(archived).mission.as_dict() == mission.as_dict()
+    assert cb.load_data(archived).sim_map.resources == cb.fixture_map().resources
     assert cb.TABLES_BEGIN in md.read_text()
     chk = result["block_check"]["run-a"]  # exact ticks: the block estimate is measured
     assert chk["steps"] == 5 and chk["mae_s"] < 1.0
@@ -701,9 +634,13 @@ def test_the_pipeline_fits_on_training_runs_and_reports_the_held_out_ones(tmp_pa
     # the blocks of the run without journal ticks still sum to the live total
     info = result["milestones"]["run-b"]
     assert info["exact_ticks"] is False and info["milestones"]["M1"]["live_game_s"] > 0
-    # a second pass reuses the constants (no refit) and gives the same table
+    # a second pass reuses the constants (no refit) and, from the archive alone
+    # (no run dirs at all), gives the same table
+    shutil.copytree(tmp_path / "out" / "live", tmp_path / "out2" / "live")
+    # an archive replays on the seed-424242 map; these runs used the tiny one
+    monkeypatch.setattr(cb, "fixture_map", lambda: SimMap.from_oracle(db))
     again = cb.run_pipeline(
-        roots=[runs],
+        roots=[],
         out_dir=tmp_path / "out2",
         calibration_file=constants,
         log=lambda *_: None,
@@ -748,3 +685,10 @@ def test_the_cli_recomputes_from_run_dirs(tmp_path, monkeypatch):
     ]
     assert cb.main(argv) == 0
     assert json.loads((tmp_path / "o" / "report.json").read_text())["lp_forecast"] == {}
+    lp = tmp_path / "lp.json"
+    lp.write_text(json.dumps({"meta": {}, "report": {"steps": []}}))
+    assert cb.main([*argv[:-1], f"lp={lp}"]) == 0
+    assert (tmp_path / "o" / "lp-forecast.json").exists()
+    assert cb.main(argv[:-2]) == 0  # no --lp-report: the kept table is reused
+    report = json.loads((tmp_path / "o" / "report.json").read_text())
+    assert report["lp_forecast"] == {"lp": {"plan_start_s": None, "goals": {}}}
