@@ -1314,6 +1314,28 @@ def test_a_fill_to_insert_tops_a_boiler_up_to_the_level_and_no_further():
     assert boiler.fuel["coal"] == 20.0  # never more than the step's count
 
 
+def test_a_burners_fuel_slot_holds_one_stack():
+    """The game's burners have one fuel slot of one stack: a hand insert moves
+    what fits and the rest stays in the hand (live m5-1037: the boiler held 5
+    coal, 45 of 50 went in). The simulator took any count before."""
+    world = sw.SimWorld(gd=GD, inventory={"coal": 60})
+    furnace = sw.SimEntity(name="stone-furnace", x=0.0, y=0.0, fuel={"coal": 47.4})
+    world.entities.append(furnace)
+    assert "inserted 3x coal" in act(world, "insert", x=0.0, y=0.0, item="coal", count=5)
+    assert furnace.fuel["coal"] == pytest.approx(50.4) and world.inventory["coal"] == 57
+    assert "fuel slot is full" in act(world, "insert", x=0.0, y=0.0, item="coal", count=5)
+    assert world.inventory["coal"] == 57
+    # Wood in the one slot leaves no room for coal.
+    drill = sw.SimEntity(name="burner-mining-drill", x=10.0, y=0.0, fuel={"wood": 2.0})
+    world.entities.append(drill)
+    assert "fuel slot is full" in act(world, "insert", x=10.0, y=0.0, item="coal", count=5)
+    # An empty slot takes a full stack and no more.
+    boiler = sw.SimEntity(name="boiler", x=20.5, y=0.0)
+    world.entities.append(boiler)
+    act(world, "insert", x=20.5, y=0.0, item="coal", count=57)
+    assert boiler.fuel["coal"] == 50.0 and world.inventory["coal"] == 7
+
+
 def test_the_character_walks_across_belts_but_not_through_chests():
     """CI of PR #26/#27, model-map m5-4311-walk: the simulator called a spot
     between belts walled in; in the game the character walks over belts,

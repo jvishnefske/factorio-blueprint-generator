@@ -656,6 +656,11 @@ class Compiler:
         self.boiler: tuple[float, float] | None = None
         self.boiler_joules = 0.0
         self.grid_fed = False
+        # Most coal each hand-fuelled burner may hold, assuming it burnt none
+        # (by its centre). While a plain insert keeps this within the fuel
+        # slot's one stack it cannot overflow; past that the burner is topped
+        # up to a level instead (`insert`).
+        self.fuel_bound: dict[tuple[float, float], int] = {}
 
     # -- step emission helpers -------------------------------------------
 
@@ -1086,6 +1091,10 @@ class Compiler:
             self.walk_over.update(footprint)
         if entity in self.gd.drills:
             self.drilled.update(mining_area(entity, cx, cy, self.gd))
+        if self._burner(entity):
+            # Empty when placed; a belt's inserter may fuel it on its own, so
+            # a belted burner is only ever topped up to a level.
+            self.fuel_bound[(cx, cy)] = self._stack(FUEL) if belted else 0
         if entity in self.gd.poles:
             self.poles.append((cx, cy))
             if not connected:
@@ -1130,6 +1139,16 @@ class Compiler:
         self, pos: tuple[float, float], item: str, count: int, product: str | None = None
     ) -> None:
         self.walk_to(pos[0], pos[1], reach=7.0, tol=2.0, stand_off=3.0)
+        if item == FUEL and pos in self.fuel_bound:
+            bound = self.fuel_bound[pos] + count
+            if bound > self._stack(FUEL):
+                # The slot may overflow: a burner that idles burns less than
+                # its charge, so the harvest rounds' coal piles up (model M5,
+                # m5-0873: the first iron furnace held 50 coal and the next 5
+                # stayed in the hand). Top it up to what this round needs.
+                self.fill(pos, count)
+                return
+            self.fuel_bound[pos] = bound
         # "at least one of it is in there" plus "exactly this much left my
         # hands": a burner eats its fuel while we watch, so demanding the full
         # count still be inside it double-feeds on the retry. Ore going into a
@@ -1145,6 +1164,24 @@ class Compiler:
             timeout=90.0,
         )
         self.stock[item] = max(0, self.stock.get(item, 0) - count)
+
+    def fill(self, pos: tuple[float, float], level: int, tag: str = "insert") -> None:
+        """Top a burner's coal up to `level`, read off the entity live.
+
+        Only "some coal is in it" is checked: what goes in is `level` minus
+        what it holds, which the plan cannot know.
+        """
+        self.emit(
+            "insert",
+            {"x": pos[0], "y": pos[1], "item": FUEL, "count": level, "fill_to": level},
+            [m.entity_contains(pos[0], pos[1], FUEL, 1)],
+            tag=tag,
+            timeout=90.0,
+        )
+        # Worst case for the hands: all of it went in.
+        self.stock[FUEL] = max(0, self.stock.get(FUEL, 0) - level)
+        if pos in self.fuel_bound:
+            self.fuel_bound[pos] = max(self.fuel_bound[pos], level)
 
     def take(self, pos: tuple[float, float], item: str, count: int) -> None:
         self.walk_to(pos[0], pos[1], reach=7.0, tol=2.0, stand_off=3.0)
@@ -1845,6 +1882,19 @@ class Compiler:
         ]
         return max(1, min(caps))
 
+    def _burner(self, entity: str) -> bool:
+        """True for an entity with a burner fuel slot (boiler, burner drill, furnace)."""
+        if entity in self.gd.boilers:
+            return True
+        drill = self.gd.drills.get(entity)
+        if drill is not None:
+            return bool(drill.get("fuel_categories"))
+        info = self.gd.entities.get(entity)
+        if info is not None and info.energy == "burner":
+            return True
+        machine = self.gd.machines.get(entity)
+        return bool(machine and machine.energy == "burner")
+
     def _stack(self, item: str) -> int:
         return int(self.gd.items.get(item, {}).get("stack_size", 50))
 
@@ -2061,6 +2111,8 @@ class Compiler:
         )
         # Worst case for the hands (all of it went in), best for the boiler.
         self.stock[FUEL] = max(0, self.stock.get(FUEL, 0) - coal)
+        if pos in self.fuel_bound:
+            self.fuel_bound[pos] = max(self.fuel_bound[pos], self.BOILER_FILL)
         self.boiler_joules = min(self.boiler_joules + coal * value, self.BOILER_FILL * value)
         # Back to where the plan was: later sites are chosen near the
         # character, and a detour must not move them.

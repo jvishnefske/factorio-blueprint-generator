@@ -623,6 +623,43 @@ def test_m5_brings_its_own_packs_for_logistics():
     assert [s.params["count"] for s in fed] == [GD.techs["logistics"].unit_count]
 
 
+def test_no_plain_coal_insert_can_overflow_a_burners_fuel_slot():
+    """A burner's fuel slot holds one stack (50 coal). The harvest rounds
+    charged each pair's furnace its burn plus a spare, the furnace burnt less
+    while it idled, and model-map M5 stalled at m5-0873-insert with 50 coal in
+    the first iron furnace. A count insert is only safe while everything ever
+    put into that burner (none burnt) fits the stack; past that it is topped
+    up to a level, checked by coal being in it, not by the hand's delta."""
+    mission = co.compile_mission(terrain=SimMap.nauvis_like(), gd=GD, through="M5")
+    stack = int(GD.items["coal"]["stack_size"])
+    burners = {
+        (s.params["x"], s.params["y"])
+        for s in mission.steps
+        if s.kind == "place"
+        and s.params["entity"] in ("stone-furnace", "burner-mining-drill", "boiler")
+    }
+    put: dict = {}
+    fills = 0
+    for s in mission.steps:
+        pos = (s.params.get("x"), s.params.get("y"))
+        if s.kind == "place" and pos in burners:
+            put[pos] = 0
+        if s.kind != "insert" or s.params["item"] != "coal" or pos not in burners:
+            continue
+        if s.params.get("fill_to") is not None:
+            fills += 1
+            assert s.params["fill_to"] <= stack, s.id
+            assert not [c for c in s.expect if c.kind == "item_delta"], s.id
+            put[pos] = max(put[pos], s.params["fill_to"])
+            continue
+        put[pos] += s.params["count"]
+        assert put[pos] <= stack, (s.id, put[pos])
+    assert fills > 0
+    # M1-M3 keep their plain counts: checkpoints of live runs still resume.
+    early = [s for s in mission.steps if s.milestone in ("M1", "M2", "M3") and s.kind == "insert"]
+    assert early and not [s.id for s in early if "fill_to" in s.params]
+
+
 def test_m3_queues_both_researches_before_waiting_for_either():
     """A tech clicked while another runs joins the game's research queue, so
     the second one does not wait for an autosave to confirm the first."""
