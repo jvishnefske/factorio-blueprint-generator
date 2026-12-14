@@ -124,6 +124,10 @@ class FakeSession:
         self.calls.append(("slot_filled", x, y))
         return self._filled
 
+    def icon_in_slot(self, x, y):
+        self.calls.append(("icon_in_slot", x, y))
+        return self._filled
+
     def screenshot(self, path):
         self.calls.append(("screenshot", str(path)))
         return Path(path)
@@ -1016,6 +1020,23 @@ def test_the_recipe_button_is_not_on_the_character_inventory():
         sx, sy = actions.inv_slot_px(slot)
         bx, by = actions.RECIPE_BUTTON
         assert abs(bx - sx) > half or abs(by - sy) > half, slot
+
+
+def test_set_recipe_sees_a_dark_icon_slot_filled_misses():
+    """m5-0444-recipe: the burner drill's dark grey icon fails slot_filled."""
+
+    class DarkIcon(FakeSession):
+        def slot_filled(self, x, y):
+            return False
+
+        def icon_in_slot(self, x, y):
+            return True
+
+    state = FakeState(pose=(0.0, 0.0), entities=[_assembler("automation-science-pack")])
+    live, session, _ = backend(session=DarkIcon(), state=state)
+    detail = live.do_set_recipe(step("set_recipe", x=2.5, y=0.5, recipe="burner-mining-drill"))
+    assert ("click", *actions.RECIPE_PICKER_SLOT, 1) in session.calls
+    assert "set burner mining drill" in detail
 
 
 def test_set_recipe_reports_an_empty_picker():

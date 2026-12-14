@@ -1050,7 +1050,7 @@ class LiveBackend:
         self.sleep(0.5)
         self.session.type_text(recipe)
         self.sleep(1.5)
-        if not self.session.slot_filled(*RECIPE_PICKER_SLOT):
+        if not self.session.icon_in_slot(*RECIPE_PICKER_SLOT):
             self.gui.close_all()
             return f"recipe picker showed no result for {recipe!r}"
         self.session.click(*RECIPE_PICKER_SLOT)
