@@ -61,6 +61,10 @@ INV_SLOT0 = (341, 241)  # first main-inventory slot, character screen open
 INV_PITCH = 31
 INV_COLUMNS = 10
 FIRST_RECIPE_SLOT = (668, 272)  # first result with the crafting search active
+# Result to result in the crafting grid. Measured on the video of
+# run-20261214-064456 (m5-0556-craft, 26:41): "inserter" showed burner
+# inserter, inserter and long-handed inserter centred at x 668, 698, 728.
+CRAFT_PITCH = 30
 # An assembler that has a recipe opens its machine GUI: the character's
 # inventory on the left (the same grid as INV_SLOT0), the machine on the
 # right with a gear button beside the recipe name that opens the picker.
@@ -649,11 +653,15 @@ class LiveBackend:
         self.sleep(CRAFT_SEARCH_SETTLE)
         self.session.type_text(name)
         self.sleep(CRAFT_FILTER_SETTLE)
-        if not self.session.slot_filled(*FIRST_RECIPE_SLOT):
+        # Not always the first result: "inserter" lists the burner inserter
+        # first (m5-0556). The compiler names the slot when it is another.
+        col, row = step.params.get("slot") or (0, 0)
+        at = (FIRST_RECIPE_SLOT[0] + col * CRAFT_PITCH, FIRST_RECIPE_SLOT[1] + row * CRAFT_PITCH)
+        if not self.session.slot_filled(*at):
             self.gui.close_all()
-            return f"recipe search for {name!r} showed no result"
+            return f"recipe search for {name!r} showed no result at slot {(col, row)}"
         for _ in range(clicks):
-            self.session.click(*FIRST_RECIPE_SLOT)
+            self.session.click(*at)
             self.sleep(CRAFT_CLICK_GAP)
         self.gui.close_all()
         return self._await_crafted(item, before, count, clicks, float(step.timeout or 600.0))
