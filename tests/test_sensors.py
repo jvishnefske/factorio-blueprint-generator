@@ -2,13 +2,14 @@
 
 import struct
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from live import sensors  # noqa: E402
+from live import sensors, ticksensor  # noqa: E402
 
 
 class FakeMemory:
@@ -528,3 +529,45 @@ def test_relock_at_speed_eight_accepts_a_fast_counter(monkeypatch):
     suite.speed = 8
     assert suite.ensure() is True
     assert tick.addr == 0x7000 and suite.relocks == 1
+
+
+class _FakeTickMemory(ticksensor.TickSensor):
+    """A TickSensor over fake cells: `live` count at `ups` from t0, the rest
+    stay where they were (a freed mirror, or every one while paused)."""
+
+    def __init__(self, live, frozen, ups=600.0, start=496_863):
+        cells = [*frozen, *live]
+        super().__init__(pid=0, addr=cells[0], mem_fd=-1, mirrors=cells, ups=ups)
+        self.live, self.start, self.t0 = set(live), start, time.monotonic()
+
+    def read_at(self, addr):
+        if addr in self.live:
+            return self.start + int((time.monotonic() - self.t0) * self.ups)
+        return self.start
+
+
+def test_a_wait_on_a_dead_tick_mirror_moves_to_the_mirrors_still_counting():
+    """Live m5-0224 (run-20261214-043846): the mirror read froze at 496863
+    while the game ran on at x10; wait() spun out its 30 s timeout with the
+    walk key held and the character ended 34 tiles off in a forest."""
+    tick = _FakeTickMemory(live=[0x2000, 0x3000, 0x4000], frozen=[0x1000])
+    t0 = time.monotonic()
+    got = tick.wait(496_863 + 30, timeout=2.0)
+    assert got >= 496_863 + 30
+    assert time.monotonic() - t0 < 0.5
+    assert tick.addr in {0x2000, 0x3000, 0x4000}
+    assert tick.info["switches"][0][0] == 0x1000
+
+
+def test_a_paused_game_freezes_every_mirror_and_the_wait_stays_put():
+    tick = _FakeTickMemory(live=[], frozen=[0x1000, 0x2000, 0x3000])
+    with pytest.raises(TimeoutError):
+        tick.wait(496_863 + 30, timeout=0.2)
+    assert tick.addr == 0x1000 and "switches" not in tick.info
+
+
+def test_one_stray_counting_cell_is_not_a_quorum():
+    tick = _FakeTickMemory(live=[0x2000], frozen=[0x1000, 0x3000])
+    with pytest.raises(TimeoutError):
+        tick.wait(496_863 + 30, timeout=0.2)
+    assert tick.addr == 0x1000

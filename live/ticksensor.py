@@ -112,9 +112,41 @@ class TickSensor:
     info: dict = field(default_factory=dict)
 
     def read(self) -> int:
-        raw = os.pread(self.mem_fd, 4, self.addr)
+        return self.read_at(self.addr)
+
+    def read_at(self, addr: int) -> int:
+        raw = os.pread(self.mem_fd, 4, addr)
         (v,) = struct.unpack("<I", raw)
         return v
+
+    #: Wall seconds without a new tick before wait() asks the other mirrors.
+    STALL_CHECK_S = 0.03
+    #: How many of the known mirrors that check reads.
+    STALL_MIRRORS = 24
+
+    def _live_mirror(self, now: int) -> int | None:
+        """A mirror that is counting while the one we read is not, if any.
+
+        A paused game (menu, autosave) freezes every mirror alike; a freed
+        cell freezes alone. Two or more mirrors agreeing on a tick ahead of
+        ours mean ours died: return the one to read instead.
+        """
+        ahead: list[tuple[int, int]] = []
+        for addr in self.mirrors[: self.STALL_MIRRORS]:
+            if addr == self.addr:
+                continue
+            try:
+                v = self.read_at(addr)
+            except (OSError, OverflowError, struct.error, ValueError):
+                continue
+            if now < v <= now + 10_000_000:
+                ahead.append((v, addr))
+        if len(ahead) < 2:
+            return None
+        ahead.sort()
+        median = ahead[len(ahead) // 2][0]
+        agree = [(v, a) for v, a in ahead if abs(v - median) <= 64]
+        return agree[len(agree) // 2][1] if len(agree) >= 2 else None
 
     def measure_ups(self, sample_s: float = 0.5) -> float:
         """Measured tick rate over a wall interval; updates self.ups."""
@@ -129,15 +161,30 @@ class TickSensor:
         """Return as soon as tick >= target: sleep most of the way, then spin."""
         deadline = time.monotonic() + timeout
         period = 1.0 / max(self.ups, 1.0)
+        last, moved = None, time.monotonic()
         while True:
             now = self.read()
             if now >= target:
                 return now
-            if time.monotonic() > deadline:
+            wall = time.monotonic()
+            if now != last:
+                last, moved = now, wall
+            elif wall - moved > self.STALL_CHECK_S:
+                # Live m5-0224 (run-20261214-043846): the cell we read froze
+                # while the game ran on at x10. The mover held its key for the
+                # whole 30 s timeout and the character ended 34 tiles off in
+                # a forest. Ask the other mirrors instead of waiting it out.
+                alive = self._live_mirror(now)
+                if alive is not None:
+                    self.info.setdefault("switches", []).append((self.addr, alive, now))
+                    self.addr = alive
+                    continue
+                moved = wall  # all frozen alike: a paused game; check again later
+            if wall > deadline:
                 raise TimeoutError(f"tick {target} not reached (now {now})")
             remaining = (target - now) * period
             if remaining > 2.5 * period:
-                time.sleep(remaining - 2 * period)
+                time.sleep(min(remaining - 2 * period, self.STALL_CHECK_S))
             # else: pure spin — read() is ~1 µs, so this burns < 2 tick periods
 
     def close(self) -> None:
