@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import random
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -661,6 +662,11 @@ class TestPerformanceAndPurity:
         assert avg_ms < 25.0, f"diff_events(2000 entities) took {avg_ms:.2f} ms"
 
     def test_no_cv2_or_memory_reader_imported(self) -> None:
-        assert "cv2" not in sys.modules
-        assert "live.state" not in sys.modules
-        assert "live.memscan" not in sys.modules
+        # In a fresh interpreter: other tests in the same session import live.state.
+        code = (
+            "import sys, live.events;"
+            "bad=[m for m in ('cv2','live.state','live.memscan') if m in sys.modules];"
+            "sys.exit(1 if bad else 0)"
+        )
+        root = Path(__file__).resolve().parent.parent
+        assert subprocess.run([sys.executable, "-c", code], cwd=root, check=False).returncode == 0
