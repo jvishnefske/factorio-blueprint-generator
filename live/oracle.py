@@ -25,7 +25,9 @@ Quirks learned empirically (Factorio 2.0.77 headless):
 
 from __future__ import annotations
 
+import functools
 import json
+import os
 import shutil
 import signal
 import subprocess
@@ -271,11 +273,17 @@ def _as_list(value: object) -> list:
     return value if isinstance(value, list) else []
 
 
-def _die_with_parent() -> None:
-    """preexec_fn: the kernel SIGKILLs this child when its parent dies (PR_SET_PDEATHSIG)."""
+def _die_with_parent(parent: int) -> None:
+    """preexec_fn: the kernel SIGKILLs this child when its parent dies (PR_SET_PDEATHSIG).
+
+    If the parent died between the fork and the prctl, the signal will never
+    come (the child was already reparented), so the child exits at once.
+    """
     import ctypes
 
     ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL, 0, 0, 0)
+    if os.getppid() != parent:
+        os._exit(1)
 
 
 def start_server(
@@ -320,7 +328,9 @@ def start_server(
             stdin=subprocess.PIPE,
             stdout=log,
             stderr=subprocess.STDOUT,
-            preexec_fn=_die_with_parent if die_with_parent else None,
+            preexec_fn=functools.partial(_die_with_parent, os.getpid())
+            if die_with_parent
+            else None,
         )
     return proc, stdout_log
 

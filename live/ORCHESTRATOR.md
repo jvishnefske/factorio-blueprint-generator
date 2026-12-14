@@ -154,7 +154,9 @@ replayed, and no walk back is inserted, because the save's pose is exact.
 
 **Rotation**: the newest `keep_checkpoints` (default 3) per job plus every milestone
 checkpoint are kept; older ones are deleted, manifest first. The newest is never
-deleted.
+deleted. A stop that lands on a milestone boundary is written as that milestone's
+checkpoint, so it is kept too. Two checkpoints on one tick (two milestones ending
+together) get a `-2` suffix.
 
 **Relation to live/checkpoint.py** (the GUI runs' C1 milestone checkpoints): the same
 idea and the same file names for save, journal and mission. The source differs. A GUI
@@ -169,10 +171,21 @@ resume is not used: a headless resume plays the frozen mission, checked by hash.
   (renamed into place) before the worker reports it.
 - Workers outlive a daemon restart. On start the daemon adopts every recorded worker
   whose PID is alive and whose command line names its run directory, and re-reads its
-  events from the start (idempotent). A worker that is gone is finished from its
-  `exit.json`, or marked `lost` and re-queued. It resumes from its newest checkpoint
-  that verifies; a checkpoint written just before the daemon died is found on disk
-  and registered.
+  events from the start (idempotent). If the old daemon died before it wrote the PID,
+  the worker's own `worker.pid` (written first thing) or a `/proc` search for the run
+  directory finds it, so it is adopted, not doubled. A worker that is gone is finished
+  from its `exit.json`, or marked `lost` and re-queued.
+- A worker holds an exclusive lock on its job directory for its whole life. If
+  something still holds it, a second worker backs off at once (outcome `preempted`,
+  so the job is retried) instead of writing the same journal and checkpoints.
+- A job resumes from its newest checkpoint that verifies. Before every start the
+  daemon registers checkpoints that are on disk but were never reported (a worker
+  killed between the rename and its event). A checkpoint that fails verification is
+  moved aside (`.corrupt-<name>`) and taken out of the rotation. A checkpoint that a
+  waiting or running job names as `start_from` is never rotated away.
+- A worker killed after its final checkpoint but before its `exit.json` resumes from
+  the final checkpoint, which carries the result: it reports that result and plays
+  nothing.
 - The game server dies with its worker (`PR_SET_PDEATHSIG`), so a worker killed with
   -9 leaves no game behind. The daemon also SIGKILLs a lost worker's recorded server
   PID if it still runs and is provably ours.
@@ -239,8 +252,65 @@ you need one row per tick.
 
 ## Throughput
 
-THROUGHPUT_PLACEHOLDER
+Measured 2026-12-14 with `tools/orch_bench.py`, through the orchestrator itself (an
+in-process daemon, real worker processes, one game per slot).
+
+**The factory**: M1..M3 compiled against the real seed-424242 map, played as one
+mission job: 211/211 steps verified, 122412 ticks, 102 s wall. Its final checkpoint
+holds 6 stone furnaces, 3 burner drills, an offshore pump, a boiler, a steam engine,
+a pipe, 2 poles and a lab, with automation, automation-science-pack,
+electric-mining-drill, electronics and steam-power researched. That is the whole M3
+milestone (M3 is "first power and research"), so it is small.
+
+**The run**: N `live.orch.rollouts:idle` jobs started from that checkpoint in N slots,
+36000 ticks (10 game minutes) each, in chunks of 600 ticks. Per game = ticks /
+seconds spent stepping (boot excluded). Aggregate = total ticks / the longest game's
+stepping time.
+
+| map | games | per game, ticks/s (median, min-max) | aggregate ticks/s | x real time, aggregate |
+|---|---|---|---|---|
+| M3 factory | 1 | 1467 | 1467 | 24 |
+| M3 factory | 8 | 809 (800-814) | 6404 | 107 |
+| M3 factory | 16 | 547 (543-549) | 8684 | 145 |
+| empty map | 1 | 1436 | 1436 | 24 |
+| empty map | 8 | 764 (757-769) | 6059 | 101 |
+| empty map | 16 | 563 (558-566) | 8925 | 149 |
+
+**Caveat: the host was shared.** The campaign's live GUI game was running at the same
+time: about 7 cores of software rendering, its ffmpeg capture, and an unrelated Java
+process. Load average was about 30 on 20 cores before the bench and 69 at its end.
+The 8- and 16-game rows are therefore lower bounds. The earlier, quieter measurement
+of the headless backend (live/HEADLESSBACKEND.md) got about 1700 ticks/s per game
+and 12.8k aggregate for 16 empty maps. The M3 factory steps at the same speed as the
+empty map: with 16 entities the map itself (chunks, pollution, enemies) dominates the
+cost. A larger factory has not been measured. Memory: about 0.4 GB per game,
+uncapped by design.
+
+A mission job is slower than pure stepping. M1..M3 ran at about 1200 ticks/s overall
+(122412 ticks in 102 s, boot included), against about 1450 for pure stepping. The
+difference is the console round trips of every observe and action.
 
 ## Tests
 
-TESTS_PLACEHOLDER
+Fast (no game, run in CI; 206 orchestrator tests, every `live.orch` module at
+97-100% line coverage):
+
+| file | what |
+|---|---|
+| `test_orch_scheduler.py` | the pure policy: FIFO within a priority, order, aging, max_preemptions, min run time, victim choice, no double preemption |
+| `test_orch_db.py` | schema, WAL, CHECK constraints, schema-version guard, requests on terminal jobs, two connections |
+| `test_orch_daemon.py` | the daemon on a virtual clock over `tests/orch_fakes.py` (an in-process FakeRunner that writes real checkpoint files): preemption and exact resume tick, pause/resume/cancel/reprioritise, drain, rotation, recovery after a simulated kill -9 (disk-only checkpoints, adopted workers, vanished workers), corrupt checkpoints, `start_from` protection |
+| `test_orch_runner.py` | ProcessRunner with a real child process: start, poll, signals, adopt, crash = lost, PID ownership, adopting a worker whose PID was never recorded |
+| `test_orch_worker.py` | the worker on a fake game that saves real zips: straight run, preempt/resume identical to straight, crash after a checkpoint, cancel, tick and wall budgets across preemptions, trace rows across preemptions, rollouts and their state, `start_from`, the job lock, final-checkpoint resume |
+| `test_orch_contract.py`, `test_orch_verify.py` | spec/config validation, checkpoint format, protocol, the determinism diff |
+| `test_orch_cli.py`, `test_orch_http.py` | every subcommand and error path; the status page and its endpoints, HTML escaping, loopback binding |
+
+Real game (`-m game`, also `slow`; about 6 minutes): `tests/test_orch_game.py`, the five
+runs listed under determinism evidence plus a check that every surviving checkpoint
+verifies. `tests/test_headless_game.py` (10) covers the backend itself.
+
+```
+pytest -m "not game and not slow" -n 8 --cov        # fast suite, coverage floor 95
+pytest -m game tests/test_orch_game.py              # needs the nix store Factorio
+```
+

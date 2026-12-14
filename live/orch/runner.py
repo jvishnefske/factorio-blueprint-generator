@@ -100,6 +100,26 @@ def kill_owned(pid: int | None, marker: str, sig: int = signal.SIGKILL) -> bool:
     return True
 
 
+#: The worker writes its PID here first thing (live/orch/worker.py).
+PIDFILE = "worker.pid"
+
+
+def find_worker_pid(run_dir: Path | str) -> int | None:
+    """The live worker of `run_dir`: its PID file, else a /proc search for a process
+    whose command line names the run directory (None if there is none)."""
+    marker = str(run_dir)
+    try:
+        pid = int((Path(run_dir) / PIDFILE).read_text().strip())
+    except (OSError, ValueError):
+        pid = None
+    if owned(pid, marker):
+        return pid
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit() and owned(int(entry.name), marker):
+            return int(entry.name)
+    return None
+
+
 class ProcessHandle:
     def __init__(self, run_json: dict, pid: int, proc: subprocess.Popen | None, offset: int = 0):
         self.run_id = int(run_json["run_id"])

@@ -56,7 +56,13 @@ from live.orch.db import (
     TERMINAL,
     open_db,
 )
-from live.orch.runner import LOST, SIG_CANCEL, SIG_CHECKPOINT_STOP, kill_owned
+from live.orch.runner import (
+    LOST,
+    SIG_CANCEL,
+    SIG_CHECKPOINT_STOP,
+    find_worker_pid,
+    kill_owned,
+)
 
 LOCK = "daemon.lock"
 
@@ -132,7 +138,14 @@ class Daemon:
                 run_json = json.loads((run_dir / P.RUN_JSON).read_text())
             except (OSError, json.JSONDecodeError):
                 run_json = None
-            handle = self.runner.adopt(run_json, run.pid) if run_json is not None else None
+            # The PID may be unrecorded: the old daemon died between starting
+            # the worker and writing its PID. The worker's own PID file (or a
+            # /proc search for its run directory) finds it, so it is adopted and
+            # never doubled by a second attempt.
+            pid = run.pid if run.pid else find_worker_pid(run_dir)
+            handle = self.runner.adopt(run_json, pid) if run_json is not None else None
+            if handle is not None and pid != run.pid:
+                self.db.set_run(run.id, pid=pid)
             if handle is not None:
                 self.handles[run.id] = handle
                 self.db.event("recovered", run.job_id, run.id, adopted=True, pid=run.pid)
@@ -334,13 +347,22 @@ class Daemon:
             )
         self._rotate(run.job_id)
 
+    def _protected(self) -> set[str]:
+        """Checkpoints a waiting or running job starts from (spec.start_from)."""
+        return {
+            str(Path(j.spec["start_from"]).resolve())
+            for j in self.db.jobs()
+            if j.state not in TERMINAL and j.spec.get("start_from")
+        }
+
     def _rotate(self, job_id: int) -> None:
         cps = self.db.checkpoints(job_id)
         if not cps:
             return
         newest = cps[-1]
+        protected = self._protected()
         for cp in ckpt.select_for_deletion(cps, self.cfg.keep_checkpoints):
-            if cp.id == newest.id:
+            if cp.id == newest.id or str(Path(cp.path).resolve()) in protected:
                 continue
             ckpt.delete(Path(cp.path))
             self.db.mark_checkpoint_deleted(cp.id)
@@ -448,12 +470,24 @@ class Daemon:
             try:
                 ckpt.load(Path(cp.path))
             except (ckpt.CheckpointError, OSError, json.JSONDecodeError) as exc:
-                self.db.event("warn", job.id, msg=f"checkpoint {cp.path} unusable: {exc}")
+                self._retire(job.id, cp, exc)
                 continue
             return cp.id, cp.path
         return None, job.spec.get("start_from")
 
+    def _retire(self, job_id: int, cp, exc: Exception) -> None:
+        """Take a checkpoint that fails verification out of use (kept aside, not deleted):
+        it would otherwise stay "newest" and push good ones out of the rotation."""
+        path = Path(cp.path)
+        aside = path.with_name(f".corrupt-{path.name}")
+        with contextlib.suppress(OSError):
+            path.rename(aside)
+        self.db.mark_checkpoint_deleted(cp.id)
+        self.db.event("warn", job_id, msg=f"checkpoint {cp.path} unusable: {exc}", moved=str(aside))
+
     def _start(self, job) -> None:
+        # a checkpoint a just-crashed worker wrote but never reported is on disk only
+        self._register_disk_checkpoints(job)
         now = self._now()
         used = {r.slot for r in self.db.runs(state=RUN_RUNNING)}
         slot = next(s for s in range(self.cfg.slots + len(used)) if s not in used)

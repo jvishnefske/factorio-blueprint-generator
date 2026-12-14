@@ -541,9 +541,16 @@ def test_corrupt_checkpoint_is_skipped_on_resume(env):
     (Path(newest.path) / ckpt.SAVE).write_bytes(b"garbage")
     env.db.request(j, "resume")
     env.step()
-    prev = env.db.checkpoints(j)[-2]
+    prev = env.db.checkpoints(j, include_deleted=True)[-2]
     assert env.runner.start_ticks(j)[-1] == prev.tick
     assert any("unusable" in e["detail"].get("msg", "") for e in env.db.events(j))
+    # retired: out of the rotation (deleted), and set aside on disk, not destroyed
+    bad = env.db.checkpoint(newest.id)
+    assert bad.deleted is not None and not Path(newest.path).exists()
+    aside = Path(newest.path).with_name(f".corrupt-{Path(newest.path).name}")
+    assert aside.is_dir() and not any(
+        m["path"] == newest.path for m in ckpt.scan(Path(aside).parent.parent)
+    )
 
 
 def test_start_from_spec(env, tmp_path):
@@ -660,3 +667,42 @@ def test_run_daemon_without_http_module(tmp_path, monkeypatch):
 
 def test_default_sleep_sleeps():
     D._sleep(0)
+
+
+def test_a_lost_worker_resumes_from_a_checkpoint_it_wrote_but_never_reported(env, tmp_path):
+    """The worker renamed a checkpoint into place and died before its event: the
+    daemon (still alive) must not resume from an older one."""
+    j = env.submit(ticks=1000, vanish_at=270, checkpoint_every=100)
+    env.until(lambda: (env.db.job(j).tick or 0) >= 200)
+    assert env.db.job(j).recoveries == 0 and env.db.newest_checkpoint(j).tick == 200
+    save = tmp_path / "s.zip"
+    with zipfile.ZipFile(save, "w") as zf:
+        zf.writestr("level.dat", b"x")
+    ckpt.write(
+        Path(env.db.job(j).job_dir) / "checkpoints",
+        tick=240,
+        reason="periodic",
+        save=save,
+        journal=None,
+        mission=None,
+        backend={},
+        meta={},
+        run_id=None,
+    )
+    env.until(lambda: env.db.job(j).recoveries == 1)
+    env.step()
+    assert env.runner.start_ticks(j)[-1] == 240
+
+
+def test_rotation_keeps_a_checkpoint_another_job_starts_from(env):
+    a = env.submit(ticks=2000, checkpoint_every=100, name="a")
+    env.until(lambda: len(env.db.checkpoints(a)) >= 1)
+    first = env.db.checkpoints(a)[0]
+    spec = validate({**fake_spec(ticks=100), "start_from": first.path})
+    b = env.db.submit("b", "rollout", spec, 5, 1000, env.root / "jobs")
+    env.db.request(b, "pause")
+    env.step()
+    env.until(lambda: env.state(a) == DB.DONE)
+    assert env.state(b) == DB.PAUSED
+    kept = {c.path for c in env.db.checkpoints(a)}
+    assert first.path in kept and Path(first.path).exists()

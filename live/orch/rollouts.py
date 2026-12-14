@@ -16,7 +16,8 @@ import time
 def idle(backend, budget) -> dict:
     """Run the factory without acting: ``args.ticks`` (default: the tick budget) in
     chunks of ``args.chunk`` ticks (default 600). The throughput benchmark."""
-    total = budget.args.get("ticks") or budget.ticks_left
+    # fixed at the first call: after a resume the budget left is smaller, the goal is not
+    total = budget.state.setdefault("total", budget.args.get("ticks") or budget.ticks_left)
     if not total:
         raise ValueError("idle needs args.ticks or a tick budget")
     chunk = int(budget.args.get("chunk", 600))
@@ -40,7 +41,9 @@ def idle(backend, budget) -> dict:
 def observe_every(backend, budget) -> dict:
     """Like :func:`idle`, but look at the world every ``args.every`` ticks and keep a
     short summary per look (tick, entity count, inventory size) in the state."""
-    total = int(budget.args.get("ticks") or budget.ticks_left or 0)
+    total = int(
+        budget.state.setdefault("total", budget.args.get("ticks") or budget.ticks_left or 0)
+    )
     every = int(budget.args.get("every", 600))
     looks = budget.state.setdefault("looks", [])
     done = int(budget.state.get("done", 0))

@@ -41,7 +41,9 @@ from pathlib import Path
 
 from live.orch import ckpt
 from live.orch import protocol as P
+from live.orch.runner import PIDFILE
 
+JOB_LOCK = ".worker.lock"
 EXIT_CODES = {P.OUT_DONE: 0, P.OUT_PREEMPTED: 0, P.OUT_CANCELLED: 0, P.OUT_FAILED: 1}
 #: Seconds between progress events (at most one per step otherwise).
 PROGRESS_EVERY = 1.0
@@ -145,6 +147,10 @@ class Worker:
         self._progress_at = 0.0
         self._progress_tick = 0
         self.last_checkpoint: str | None = None
+        #: The result of a job resumed from its own final checkpoint (nothing to play).
+        self.completed: dict | None = None
+        self.final_result: dict | None = None
+        self._lock = None
 
     # -- plumbing -------------------------------------------------------------
 
@@ -325,6 +331,8 @@ class Worker:
                 self.played = list(manifest.get("steps_played") or [])
                 return manifest.get("next_step")
             return None
+        if manifest.get("reason") == "final" and manifest.get("result") is not None:
+            self.completed = manifest["result"]
         self.job_start_tick = int(manifest.get("job_start_tick", self.tick))
         self.wall_before = float(manifest.get("wall_used", 0.0))
         self.last_ckpt_tick = int(manifest["tick"])
@@ -378,6 +386,8 @@ class Worker:
             "mission_source": self.spec.get("mission"),
             "provenance": provenance(),
         }
+        if reason == "final":
+            meta["result"] = self.final_result
         path, digest = ckpt.write(
             self.job_dir / "checkpoints",
             tick=tick,
@@ -427,7 +437,11 @@ class Worker:
         if self.stop_request == "cancel":
             raise Stop("cancel")
         if self.stop_request == "preempt":
-            self.checkpoint("preempt", next_step)
+            # At a milestone boundary the stop's checkpoint is that milestone's
+            # (rotation keeps milestone checkpoints; a resume would not write it).
+            reason = "milestone" if self.pending_milestone else "preempt"
+            self.pending_milestone = None
+            self.checkpoint(reason, next_step)
             raise Stop("preempt")
         if self.budget_spent():
             raise Stop("budget")
@@ -530,7 +544,36 @@ class Worker:
         )
         return EXIT_CODES[outcome]
 
+    def claim(self) -> bool:
+        """Record this process's PID and take the job's lock (False: someone has it).
+
+        The PID file lets a restarted daemon adopt a worker its predecessor
+        started but died before recording. The lock makes sure two workers never
+        play one job (its journal, trace and checkpoints) at once, whatever a
+        crash left behind.
+        """
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        (self.run_dir / PIDFILE).write_text(str(_pid()))
+        self.job_dir.mkdir(parents=True, exist_ok=True)
+        self._lock = (self.job_dir / JOB_LOCK).open("w")
+        try:
+            fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self._lock.close()
+            self._lock = None
+            return False
+        return True
+
+    def release(self) -> None:
+        if self._lock is not None:
+            fcntl.flock(self._lock, fcntl.LOCK_UN)
+            self._lock.close()
+            self._lock = None
+
     def main(self) -> int:
+        if not self.claim():
+            # Not a failure of the job: it goes back to the queue and tries again.
+            return self.finish(P.OUT_PREEMPTED, error="another worker holds this job")
         try:
             if self.kind in ("mission", "trace"):
                 self.prepare_mission()
@@ -540,11 +583,16 @@ class Worker:
             server_pid = getattr(self.backend.console, "pid", None)
             self.event("started", pid=_pid(), server_pid=server_pid, tick=self.tick)
             self._progress_tick = self.tick
+            if self.completed is not None:
+                # resumed from this job's own final checkpoint: it already finished
+                self.log("[worker] the checkpoint is the job's final one: nothing left to play")
+                return self.finish(P.OUT_DONE, self.completed)
             if self.kind in ("mission", "trace"):
                 result = self.run_mission(start_at)
             else:
                 result = self.run_rollout()
             self.played_out(result)
+            self.final_result = result
             self.checkpoint("final", None)
             self.progress(None, force=True)
             return self.finish(P.OUT_DONE, result)
@@ -561,6 +609,7 @@ class Worker:
                     self.backend.close()
                 except Exception as exc:  # the process exits anyway
                     self.log(f"[worker] closing the game raised {exc!r}")
+            self.release()
 
     def played_out(self, result: dict) -> None:
         """Stamp the result with clock, ticks, wall and provenance; write final.json."""

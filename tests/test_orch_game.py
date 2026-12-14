@@ -202,8 +202,9 @@ def test_random_preemptions_and_pauses_leave_the_game_identical(root, mission, r
         runs = loop.state.runs(job_id=victim)
         assert len(runs) == len(targets) + 1
         assert all(r.from_checkpoint is not None for r in runs[1:])
-        reasons = [c.reason for c in loop.state.checkpoints(victim, include_deleted=True)]
-        assert reasons.count("preempt") == len(targets)
+        assert [r.outcome for r in runs] == ["preempted"] * len(targets) + ["done"]
+        stops = [loop.state.checkpoint(r.from_checkpoint).reason for r in runs[1:]]
+        assert set(stops) <= {"preempt", "milestone"}  # a stop on a milestone boundary is its
         assert job.preemptions == len(targets) // 2  # pauses are not preemptions
         assert loop.max_active <= 1
         assert_identical(reference, job)

@@ -232,3 +232,55 @@ def test_daemon_drives_real_processes(runner, tmp_path):
         assert daemon.active_count() == 0
     finally:
         db.close()
+
+
+def test_find_worker_pid_by_its_pidfile_or_by_its_command_line(runner, tmp_path):
+    rj = run_json(tmp_path, "wait")
+    h = runner.start(rj)
+    run_dir = Path(rj["run_dir"])
+    try:
+        # no PID file yet: found by a /proc search for the run directory
+        assert wait_for(lambda: R.find_worker_pid(run_dir)) == h.pid
+        (run_dir / R.PIDFILE).write_text(str(h.pid))
+        assert R.find_worker_pid(run_dir) == h.pid
+        (run_dir / R.PIDFILE).write_text("1")  # stale: not ours, search again
+        assert R.find_worker_pid(run_dir) == h.pid
+    finally:
+        h.signal(R.SIG_CANCEL)
+        wait_for(h.exit_record)
+    (run_dir / R.PIDFILE).write_text("garbage")
+    assert R.find_worker_pid(run_dir) is None
+
+
+def test_a_restarted_daemon_adopts_a_worker_whose_pid_was_never_recorded(runner, tmp_path):
+    """kill -9 between starting a worker and recording its PID: the next daemon must
+    adopt that worker, not start a second one on the same job."""
+    from live.orch import db as D
+    from live.orch.daemon import Daemon
+    from live.orch.spec import Config
+
+    root = tmp_path / "orch"
+    cfg = Config(slots=2, poll_seconds=0.02)
+    db = D.open_db(root)
+    first = None
+    try:
+        job = db.submit("w", "rollout", {"mode": "wait"}, 5, 10, root / "jobs")
+        daemon = Daemon(root, cfg, runner, db=db, log=lambda m: None)
+        daemon.recover()
+        daemon.step()
+        run = db.runs(job_id=job)[0]
+        first = daemon.handles[run.id]
+        db.set_run(run.id, pid=None)  # the PID never made it into the state file
+        again = Daemon(root, cfg, runner, db=db, log=lambda m: None)
+        again.recover()
+        assert db.run(run.id).pid == first.pid and run.id in again.handles
+        again.step()
+        assert len(db.runs(job_id=job)) == 1 and db.job(job).state == D.RUNNING
+        # its signal handlers are up once it said 'started'
+        wait_for(lambda: again.step() or db.run(run.id).start_tick == 0)
+        again.request_drain()
+        wait_for(lambda: again.step() or db.job(job).state == D.PREEMPTED)
+    finally:
+        if first is not None and first.exit_record() is None:
+            first.signal(R.SIG_CANCEL)
+        db.close()

@@ -97,8 +97,10 @@ def write(
     dest_root = Path(dest_root)
     dest_root.mkdir(parents=True, exist_ok=True)
     final = dest_root / checkpoint_name(tick, reason, run_id)
-    if final.exists():
-        raise CheckpointError(f"{final} exists")
+    n = 1
+    while final.exists():  # two milestones can end on one tick (a wait that already holds)
+        n += 1
+        final = dest_root / f"{checkpoint_name(tick, reason, run_id)}-{n}"
     tmp = dest_root / f".tmp-{final.name}-{time.time_ns()}"
     tmp.mkdir()
     try:
