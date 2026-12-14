@@ -457,6 +457,88 @@ def stamp_report(path: Path, fields: dict, say=log) -> None:
     path.write_text(json.dumps(report, indent=1))
 
 
+#: Game seconds the end of a run waits for the autosave its last checkpoint
+#: needs: the autosave interval (2 game minutes) and some slack.
+CHECKPOINT_WAIT_GAME_S = 150.0
+
+
+def compile_config(config: co.Config) -> dict:
+    """The parts of a Config a run sets, as json (mission.meta["config"])."""
+    return {
+        "labs": config.labs,
+        "start_inventory": dict(config.start_inventory),
+        "hand_craft_limit": config.hand_craft_limit,
+    }
+
+
+def chain_observers(*observers):
+    """One supervisor observer calling each of `observers` (None ones skipped)."""
+    live = [o for o in observers if o is not None]
+
+    def observe(event: str, step, result=None) -> None:
+        for o in live:
+            o(event, step, result)
+
+    return observe
+
+
+def seed_from_checkpoint(args, workdir: Path, fast, say) -> dict:
+    """`--from-checkpoint DIR`: recompile with today's compiler, seed `workdir`.
+
+    Returns the checkpoint's metadata (its ``dir`` and ``pristine`` go into the
+    report). Raises when the checkpoint is incomplete, from a fast run while
+    this one is not (the save keeps game.speed), or when the milestones it
+    reached are compiled differently now (live/checkpoint.prepare_resume).
+    """
+    from live import checkpoint as ck
+
+    src = Path(args.from_checkpoint)
+    meta = ck.load_checkpoint(src)
+    if meta.get("fast") and fast is None:
+        raise ck.CheckpointError(
+            f"it was saved by a fast run (game.speed={meta['fast']}, kept in the save); "
+            f"pass --fast {meta['fast']}"
+        )
+    cfg = meta.get("config")
+    if not cfg:
+        raise ck.CheckpointError("it records no compile config (made before checkpoints had one)")
+    config = co.Config(
+        labs=cfg["labs"],
+        start_inventory=dict(cfg["start_inventory"]),
+        hand_craft_limit=cfg["hand_craft_limit"],
+    )
+    terrain = SimMap.from_oracle(json.loads((src / ck.MAP).read_text()))
+    say(f"[speedrun] recompiling through {args.through} for checkpoint {src.name}")
+    mission, reached, shortfall = compile_furthest(terrain, config, args.through, say)
+    mission.meta["plan"] = {
+        "asked_through": args.through,
+        "planned_through": reached,
+        "plan_shortfall": shortfall,
+        "hand_craft_limit_s": config.hand_craft_limit,
+    }
+    mission.meta["config"] = compile_config(config)
+    plan = ck.prepare_resume(src, mission)
+    ck.seed_workdir(src, workdir, plan)
+    say(
+        f"[speedrun] starting at checkpoint {src.name}: {meta['milestone']} of run "
+        f"{meta['run_id']}; {len(plan.keep)} steps already verified "
+        f"(milestones {', '.join(plan.reached)}), {len(mission) - len(plan.keep)} to play"
+    )
+    if plan.dropped:
+        say(
+            f"[speedrun] {len(plan.dropped)} verified steps after the checkpoint are "
+            f"compiled differently now and will be played again: {plan.dropped[:5]}"
+        )
+    return {
+        "dir": str(src),
+        "milestone": meta["milestone"],
+        "run_id": meta["run_id"],
+        "fast": meta.get("fast"),
+        "pristine": bool(meta.get("pristine")),
+        "skipped_steps": len(plan.keep),
+    }
+
+
 def cmd_run(args) -> int:
     """The default command: a supervised run from a fresh map towards a launch."""
     from live.lab import create_save
@@ -483,7 +565,18 @@ def cmd_run(args) -> int:
         say(f"[speedrun] only {free_gb:.1f} GB free under {workdir}; refusing to start")
         return 2
 
-    save = Path(args.save) if args.save else create_save(workdir)
+    resumed_from = None
+    if getattr(args, "from_checkpoint", None):
+        try:
+            resumed_from = seed_from_checkpoint(args, workdir, fast, say)
+        except Exception as exc:  # refuse before booting anything
+            say(f"[speedrun] cannot start from checkpoint {args.from_checkpoint}: {exc}")
+            return 2
+    save = (
+        workdir / "game-save.zip"
+        if resumed_from
+        else (Path(args.save) if args.save else create_save(workdir))
+    )
     live_save = workdir / "game-save.zip"
     if not live_save.exists():
         shutil.copyfile(save, live_save)
@@ -551,6 +644,7 @@ def cmd_run(args) -> int:
                 hand_craft_limit_s=config.hand_craft_limit,
             )
             mission.meta["plan"] = dict(plan)
+            mission.meta["config"] = compile_config(config)
             mission.save(mission_path)
             say(f"[speedrun] compiled {mission.name}: {len(mission)} steps through {reached}")
             if mission.meta.get("layout_gaps"):
@@ -587,7 +681,24 @@ def cmd_run(args) -> int:
                 "vision_check": checker.summary(),
                 "clock": rig.clock.describe(),
                 **run_fields(fast, None),
+                "from_checkpoint": resumed_from,
             }
+
+        from live.checkpoint import Checkpointer, checkpoint_root
+
+        checkpointer = Checkpointer(
+            workdir,
+            Path(args.checkpoints) if getattr(args, "checkpoints", None) else checkpoint_root(),
+            info={
+                "fast": fast.speed if fast is not None else None,
+                # the audit runs at the end; a fast run (or one resumed from
+                # a non-pristine checkpoint) is non-pristine whatever it says
+                "pristine": fast is None
+                and (resumed_from is None or bool(resumed_from.get("pristine"))),
+                "from_checkpoint": (resumed_from or {}).get("dir"),
+            },
+            log=say,
+        )
 
         supervisor = Supervisor(
             engine,
@@ -597,10 +708,13 @@ def cmd_run(args) -> int:
             craftable=make_craftable(gamedata.load()),
             report_path=report_path,
             extra=extra,
-            observer=recorder_observer(recorder),
+            observer=chain_observers(recorder_observer(recorder), checkpointer.observe),
             log=say,
         )
         outcome = supervisor.run(resume=True)
+        # The run stops right after its last milestone; its checkpoint needs
+        # the game's next autosave (every 2 game minutes).
+        checkpointer.flush(timeout=CHECKPOINT_WAIT_GAME_S, sleep=rig.clock.sleep_game)
         say(f"[speedrun] {outcome.summary()}")
     except KeyboardInterrupt:
         say(f"[speedrun] interrupted; the report so far is in {report_path}")
@@ -613,6 +727,9 @@ def cmd_run(args) -> int:
         except Exception as exc:  # the audit result belongs in the log either way
             audit_error = str(exc)
         pristine, line = audit_verdict(fast, audit_error)
+        if resumed_from is not None and not resumed_from.get("pristine"):
+            pristine = False
+            line += f"; resumed from a non-pristine checkpoint ({resumed_from.get('dir')})"
         say(f"[speedrun] {line}")
         if report_path.exists():
             stamp_report(report_path, run_fields(fast, pristine), say)
@@ -675,6 +792,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--save", help="save file to play (default: a fresh deterministic map)")
     ap.add_argument("--display", help="X display for the private Xvfb (default: a free one)")
     ap.add_argument("--fresh", action="store_true", help="wipe the workdir first")
+    ap.add_argument(
+        "--from-checkpoint",
+        metavar="DIR",
+        help="start at a milestone checkpoint (live/checkpoint.py) in a new run directory, "
+        "playing today's compiled mission from there",
+    )
+    ap.add_argument(
+        "--checkpoints",
+        metavar="DIR",
+        help="where milestone checkpoints are written (default $FBOT_CHECKPOINTS or "
+        "~/.cache/factorio-bot/checkpoints)",
+    )
     ap.add_argument("--mover", action="store_true", help="use the tick-exact mover for walking")
     ap.add_argument("--research", action="store_true", help="read research from autosaves")
     ap.add_argument(
@@ -713,6 +842,8 @@ def main(argv: list[str] | None = None) -> int:
         "the report says pristine: false. Default: off, no console command",
     )
     args = ap.parse_args(argv)
+    if args.from_checkpoint and args.command != "run":
+        ap.error("--from-checkpoint is only for the run command")
     if args.fast is not None and args.command != "run":
         ap.error("--fast is only for the run command")
     if args.fast is not None:
