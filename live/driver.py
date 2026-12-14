@@ -55,6 +55,22 @@ GUI_PROBES = (*MENU_GREEN, MENU_EXIT, MENU_TITLE, *TECH_FRAME, *WINDOW_TITLE)
 FRAME_GREY = 49  # the GUI frame color is (49, 48, 49)
 
 
+# A recipe-picker result slot: a 5x5 grid of samples 8 px either side of its
+# centre, inside the slot. An empty slot is flat (36, 35, 36); an icon spreads
+# the brightness by 130+ (measured on run-20261214-022904 and
+# run-20261213-223312 screenshots). slot_filled's colour/brightness test misses
+# dark grey icons such as the burner mining drill, whose four probe points
+# all read below 95 with little colour: m5-0444-recipe saw "no result".
+ICON_GRID = tuple((dx, dy) for dy in range(-8, 9, 4) for dx in range(-8, 9, 4))
+ICON_SPREAD = 80
+
+
+def icon_present(samples: list[tuple[int, int, int]], spread: float = ICON_SPREAD) -> bool:
+    """True if `samples` (ICON_GRID around a slot centre) show an icon, not a flat slot."""
+    lum = [sum(px) / 3 for px in samples]
+    return bool(lum) and max(lum) - min(lum) > spread
+
+
 def _is_frame_grey(px: tuple[int, int, int], tol: int = 6) -> bool:
     r, g, b = px
     return abs(r - g) <= 4 and abs(r - b) <= 4 and abs(r - FRAME_GREY) <= tol
@@ -329,6 +345,10 @@ class GameSession:
         """True if a GUI slot at screen (x,y) holds an item icon (non-uniform)."""
         samples = self.pixels([(x, y), (x + 6, y + 6), (x - 6, y - 6), (x + 6, y - 6)])
         return any(max(r, g, b) - min(r, g, b) > 25 or max(r, g, b) > 95 for r, g, b in samples)
+
+    def icon_in_slot(self, x: int, y: int) -> bool:
+        """True if the GUI slot centred at screen (x, y) shows an icon (any colour)."""
+        return icon_present(self.pixels([(x + dx, y + dy) for dx, dy in ICON_GRID]))
 
     def close_guis(self, tries: int = 6) -> None:
         """Escape out of any open window or the game menu until the world shows."""
