@@ -37,20 +37,29 @@ def table() -> dict[str, dict]:
 
 
 def query(recipe: str) -> str:
-    """What the bot types for `recipe` (live/actions.py do_craft)."""
-    return recipe.replace("-", " ")
+    """What the bot types for `recipe` (live/actions.py do_craft and
+    do_set_recipe): its English name as the game spells it. The search
+    keeps a hyphen a hyphen: "long handed inserter" found nothing in the
+    recipe picker (live, C4, m5-1653-recipe, run-20261214-164200, 9:31),
+    the name is "Long-handed inserter". Names the locale did not resolve
+    (the table holds the id) fall back to the id with spaces."""
+    entry = table().get(recipe)
+    if entry is None or entry["name"] == recipe:
+        return recipe.replace("-", " ")
+    return entry["name"].lower()
 
 
 def matches(text: str, unlocked: set[str] | frozenset[str]) -> list[str]:
-    """Unlocked recipes whose English name contains every word of `text`,
-    in grid order (the bot types "long handed inserter" for "Long-handed
-    inserter")."""
+    """Unlocked recipes whose English name contains `text`, in grid order.
+
+    The whole text, not word by word: "long handed inserter" matched
+    nothing live (m5-1653), though each of its words is in the name."""
     t = table()
-    words = text.lower().split()
+    text = text.lower()
     found = [
         name
         for name in unlocked
-        if name in t and not t[name]["hidden"] and all(w in t[name]["name"].lower() for w in words)
+        if name in t and not t[name]["hidden"] and text in t[name]["name"].lower()
     ]
     return sorted(found, key=lambda n: t[n]["key"])
 
