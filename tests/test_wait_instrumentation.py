@@ -260,6 +260,7 @@ def test_rig_boot_logs_all_boot_phases(tmp_path, monkeypatch):
         )
         assert phase in lr.boot_timings
 
-    assert WAIT_LOG.summary()["rig.boot.settle"]["total"] == pytest.approx(0.5)
-    assert WAIT_LOG.summary()["rig.boot.settle"]["outcomes"]["ok"] == 1
+    # The post-boot settle stays a fixed sleep before the tick scan (a reactive one
+    # after the scan let it lock a wrong counter in a live boot).
+    assert WAIT_LOG.summary()["rig.boot.settle"]["total"] == pytest.approx(8.0)
     assert WAIT_LOG.summary()["rig.boot.mirror_settle"]["total"] == pytest.approx(2.0)
