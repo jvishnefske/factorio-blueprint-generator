@@ -1,5 +1,5 @@
 {
- "code_commit": "82ca9a9",
+ "code_commit": "487a352",
  "runs_found": [
   "run-20261211-144236",
   "run-20261211-145154",
@@ -326,6 +326,44 @@
       "err_pct": -72.5
      }
     ]
+   },
+   "steps_by_milestone": {
+    "M1": {
+     "n": 168,
+     "live_mean_s": 11.97,
+     "sim_mean_s": 3.96,
+     "bias_s": -8.01,
+     "total_err_pct": -66.9,
+     "mae_s": 8.6,
+     "spearman": 0.492
+    },
+    "M2": {
+     "n": 273,
+     "live_mean_s": 23.42,
+     "sim_mean_s": 14.1,
+     "bias_s": -9.32,
+     "total_err_pct": -39.8,
+     "mae_s": 14.85,
+     "spearman": 0.413
+    },
+    "M3": {
+     "n": 566,
+     "live_mean_s": 20.86,
+     "sim_mean_s": 8.9,
+     "bias_s": -11.96,
+     "total_err_pct": -57.4,
+     "mae_s": 12.96,
+     "spearman": 0.532
+    },
+    "M5": {
+     "n": 149,
+     "live_mean_s": 18.02,
+     "sim_mean_s": 14.74,
+     "bias_s": -3.28,
+     "total_err_pct": -18.2,
+     "mae_s": 3.75,
+     "spearman": 0.833
+    }
    }
   },
   "heldout": {
@@ -500,6 +538,35 @@
       "err_pct": -26.7
      }
     ]
+   },
+   "steps_by_milestone": {
+    "M1": {
+     "n": 72,
+     "live_mean_s": 13.03,
+     "sim_mean_s": 3.96,
+     "bias_s": -9.07,
+     "total_err_pct": -69.6,
+     "mae_s": 9.76,
+     "spearman": 0.524
+    },
+    "M2": {
+     "n": 117,
+     "live_mean_s": 21.86,
+     "sim_mean_s": 14.1,
+     "bias_s": -7.76,
+     "total_err_pct": -35.5,
+     "mae_s": 12.58,
+     "spearman": 0.474
+    },
+    "M3": {
+     "n": 444,
+     "live_mean_s": 21.62,
+     "sim_mean_s": 9.15,
+     "bias_s": -12.48,
+     "total_err_pct": -57.7,
+     "mae_s": 13.72,
+     "spearman": 0.517
+    }
    }
   }
  },
@@ -724,6 +791,44 @@
       "err_pct": -1.4
      }
     ]
+   },
+   "steps_by_milestone": {
+    "M1": {
+     "n": 168,
+     "live_mean_s": 11.97,
+     "sim_mean_s": 13.08,
+     "bias_s": 1.11,
+     "total_err_pct": 9.3,
+     "mae_s": 4.0,
+     "spearman": 0.929
+    },
+    "M2": {
+     "n": 273,
+     "live_mean_s": 23.42,
+     "sim_mean_s": 23.96,
+     "bias_s": 0.54,
+     "total_err_pct": 2.3,
+     "mae_s": 5.36,
+     "spearman": 0.943
+    },
+    "M3": {
+     "n": 566,
+     "live_mean_s": 20.86,
+     "sim_mean_s": 19.93,
+     "bias_s": -0.93,
+     "total_err_pct": -4.5,
+     "mae_s": 5.93,
+     "spearman": 0.93
+    },
+    "M5": {
+     "n": 149,
+     "live_mean_s": 18.02,
+     "sim_mean_s": 17.01,
+     "bias_s": -1.01,
+     "total_err_pct": -5.6,
+     "mae_s": 2.56,
+     "spearman": 0.931
+    }
    }
   },
   "heldout": {
@@ -898,6 +1003,35 @@
       "err_pct": -5.1
      }
     ]
+   },
+   "steps_by_milestone": {
+    "M1": {
+     "n": 72,
+     "live_mean_s": 13.03,
+     "sim_mean_s": 12.2,
+     "bias_s": -0.83,
+     "total_err_pct": -6.4,
+     "mae_s": 4.64,
+     "spearman": 0.93
+    },
+    "M2": {
+     "n": 117,
+     "live_mean_s": 21.86,
+     "sim_mean_s": 23.03,
+     "bias_s": 1.17,
+     "total_err_pct": 5.3,
+     "mae_s": 4.97,
+     "spearman": 0.897
+    },
+    "M3": {
+     "n": 444,
+     "live_mean_s": 21.62,
+     "sim_mean_s": 21.07,
+     "bias_s": -0.55,
+     "total_err_pct": -2.6,
+     "mae_s": 6.58,
+     "spearman": 0.918
+    }
    }
   }
  },
@@ -1141,6 +1275,27 @@
      "sim_cal_game_s": 741.6
     }
    }
+  }
+ },
+ "block_check": {
+  "run-20261213-185048": {
+   "steps": 211,
+   "mae_s": 0.1,
+   "kind_total_err_pct": {
+    "walk": -0.6,
+    "mine": 0.0,
+    "craft": -1.3,
+    "place": 0.2,
+    "insert": 0.0,
+    "take": -0.2,
+    "mine_resource": -0.0,
+    "rotate": 0.0,
+    "checkpoint": 3.7,
+    "wait": 0.1,
+    "research": 3.9
+   },
+   "start_tick_exact": 2216.0,
+   "start_tick_estimate": 2214.9
   }
  },
  "lp_forecast": {}
