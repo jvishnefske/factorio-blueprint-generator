@@ -998,7 +998,12 @@ class Compiler:
         px, py = self.terrain.position(tile)
         params: dict = {"x": cx, "y": cy, "tol": 0.45}
         wx, wy = cx, cy
-        if (cx, cy) not in ((tile[0] + 0.5, tile[1] + 0.5), (px, py)):
+        # The live action looks for what it mines within `tol` of x/y unless
+        # the step names the trunk: a tile-centre aim at a tree standing
+        # further off than that found nothing (live m5-0847-clear, a trunk
+        # 0.48 from its tile's centre).
+        far = math.hypot(px - cx, py - cy) > params["tol"]
+        if far or (cx, cy) not in ((tile[0] + 0.5, tile[1] + 0.5), (px, py)):
             params.update(tx=px, ty=py)
             wx, wy = px, py
         self.walk_to(wx, wy, reach=2.2, tol=1.5, stand_off=1.6)

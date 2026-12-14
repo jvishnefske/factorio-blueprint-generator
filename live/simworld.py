@@ -2052,6 +2052,11 @@ class SimWorld:
             if box is not None and not (box[2] <= x <= box[4] and box[3] <= y <= box[5]):
                 # The cursor is beside the tree, not on it (live m5-0397).
                 return f"nothing to mine at ({x}, {y})"
+            tol = float(step.params.get("tol", 0.6))
+            if box is not None and math.hypot(box[0] - x, box[1] - y) > tol:
+                # The live action looks for its target within tol of the aim
+                # when the step names no trunk (live m5-0847-clear).
+                return f"nothing to mine at ({x}, {y}): the tree stands further off than {tol}"
             front = self.map.selected((x, y))
             if front is not None and front != tile:
                 # Another tree's box is drawn over this one here (live m5-0724).
