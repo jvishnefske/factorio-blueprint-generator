@@ -32,6 +32,8 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
+from live.awaiting import timed_sleep
+
 TICKS_PER_SECOND = 60
 CONSOLE_KEY = "grave"
 CONSOLE_OPEN_S = 0.4  # console key -> the input line takes keys
@@ -72,7 +74,7 @@ def reached(ups: float, speed: int) -> bool:
 def measure_ups(tick, seconds: float = MEASURE_S, wall=time.monotonic, sleep=time.sleep) -> float:
     """Ticks per wall second over `seconds` (0.0 when the game did not move)."""
     w0, k0 = wall(), tick.read()
-    sleep(seconds)
+    timed_sleep("fastmode.measure_ups", seconds, sleep=sleep)
     w1, k1 = wall(), tick.read()
     if w1 <= w0 or k1 <= k0:
         return 0.0
@@ -82,11 +84,11 @@ def measure_ups(tick, seconds: float = MEASURE_S, wall=time.monotonic, sleep=tim
 def console_command(session, text: str, sleep=time.sleep, settle: float = COMMAND_SETTLE_S) -> None:
     """Type one console command: open the console, type, Return."""
     session.key(CONSOLE_KEY)
-    sleep(CONSOLE_OPEN_S)
+    timed_sleep("fastmode.console.open", CONSOLE_OPEN_S, sleep=sleep)
     session.type_text(text)
-    sleep(TYPE_SETTLE_S)
+    timed_sleep("fastmode.console.type", TYPE_SETTLE_S, sleep=sleep)
     session.key("Return")
-    sleep(settle)
+    timed_sleep("fastmode.console.settle", settle, sleep=sleep)
 
 
 @dataclass

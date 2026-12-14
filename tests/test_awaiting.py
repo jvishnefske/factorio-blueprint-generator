@@ -10,7 +10,14 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from live.awaiting import WAIT_LOG, WaitLog, WaitTimeout, wait_stable, wait_until  # noqa: E402
+from live.awaiting import (  # noqa: E402
+    WAIT_LOG,
+    WaitLog,
+    WaitTimeout,
+    timed_sleep,
+    wait_stable,
+    wait_until,
+)
 
 
 class FakeClock:
@@ -95,6 +102,26 @@ def test_wait_log_is_thread_safe():
 
 def test_module_wait_log_is_a_wait_log():
     assert isinstance(WAIT_LOG, WaitLog)
+
+
+def test_timed_sleep_records_duration_with_and_without_clock_and_log():
+    slept: list[float] = []
+    log = WaitLog()
+    timed_sleep("site.plain", 1.25, sleep=slept.append, log=log)
+    assert slept == [1.25]
+    assert log.summary()["site.plain"]["count"] == 1
+    assert log.summary()["site.plain"]["total"] == pytest.approx(1.25)
+    assert log.summary()["site.plain"]["outcomes"] == {"ok": 1, "fallback": 0, "timeout": 0}
+
+    clock = FakeClock(5.0)
+    timed_sleep("site.clocked", 0.5, sleep=clock.sleep, log=log, clock=clock)
+    assert clock.now == pytest.approx(5.5)
+    assert log.summary()["site.clocked"]["total"] == pytest.approx(0.5)
+
+    # log=None still sleeps without recording
+    timed_sleep("site.unlogged", 0.25, sleep=slept.append, log=None)
+    assert slept == [1.25, 0.25]
+    assert "site.unlogged" not in log.summary()
 
 
 # -- wait_until ----------------------------------------------------------------

@@ -26,6 +26,11 @@ try:
 except ImportError:
     from devshell import tool
 
+try:
+    from live.awaiting import timed_sleep
+except ImportError:
+    from awaiting import timed_sleep
+
 __all__ = ["FACTORIO", "FACTORIO_DATA", "GameSession", "tool"]
 
 
@@ -142,6 +147,7 @@ class GameSession:
         self.game: subprocess.Popen | None = None
         self.window: str | None = None
         self._pointer: tuple[int, int] | None = None  # where we last put the pointer
+        self.boot_timings: dict[str, float] = {}
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -173,17 +179,20 @@ class GameSession:
         if self.fbdir:
             self.fbdir.mkdir(parents=True, exist_ok=True)
             xvfb_cmd += ["-fbdir", str(self.fbdir)]
+        t_xvfb = time.monotonic()
         self.xvfb = subprocess.Popen(
             xvfb_cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        time.sleep(1.5)
+        timed_sleep("driver.start.xvfb", 1.5, sleep=time.sleep)
         if self.xvfb.poll() is not None:
             raise RuntimeError(
                 f"Xvfb could not bind {self.display} (stale X server from a "
                 "previous run? kill it first) — refusing to join a dirty display"
             )
+        self.boot_timings["xvfb"] = time.monotonic() - t_xvfb
+        t_win = time.monotonic()
         cmd = [str(FACTORIO), "-c", str(cfg), "--disable-migration-window"]
         if self.save:
             cmd += ["--load-game", str(self.save)]
@@ -197,19 +206,22 @@ class GameSession:
             if found.strip():
                 self.window = found.strip().splitlines()[0]
                 self._xdotool("windowfocus", "--sync", self.window, check=False)
+                self.boot_timings["window"] = time.monotonic() - t_win
                 return
-            time.sleep(1.0)
+            timed_sleep("driver.start.window_poll", 1.0, sleep=time.sleep)
         raise TimeoutError("no Factorio window appeared")
 
     def wait_loaded(self, extra: float = 8.0) -> None:
         """Wait until the map is loaded (log line), then a settle margin."""
+        t0 = time.monotonic()
         log = self.workdir / "game.log"
         deadline = time.monotonic() + 180
         while time.monotonic() < deadline:
             if log.exists() and b"Loading script.dat" in log.read_bytes():
-                time.sleep(extra)
+                timed_sleep("driver.wait_loaded.margin", extra, sleep=time.sleep)
+                self.boot_timings["loaded"] = time.monotonic() - t0
                 return
-            time.sleep(1.0)
+            timed_sleep("driver.wait_loaded.poll", 1.0, sleep=time.sleep)
         raise TimeoutError("map never finished loading")
 
     def stop(self) -> None:
@@ -253,7 +265,7 @@ class GameSession:
 
     def hold(self, keysym: str, seconds: float) -> None:
         self._xdotool("keydown", keysym)
-        time.sleep(seconds)
+        timed_sleep("driver.hold", seconds, sleep=time.sleep)
         self._xdotool("keyup", keysym)
 
     def key_down(self, keysym: str) -> None:
@@ -285,11 +297,11 @@ class GameSession:
         # frame is 50-100ms, so clicking right after a warp registers at the
         # PREVIOUS cursor position. Dwell > 2 frame times before pressing.
         self.mouse_move(x, y)
-        time.sleep(dwell)
+        timed_sleep("driver.click.dwell", dwell, sleep=time.sleep)
         self._xdotool("click", str(button))
 
     def mouse_down(self, button: int, dwell: float = 0.15) -> None:
-        time.sleep(dwell)  # same frame-lag rule as click()
+        timed_sleep("driver.mouse_down.dwell", dwell, sleep=time.sleep)  # same frame-lag rule
         self._xdotool("mousedown", str(button))
 
     def mouse_up(self, button: int) -> None:
@@ -338,7 +350,7 @@ class GameSession:
         while time.monotonic() < deadline:
             if self.gui_state() in accept:
                 return
-            time.sleep(0.6)
+            timed_sleep("driver.wait_gui.poll", 0.6, sleep=time.sleep)
         raise RuntimeError(f"GUI never reached state {state!r} (now {self.gui_state()!r})")
 
     def slot_filled(self, x: int, y: int) -> bool:
@@ -357,22 +369,28 @@ class GameSession:
             if state == "world":
                 return
             self.key("Escape")
-            time.sleep(1.2)
+            timed_sleep("driver.close_guis.settle", 1.2, sleep=time.sleep)
         raise RuntimeError("could not get back to the world view")
 
     def ensure_ingame(self, timeout: float = 240.0) -> None:
         """Wait until the world renders, then dismiss the freeplay intro dialog
         with verified retries (pixel probes; the dialog body is uniform grey)."""
+        t0 = time.monotonic()
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             hud, d1, d2 = self.pixels([(1150, 52), (787, 180), (700, 210)])
             if ingame_without_dialog(hud, d1, d2):
+                self.boot_timings["ingame"] = time.monotonic() - t0
                 return
             # Press Tab from the very first poll: it skips the intro cutscene /
             # dialog as soon as the game will accept input (harmless earlier).
             self.focus()
             self.key("Tab")
-            time.sleep(1.5 if hud_panel(hud) else 2.5)
+            timed_sleep(
+                "driver.ensure_ingame.poll",
+                1.5 if hud_panel(hud) else 2.5,
+                sleep=time.sleep,
+            )
         raise TimeoutError("game never reached a dismissed-dialog in-game state")
 
     def screenshot(self, path: Path | str) -> Path:
