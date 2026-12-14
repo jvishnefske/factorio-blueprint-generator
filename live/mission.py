@@ -131,8 +131,13 @@ class WorldView:
         return hits[0] if hits else None
 
     def holds(self, x: float, y: float, item: str, tol: float = 0.6) -> int | None:
-        """How many of `item` the entity at (x, y) holds (contents and fuel).
+        """How many of `item` the entity at (x, y) holds, fuel included.
 
+        The larger of the two pools, not their sum: live, ``contents`` is
+        everything the entity holds and ``fuel`` the part of it that is fuel
+        (state.entity_contents), while the sim keeps them apart. Summed, a
+        live boiler with 34 coal read 68 (run-20261214-044820, m5-0364) and
+        a top-up to 40 would have put nothing in.
         None when there is no entity there or its inventories are not observed.
         """
         hit = self.entity_at(x, y, tol)
@@ -141,7 +146,7 @@ class WorldView:
         pools = [p for p in (hit.contents, hit.fuel) if p is not None]
         if not pools:
             return None
-        return int(sum(p.get(item, 0) for p in pools))
+        return int(max(p.get(item, 0) for p in pools))
 
     def as_dict(self) -> dict:
         return {
