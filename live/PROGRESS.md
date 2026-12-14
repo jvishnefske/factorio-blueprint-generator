@@ -959,7 +959,15 @@ delta `burner-inserter +2`; frame at 26:41 of its run.mp4 shows the three result
 results as the game does; the compiler puts the result's `slot` into a craft step
 when it is not the first, `do_craft` clicks 30 px per slot, and the simulator crafts
 whatever is at the clicked slot. Only M5's inserter crafts carry a slot; M1-M3 are
-unchanged.
+unchanged. Live run-20261214-072119 (same checkpoint, x10): m5-0556 crafted 2 inserters
+first try; stopped at m5-0562-craft (4 of 6 small poles: wood short).
+
+**m5-0397-chop -> m5-0562:** the chop aimed at the tile centre (-30.5, -42.5) of a tree at
+(-30.69, -43.0) whose box ends at y -42.60 ("nothing to mine"), and its own check (no tree
+within 0.45 of the aim) passed, so the plan counted 4 wood that never came (oracle on a copy
+of the run's autosave, tick 1325234: the tree still stands). **Fix:** `SimMap.boxes` (from
+the oracle) and `SimMap.aim`: the tile centre when it hits the box, the tree itself
+otherwise; the sim refuses a click beside a known box. The M3 checkpoint still resumes.
 
 ## Next
 
