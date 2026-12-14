@@ -500,6 +500,37 @@ def test_a_drill_column_that_does_not_fit_is_refused():
         sites.drill_column(GD, "iron-ore", "electric-mining-drill", 2, near=(0, 0))
 
 
+def test_a_drill_column_stands_on_the_ore_it_needs_not_the_nearest_edge():
+    """C4 iter 8, calibrated x10 sim m5-4345: a power row's coal drills went
+    nearest the row, on the patch edge, and the next row's column overlapped
+    the first one's mining area; every boiler ran dry. The column now needs
+    `need` ore on tiles no other drill mines (`exclude`)."""
+    from live import compiler as co
+
+    # A poor strip (10 ore a tile) at the near end, rich ground (1000) past it.
+    ore = {(x, y): "coal" for x in range(6) for y in range(30)}
+    amounts = {(x, y): (10 if y < 10 else 1000) for x, y in ore}
+    terrain = sw.SimMap(resources=ore, amounts=amounts)
+    near = co.SiteBook(terrain=terrain).drill_column(
+        GD, "coal", "electric-mining-drill", 2, near=(0, 0)
+    )
+    assert near[1] < 3  # nearest, no ore asked for
+    sites = co.SiteBook(terrain=terrain)
+    x0, y0 = sites.drill_column(GD, "coal", "electric-mining-drill", 2, near=(0, 0), need=30_000)
+    assert y0 >= 9, (x0, y0)
+    # Ore another drill mines is not shared: the same ask moves further on.
+    taken = {(x, y) for x in range(-2, 8) for y in range(y0 - 1, y0 + 8)}
+    x1, y1 = co.SiteBook(terrain=terrain).drill_column(
+        GD, "coal", "electric-mining-drill", 2, near=(0, 0), need=30_000, exclude=taken
+    )
+    assert y1 >= y0 + 7, (y0, y1)
+    # Nothing holds that much: the richest column, not the nearest.
+    x2, y2 = co.SiteBook(terrain=terrain).drill_column(
+        GD, "coal", "electric-mining-drill", 2, near=(0, 0), need=1e9
+    )
+    assert y2 >= 9, (x2, y2)
+
+
 def test_the_median_of_three_points_is_nearer_than_any_corner():
     from live import compiler as co
 
