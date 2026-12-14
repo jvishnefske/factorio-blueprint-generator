@@ -76,6 +76,9 @@ GUI_TYPE_MAX = 64  # anything above is not a gui_type: the layout does not hold
 INV_SLOTS_OFF = 8  # Inventory+8 = ItemStack array (heap, length-prefixed)
 SLOT_BYTES = 24
 MAX_SLOTS = 1024  # sanity bound on the u64 slot count at array-8
+# Canonical x86-64 user-space addresses: a cell outside is not a pointer.
+USER_PTR_MIN = 0x1000
+USER_PTR_END = 1 << 47
 
 ENT_PROTO_OFF = 0x48  # Entity+0x48 = EntityPrototype*
 ENT_POS_OFF = 0x50  # Entity+0x50 = MapPosition (2 x int32, tiles x 256)
@@ -767,7 +770,11 @@ class State:
         """(slot count, name -> count) of the Inventory object at `inv_addr`."""
         try:
             arr = self._read_u64(inv_addr + INV_SLOTS_OFF)
-            if not arr:
+            if not USER_PTR_MIN <= arr < USER_PTR_END:
+                # Null, or not a pointer at all: live (run-20261214-051756,
+                # m5-0617, an assembler just fed copper cable) one cell read
+                # >= 2**63 three times running; pread raised OverflowError and
+                # the run died. Not an inventory, like a bad slot count.
                 return None
             n = self._read_u64(arr - 8)
             if not 0 < n <= MAX_SLOTS:

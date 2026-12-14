@@ -454,3 +454,23 @@ def test_an_item_id_torn_by_the_game_is_an_unknown_name_not_a_crash():
     assert state.item_name(2**63) is None
     state._read = lambda addr, size: b"\x01"  # short read: struct.error
     assert state.item_name(5) is None
+
+
+def test_an_inventory_cell_that_is_not_a_pointer_reads_as_no_inventory():
+    """Live m5-0617 (run-20261214-051756): an assembler's inventory cell held
+    a value >= 2**63 three reads running; os.pread raised OverflowError and
+    the run died. Such a cell is not an inventory, like a bad slot count."""
+    from live import state as st
+
+    mem = {}
+
+    def read(addr, size):
+        if addr >= 1 << 63:
+            raise OverflowError("Python int too large to convert to C long")
+        return mem.get(addr, b"\0" * size)[:size]
+
+    reader = object.__new__(st.State)
+    reader._read = read
+    for bogus in (0xFFFF_FFFF_FFFF_0000, 0x7FFF_FFFF_FFFF_FFFF, 0x10):
+        mem[0x5000 + st.INV_SLOTS_OFF] = struct.pack("<Q", bogus)
+        assert reader._inventory_items(0x5000) is None
