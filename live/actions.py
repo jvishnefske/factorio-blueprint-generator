@@ -78,6 +78,8 @@ RECIPE_BUTTON = (938, 357)
 # grid - lands on the picker's "Intermediate products" tab, whose icon passes
 # slot_filled, so the old click picked a tab and the recipe stayed None.
 RECIPE_PICKER_SLOT = (505, 315)
+# The picker's results sit CRAFT_PITCH apart, 10 to a row: run-20261214-151557
+# (m5-1551-recipe, 48:58) showed "inserter"'s three results at x 505, 535, 565.
 RESEARCH_START = (390, 348)  # technology screen: "Start research" (measured live)
 TECH_SEARCH = (425, 378)  # technology screen: the list's search button
 TECH_FIRST_RESULT = (70, 425)  # first tile of the (filtered) technology list
@@ -1162,10 +1164,14 @@ class LiveBackend:
         self.sleep(0.5)
         self.session.type_text(recipe)
         self.sleep(1.5)
-        if not self.session.icon_in_slot(*RECIPE_PICKER_SLOT):
+        # Not always the first result: "inserter" lists the burner inserter
+        # first (m5-1551). The compiler names the slot when it is another.
+        col, row = step.params.get("slot") or (0, 0)
+        at = (RECIPE_PICKER_SLOT[0] + col * CRAFT_PITCH, RECIPE_PICKER_SLOT[1] + row * CRAFT_PITCH)
+        if not self.session.icon_in_slot(*at):
             self.gui.close_all()
-            return f"recipe picker showed no result for {recipe!r}"
-        self.session.click(*RECIPE_PICKER_SLOT)
+            return f"recipe picker showed no result for {recipe!r} at slot {(col, row)}"
+        self.session.click(*at)
         self.sleep(0.4)
         self.gui.close_all()
         return f"set {recipe} on the machine at {center}"

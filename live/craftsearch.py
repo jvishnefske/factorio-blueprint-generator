@@ -9,6 +9,13 @@ So "inserter" lists the burner inserter, the inserter, and (after
 first result crafted burner inserters (live, C4, m5-0556-craft,
 run-20261214-064456: 0/2 inserters, +2 burner-inserter).
 
+A machine's recipe picker ("Select a recipe for assembling") lays its
+search results out the same way, 10 to a row at the same 30 px pitch, but
+lists only what that machine can craft (live, C4, m5-1551-recipe,
+run-20261214-151557, 48:58: "inserter" showed the burner inserter, the
+inserter and the long-handed inserter at x 505, 535, 565, and clicking the
+first set the burner inserter).
+
 The table (live/data/craft-search.json) comes from the game's own data by
 tools/craft_search.py.
 """
@@ -82,3 +89,11 @@ def result_slot(recipe: str, unlocked: set[str] | frozenset[str]) -> tuple[int, 
         if name == recipe:
             return slot
     return None
+
+
+def picker_unlocked(
+    unlocked: set[str] | frozenset[str], categories, recipe_category
+) -> frozenset[str]:
+    """The unlocked recipes a machine's recipe picker lists: those whose
+    category (`recipe_category(name)`, None when unknown) the machine crafts."""
+    return frozenset(r for r in unlocked if recipe_category(r) in categories)
