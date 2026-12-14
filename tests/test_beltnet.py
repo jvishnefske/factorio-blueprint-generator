@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from factorio_bot import gamedata  # noqa: E402
-from live import beltnet  # noqa: E402
+from live import beltnet, beltroute  # noqa: E402
 from live import mission as m  # noqa: E402
 from live import simworld as sw  # noqa: E402
 
@@ -253,6 +253,58 @@ def test_placing_belted_reads_the_mission_params():
     assert placed.belted and placed.kind == "input"
 
 
+def boiler_line(feed: bool):
+    """coal chest -> inserter -> belt -> inserter -> boiler (facing south)."""
+    src = ent("wooden-chest", (0, 0))
+    src.inputs["coal"] = 20.0
+    boiler = ent("boiler", (3, 4), S)
+    parts = [src, ent("inserter", (0, 1), N), *belts(0, 4, 2), boiler]
+    if feed:
+        parts.append(ent("inserter", (4, 3), N))
+    return parts, boiler
+
+
+def test_a_belted_boiler_burns_the_coal_its_inserter_brings():
+    """C4 m5-0753: the plant's later boilers were fuelled off the shared pool
+    in the model and by nobody in the game. A belted boiler now gets coal
+    only from an inserter off its belt (the old model never loaded one)."""
+    parts, boiler = boiler_line(feed=True)
+    world = powered_world(parts, poles=((1, 1), (5, 3)))
+    assert world.belt_problems() == []
+    world.advance(30.0)
+    assert 0 < sum(boiler.fuel.values()) <= sw.BELT_FUEL_ITEMS + 1e-9
+    assert world.bus == {}
+
+
+def test_a_belted_boiler_with_no_inserter_gets_no_coal_from_the_pool():
+    parts, boiler = boiler_line(feed=False)
+    world = powered_world(parts, poles=((1, 1), (5, 3)))
+    world.bus["coal"] = 100.0
+    world.advance(30.0)
+    assert boiler.fuel == {}
+    assert world.bus["coal"] == 100.0
+
+
+def test_a_hand_placed_engine_no_pole_covers_makes_no_power():
+    """The game's rule for every electric entity, generators included: the
+    first row's engines would have powered the model from wherever they
+    stood, wired or not."""
+    for covered in (False, True):
+        world = sw.SimWorld(gd=GD, sim_map=sw.SimMap(), inventory={})
+        engine = sw.SimEntity("steam-engine", 1.5, 2.5)
+        lab = sw.SimEntity("lab", 6.5, 6.5)
+        world.entities.extend([engine, lab])
+        if covered:
+            world.entities.append(sw.SimEntity("small-electric-pole", 3.5, 3.5))
+            world.entities.append(sw.SimEntity("small-electric-pole", 5.5, 8.5))
+        world.fluids["steam"] = 1.0e6
+        world.research_queue = ["automation"]
+        lab.inputs["automation-science-pack"] = 10.0
+        world.advance(5.0)
+        assert (world.power_capacity > 0) is covered, covered
+        assert (engine.status == sw.NO_POWER) is not covered
+
+
 # -- the compiled M5 (real map) ---------------------------------------------------
 
 
@@ -364,7 +416,9 @@ def test_m5_taps_are_the_only_bus_links_and_are_recorded_as_gaps():
     assert ("smelting-copper-plate-red", "copper-plate") in routed
     assert ("drills-iron-ore", "iron-ore") in routed
     assert ("drills-copper-ore", "copper-ore") in routed
-    assert sum(1 for r in comp.routes if r["item"] == "coal") == 2
+    coal = [r["to"] for r in comp.routes if r["item"] == "coal"]
+    assert sum(1 for to in coal if to.startswith("smelting-")) == 2
+    assert all(to.startswith(("smelting-", "power-row-")) for to in coal)
 
 
 def test_m5_red_science_runs_on_belts_from_the_drills(m5):
@@ -484,3 +538,111 @@ def test_a_wire_chain_brings_its_own_poles_and_leaves_the_modules_alone():
     assert len(placed) >= 3
     assert all(abs(s.params["x"] - 0.5) <= 30 for s in placed)
     assert comp.stock.get(co.CELL_POLE, 0) == 4
+
+
+def test_m5_grows_the_plant_with_a_belt_fed_boiler_row(m5):
+    """C4 m5-0753 (run-20261214-051756, oracle at tick 1685108): M5's
+    extension boilers and engines were placed `connected` - scattered, no
+    pipe, no wire, coal from the model's pool - and live all three boilers
+    sat unfuelled with every machine unpowered. The extension is now a real
+    row: its own pump, piped boilers, engines on poles wired to the plant,
+    and an inserter into every boiler off a belt that coal drills feed."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    from test_realmap import real_map
+
+    power = {"offshore-pump", "boiler", "steam-engine"}
+    m5_places = [s for s in m5.steps if s.milestone == "M5" and s.kind == "place"]
+    new = [s for s in m5_places if s.params["entity"] in power]
+    assert {s.params["entity"] for s in new} == power
+    assert not [s.id for s in new if s.params.get("connected")]
+    pump = next(s for s in new if s.params["entity"] == "offshore-pump")
+    tile = (int(pump.params["x"] // 1), int(pump.params["y"] // 1))
+    assert sw.offshore_pump_directions(real_map().water, tile) == [pump.params["direction"]]
+
+    world = built_world(m5)
+    assert world.belt_problems() == []
+    net = world._belts
+    # Only what is really wired: drop the legacy connected entities, whose
+    # poles the model powers by fiat.
+    world.entities = [e for e in world.entities if not e.connected]
+    covered = world.pole_covered()
+    engines = [e for e in world.entities if e.name == "steam-engine"]
+    assert len(engines) >= 3 and all(id(e) in covered for e in engines)
+    coal_drills = [
+        e
+        for e in world.entities
+        if e.name == "electric-mining-drill" and e.belted and id(e) in covered
+    ]
+    drops = [link.tile for d in coal_drills for link in net.feeds.get(id(d), []) if link.tile]
+    boilers = [e for e in world.entities if e.name == "boiler" and e.belted]
+    assert len(boilers) == sum(1 for s in new if s.params["entity"] == "boiler")
+    for boiler in boilers:
+        (link,) = net.draws[id(boiler)]
+        assert link.via is not None and id(link.via) in covered
+        assert any(net.reaches(t, link.tile) for t in drops), (boiler.x, boiler.y)
+    # Each new boiler gets coal by hand once, to start the row and its drills.
+    boots = {
+        (s.params["x"], s.params["y"])
+        for s in m5.steps
+        if s.kind == "insert" and s.params["item"] == "coal"
+    }
+    assert all((b.x, b.y) in boots for b in boilers)
+
+
+@pytest.mark.parametrize("direction", [0, 4, 8, 12])
+def test_a_boiler_row_turned_any_way_keeps_its_pieces_apart_and_inside(direction):
+    from live import compiler as co
+
+    comp = co.Compiler(terrain=sw.SimMap(), gd=GD, config=co.Config())
+    row = comp.power_row_layout((10, 10), direction, 3)
+    x0, y0, w, h = row["bbox"]
+    taken: dict = {}
+
+    def put(name, tile, d=0):
+        for t in sw.footprint(GD, name, *GD.entity_center(name, tile[0], tile[1], d), d):
+            assert x0 <= t[0] < x0 + w and y0 <= t[1] < y0 + h, (name, t)
+            assert t not in taken, (name, t, taken.get(t))
+            taken[t] = name
+
+    put("offshore-pump", row["pump"], direction)
+    for t in row["pipes"]:
+        put("pipe", t)
+    for t in row["boilers"]:
+        put("boiler", t, row["boiler_dir"])
+    for t in row["engines"]:
+        put("steam-engine", t, row["engine_dir"])
+    for t in row["belts"]:
+        put("transport-belt", t, row["belt_dir"])
+    for t in row["inserters"]:
+        put("inserter", t, row["inserter_dir"])
+    for t in row["poles"]:
+        put("small-electric-pole", t)
+    # Built as placed, each inserter takes off the belt into its boiler.
+    ents = (
+        [ent("boiler", t, row["boiler_dir"]) for t in row["boilers"]]
+        + [ent("transport-belt", t, row["belt_dir"]) for t in row["belts"]]
+        + [ent("inserter", t, row["inserter_dir"]) for t in row["inserters"]]
+    )
+    net = trace(ents)
+    assert net.problems == []
+    head = net.net_of[row["head"]]
+    for b in ents[:3]:
+        (link,) = net.draws[id(b)]
+        assert link.net == head
+
+
+def test_a_route_into_one_port_leaves_the_other_ports_approach_free():
+    """The model map, once the power row moved the coal drills: the coal
+    lane's belt ran across the tile in front of the ore port, and the ore
+    route then had nowhere to arrive (goal blocked, a CompileError)."""
+    from live import compiler as co
+
+    comp = co.Compiler(terrain=sw.SimMap(resources={}, water=set()), gd=GD, config=co.Config())
+    comp.acquire = lambda counts: None  # the route alone, not its crafting
+    dst = co.Module(
+        name="m", entities=[], in_ports={"coal": (0, 0), "iron-ore": (2, 0)}, port_dir=S
+    )
+    pieces = comp.route_into((6, -1), dst, "coal", "drills-coal")
+    tiles = beltroute.belt_tiles(pieces)
+    assert (0, -1) in tiles and (2, -1) not in tiles
+    comp.route_into((6, -3), dst, "iron-ore", "drills-iron-ore")  # still arrives
