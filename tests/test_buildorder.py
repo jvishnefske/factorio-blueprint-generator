@@ -196,3 +196,14 @@ def test_the_whole_run_compiles_with_every_checkpoint_in_the_default_order(m10):
             if tech in pos and step.milestone not in ("M1", "M2", "M3"):
                 gaps.append(n - pos[tech])
     assert gaps and sum(g > 10 for g in gaps) > len(gaps) / 2, gaps
+
+
+def test_the_mission_records_where_the_plans_clock_starts(m5):
+    """The MILP's goal times count from the end of the M5 head; the mission names
+    that step so a forecast can be put on the run's clock (live/calibrate.py)."""
+    _, mission = m5
+    after = mission.meta["plan_starts_after"]
+    ids = [s.id for s in mission.steps]
+    assert after in ids and ids.index(after) < len(ids) - 1
+    head = mission.steps[: ids.index(after) + 1]
+    assert all(s.milestone in ("M1", "M2", "M3", "M5") for s in head)

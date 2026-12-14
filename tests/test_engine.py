@@ -373,3 +373,19 @@ def test_a_backend_without_a_tick_leaves_the_tick_keys_out():
     backend = FakeBackend(inventory={"stone": 5}, script=[{"stone": -5, "stone-furnace": 1}])
     res = eng.Engine(backend, log=lambda *_: None).run_step(craft_step())
     assert "tick0" not in res.as_dict() and "tick1" not in res.as_dict()
+
+
+def test_a_backends_prepare_hook_runs_before_the_action():
+    order = []
+
+    class Prepared(FakeBackend):
+        def prepare(self, step):
+            order.append("prepare")
+
+        def do_craft(self, step):
+            order.append("act")
+            return super().do_craft(step)
+
+    backend = Prepared(inventory={"stone": 5}, script=[{"stone": -5, "stone-furnace": 1}])
+    eng.Engine(backend, log=lambda *_: None).run_step(craft_step())
+    assert order == ["prepare", "act"]
