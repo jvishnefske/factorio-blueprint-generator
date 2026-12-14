@@ -575,6 +575,7 @@ class Compiler:
             trees=dict(source.trees),
             rocks=dict(source.rocks),
             amounts=dict(source.amounts),
+            boxes=dict(source.boxes),
         )
         self.cfg = config or Config()
         self.sites = SiteBook(self.terrain)
@@ -931,7 +932,7 @@ class Compiler:
     def clear_block(self, x0: int, y0: int, w: int, h: int) -> None:
         """Mine the trees and rocks inside a block so placements can land."""
         for tile, name in self.sites.natural_in(x0, y0, w, h):
-            cx, cy = tile[0] + 0.5, tile[1] + 0.5
+            cx, cy = self.terrain.aim(tile)
             self.walk_to(cx, cy, reach=2.2, tol=1.5, stand_off=1.6)
             self.emit(
                 "mine",
@@ -1544,7 +1545,7 @@ class Compiler:
         for tile, name in trees:
             if got >= count:
                 break
-            cx, cy = tile[0] + 0.5, tile[1] + 0.5
+            cx, cy = self.terrain.aim(tile)
             self.walk_to(cx, cy, reach=2.2, tol=1.5, stand_off=1.6)
             got += int(self.gd.mining_yield(name, "wood") or per)
             self.emit(
