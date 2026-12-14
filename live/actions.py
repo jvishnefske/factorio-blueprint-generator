@@ -1053,8 +1053,21 @@ class LiveBackend:
         return f"set {recipe} on the machine at {center}"
 
     def _machine_recipe(self, center: tuple[float, float]) -> str | None:
-        """The recipe memory says the machine at `center` runs (None: none, or no machine)."""
-        near = self.state.entities_near(center[0], center[1], 1.0)
+        """The recipe memory says the machine at `center` runs (None: none, or no machine).
+
+        Read again on a torn read, as `_snapshot` does: the game may be
+        writing the entity table at that instant (seen live in
+        run-20261214-020339, 02:13:40).
+        """
+        for attempt in range(1, self.OBSERVE_TRIES + 1):
+            try:
+                near = self.state.entities_near(center[0], center[1], 1.0)
+                break
+            except (OverflowError, struct.error, ValueError, OSError) as exc:
+                if attempt == self.OBSERVE_TRIES:
+                    raise
+                self.log(f"[actions] the machine read failed ({exc!r}); reading it again")
+                self.sleep(0.2)
         best = min(
             near,
             key=lambda e: (e.x - center[0]) ** 2 + (e.y - center[1]) ** 2,

@@ -992,6 +992,22 @@ def test_set_recipe_on_a_machine_with_a_recipe_opens_the_picker_first():
     assert clicks.index(actions.RECIPE_BUTTON) < clicks.index(actions.RECIPE_PICKER_SLOT)
 
 
+def test_set_recipe_reads_the_machine_again_after_a_torn_read():
+    class Torn(FakeState):
+        fails = 1
+
+        def entities_near(self, x, y, radius, contents=False):
+            if self.fails:
+                self.fails -= 1
+                raise OverflowError("Python int too large to convert to C long")
+            return super().entities_near(x, y, radius, contents)
+
+    state = Torn(pose=(0.0, 0.0), entities=[_assembler("iron-gear-wheel")])
+    live, session, _ = backend(state=state)
+    live.do_set_recipe(step("set_recipe", x=2.5, y=0.5, recipe="copper-cable"))
+    assert ("click", *actions.RECIPE_BUTTON, 1) in session.calls
+
+
 def test_set_recipe_reports_an_empty_picker():
     session = FakeSession(slot_filled=False)
     live, session, _ = backend(session=session, state=FakeState(pose=(0.0, 0.0)))
