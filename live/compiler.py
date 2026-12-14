@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 from factorio_bot import gamedata, layout, lp, solver, techstate
 from factorio_bot.blueprint import Entity, assemble, encode
 from factorio_bot.gamedata import GameData
-from live import beltnet, beltroute
+from live import beltnet, beltroute, craftsearch
 from live import mission as m
 from live.goals import goal_order
 from live.simworld import (
@@ -810,9 +810,17 @@ class Compiler:
     # -- primitive wrappers (each carries its own read-back) --------------
 
     def craft(self, item: str, count: int, recipe: str | None = None) -> None:
-        params = {"item": item, "count": count}
+        params: dict = {"item": item, "count": count}
         if recipe:
             params["recipe"] = recipe
+        # The search for a recipe's name can list others first ("inserter"
+        # shows the burner inserter first: live m5-0556 crafted those).
+        unlocked = techstate.TechState(gd=self.gd, researched=frozenset(self.researched))
+        slot = craftsearch.result_slot(recipe or item, unlocked.unlocked_recipes)
+        if slot is None:
+            raise CompileError(f"the crafting search for {recipe or item!r} does not show it")
+        if slot != (0, 0):
+            params["slot"] = list(slot)
         target = self.stock.get(item, 0) + count
         # The delta is the honest check: an absolute count can pass on stock
         # that was already there, and the projected stock can drift (a cleared
