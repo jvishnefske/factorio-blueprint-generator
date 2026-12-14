@@ -2089,3 +2089,16 @@ def test_under_building_turns_the_box_with_the_entity():
     assert not actions.under_building(1.5, 0.5, [boiler])
     tree = EntityView(ptr=2, cls="Tree", name="tree-01", x=0.5, y=0.5)
     assert not actions.under_building(0.5, 0.5, [tree])
+
+
+def test_set_recipe_clicks_the_picker_result_the_step_names():
+    """Live m5-1551 (run-20261214-151557, 48:58): the picker listed burner
+    inserter, inserter and long-handed inserter at x 505, 535, 565, and the
+    first-result click set the burner inserter three times in a row."""
+    state = FakeState(pose=(0.0, 0.0), entities=[_assembler()])
+    live, session, _ = backend(state=state)
+    detail = live.do_set_recipe(step("set_recipe", x=2.5, y=0.5, recipe="inserter", slot=[1, 0]))
+    clicks = [c[1:3] for c in session.calls if c[0] == "click"]
+    assert clicks[-1] == (actions.RECIPE_PICKER_SLOT[0] + 30, actions.RECIPE_PICKER_SLOT[1])
+    assert actions.RECIPE_PICKER_SLOT not in clicks
+    assert "set inserter" in detail

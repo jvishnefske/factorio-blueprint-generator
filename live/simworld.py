@@ -2274,6 +2274,23 @@ class SimWorld:
             return f"{ent.name} cannot craft {recipe!r}"
         if recipe not in self._unlocked_recipes():
             return f"{recipe!r} is not unlocked yet"
+        if recipe in craftsearch.table() and ent.name in self.gd.machines:
+            # The game sets what sits at the clicked picker result, not what
+            # the step names (live m5-1551: "inserter", first result -> the
+            # burner inserter). The picker lists what the machine can craft.
+            slot = tuple(step.params.get("slot") or (0, 0))
+            shown = craftsearch.layout(
+                craftsearch.query(recipe),
+                craftsearch.picker_unlocked(
+                    self._unlocked_recipes(),
+                    spec[0],
+                    lambda r: self.gd.recipes[r].category if r in self.gd.recipes else None,
+                ),
+            )
+            clicked = shown.get(slot)
+            if clicked is None:
+                return f"recipe picker for {recipe!r} showed no result at slot {slot}"
+            recipe = clicked
         if ent.recipe != recipe and not ent.connected:
             # Changing a machine's recipe hands its ingredients and products
             # back to the player (this model only consumes ingredients when a
