@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import time
 
+from live.awaiting import timed_sleep
 from live.state import GUI_TYPE_CONTROLLER, GUI_TYPE_ENTITY, GUI_TYPE_NONE
 
 WORLD = "world"
@@ -146,7 +147,7 @@ class MemoryGui:
                 return
             if self.clock() >= deadline:
                 raise GuiTimeout(f"GUI never reached state {want!r} (now {self.describe()})")
-            self.sleep(0.1)
+            timed_sleep("gui.wait.poll", 0.1, sleep=self.sleep, clock=self.clock)
 
     def close_all(self, tries: int = 8) -> None:
         """Escape out of whatever is open until memory shows the world view.
@@ -171,7 +172,7 @@ class MemoryGui:
         """Wait out a short freeze; True if the simulation came back by itself."""
         deadline = self.clock() + STALL_GRACE
         while self.clock() < deadline:
-            self.sleep(0.25)
+            timed_sleep("gui.stall.poll", 0.25, sleep=self.sleep, clock=self.clock)
             if self.tick_alive():
                 return True
         return False
@@ -180,7 +181,7 @@ class MemoryGui:
         """Give an Escape time to take effect (until the state changes)."""
         deadline = self.clock() + timeout
         while self.clock() < deadline:
-            self.sleep(0.15)
+            timed_sleep("gui.escape.settle", 0.15, sleep=self.sleep, clock=self.clock)
             if self.state() != before:
                 return
 
@@ -206,7 +207,7 @@ def selftest(gui: MemoryGui, session, log=print, sleep=time.sleep) -> bool:
             session.key("e")
         if opened != GUI_TYPE_CONTROLLER:
             log(f"[gui] self-test: E opened gui_type {opened}, expected {GUI_TYPE_CONTROLLER}")
-            sleep(1.0)
+            timed_sleep("gui.selftest.close", 1.0, sleep=sleep)
             return False
         gui.wait(WORLD)
     except (RuntimeError, OSError) as exc:

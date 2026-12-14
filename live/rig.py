@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 
 from live import fastmode
+from live.awaiting import timed_sleep
 from live.gameclock import GameClock
 from live.sensors import CharacterPose, SensorSuite, acquire_tick
 
@@ -83,6 +84,7 @@ class LiveRig:
         self.research = None
         self.gui = None
         self.boots = 0
+        self.boot_timings: dict[str, float] = {}
         self.clock = GameClock(self._read_tick, speed=self.speed)
 
     def _read_tick(self) -> int:
@@ -126,17 +128,45 @@ class LiveRig:
         from live.state import State
         from live.tickmover import TickMover
 
+        t_boot = time.monotonic()
+        self.boot_timings = {}
+
+        def _phase(name: str, dt: float) -> None:
+            self.boot_timings[name] = round(dt, 3)
+            self.log(f"[boot] {name}: {dt:.2f}s")
+
         game_dir = self.workdir / "game"
         self.session = GameSession(
             workdir=game_dir, save=save, display=self.display, fbdir=self.workdir / "fb"
         )
         self.log(f"[rig] booting the game on {self.display} from {save.name}")
+        t0 = time.monotonic()
         self.session.start()
+        t_start = time.monotonic() - t0
+        sess_timings = getattr(self.session, "boot_timings", {}) or {}
+        if "xvfb" in sess_timings:
+            _phase("xvfb", sess_timings["xvfb"])
+        if "window" in sess_timings:
+            _phase("window", sess_timings["window"])
+        if "xvfb" not in sess_timings and "window" not in sess_timings:
+            _phase("start", t_start)
+
+        t0 = time.monotonic()
         self.session.wait_loaded()
+        _phase("loaded", time.monotonic() - t0)
+
+        t0 = time.monotonic()
         self.session.ensure_ingame()
+        _phase("ingame", time.monotonic() - t0)
+
         self.boots += 1
         self.xi = XInput(self.session.display)
-        time.sleep(8)  # post-boot chunk generation makes the first seconds bursty
+
+        t0 = time.monotonic()
+        timed_sleep("rig.boot.settle", 8, sleep=time.sleep)  # post-boot chunk gen is bursty
+        _phase("settle", time.monotonic() - t0)
+
+        t0 = time.monotonic()
         self.session.close_guis()
         self.state = State.attach(
             self.session,
@@ -147,23 +177,39 @@ class LiveRig:
         # The controller harvest opens the inventory to force a call and can
         # leave it open; every later step assumes the world view.
         self.session.close_guis()
+        _phase("state attach", time.monotonic() - t0)
+
         self.pose = CharacterPose.from_state(self.state)
         self.state.pose = self.pose
         self.log(f"[rig] pose from the character entity: {self.pose.read()}")
+
         # A restart of a fast run loads a save that already runs fast.
+        t0 = time.monotonic()
         self.tick = acquire_tick(
             self.session, prepare=self.session.close_guis, log=self.log, speed=self.speed
         )
+        _phase("tick acquire", time.monotonic() - t0)
+
         self.state.tick = self.tick
         self.suite = SensorSuite(
             self.session, self.tick, self.pose, self.state, log=self.log, speed=self.speed
         )
         # The scan reads the first of ~140 mirrors, and that one may be a
         # short-lived copy: settle on the group that is still counting.
-        time.sleep(2.0)
+        t0 = time.monotonic()
+        timed_sleep("rig.boot.mirror_settle", 2.0, sleep=time.sleep)
         self.suite.promote_mirror()
+        _phase("mirror settle", time.monotonic() - t0)
+
+        t0 = time.monotonic()
         self.apply_speed()
+        _phase("apply_speed", time.monotonic() - t0)
+
+        t0 = time.monotonic()
         self.gui = self._gui_sensor()
+        _phase("gui self-test", time.monotonic() - t0)
+
+        _phase("total", time.monotonic() - t_boot)
         self.mover = TickMover(self.xi, self.tick, self.pose, log=self.log, speed=self.speed)
         self.nav = LiveNav(
             self.mover,
@@ -265,6 +311,6 @@ class LiveRig:
         resume = self.workdir / f"resume-{self.boots}.zip"
         shutil.copyfile(save, resume)
         self.close()
-        time.sleep(3)
+        timed_sleep("rig.restart.cooldown", 3, sleep=time.sleep)
         self.boot(resume)
         return stamp

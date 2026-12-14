@@ -53,6 +53,7 @@ if str(ROOT) not in sys.path:
 
 from factorio_bot import gamedata  # noqa: E402
 from live import compiler as co  # noqa: E402
+from live.awaiting import WAIT_LOG, timed_sleep  # noqa: E402
 from live.engine import Engine  # noqa: E402
 from live.goals import goal_order  # noqa: E402
 from live.mission import Mission  # noqa: E402
@@ -116,6 +117,7 @@ def write_report(path: Path | str, mission: Mission, report, extra: dict | None 
                 "mission": mission.name,
                 "meta": mission.meta,
                 "report": report.as_dict(),
+                "waits": WAIT_LOG.summary(),
                 **(extra or {}),
             },
             indent=1,
@@ -236,7 +238,7 @@ def cmd_live(args) -> int:
     xi = state = None
     try:
         xi = XInput(session.display)
-        time.sleep(8)  # post-boot chunk generation breaks the tick-rate band
+        timed_sleep("speedrun.live.settle", 8, sleep=time.sleep)  # post-boot chunk gen
         tick = TickSensor.find(session)
         pose = pose_find(session, xi, tick)
         state = State.attach(
@@ -694,6 +696,7 @@ def cmd_run(args) -> int:
                 "gui_state_source": getattr(rig.gui, "source", None),
                 "vision_check": checker.summary(),
                 "clock": rig.clock.describe(),
+                "waits": WAIT_LOG.summary(),
                 **run_fields(fast, None),
                 "from_checkpoint": resumed_from,
             }

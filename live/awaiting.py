@@ -99,6 +99,26 @@ class WaitLog:
 WAIT_LOG = WaitLog()
 
 
+def timed_sleep(
+    site: str,
+    seconds: float,
+    sleep: Callable[[float], Any] = time.sleep,
+    log: WaitLog | None = WAIT_LOG,
+    clock: Callable[[], float] | None = None,
+) -> None:
+    """Sleep ``seconds`` via ``sleep`` and record the wait under ``site``.
+
+    Preserves exact sleep durations while giving every sleep call site a stable
+    name in :data:`WAIT_LOG`. When ``clock`` is provided, elapsed time on that
+    clock is recorded; otherwise ``max(0.0, float(seconds))`` is recorded.
+    """
+    t0 = clock() if clock is not None else None
+    sleep(seconds)
+    waited = max(0.0, clock() - t0) if t0 is not None else max(0.0, float(seconds))
+    if log is not None:
+        log.record(site, waited, "ok")
+
+
 def _finish_timeout(
     what: str,
     waited: float,
