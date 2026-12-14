@@ -844,7 +844,11 @@ class Compiler:
         """Wait for a technology that has been queued to finish."""
         if timeout is None:
             timeout = self.research_timeout(tech)
-        self.boiler_topup()
+        if self.cell:
+            # Before the hand-craft cell the boiler carries one lab, whose
+            # draw research() charges; M3's 40 coal cover it (and M1-M3 keep
+            # their steps, so their checkpoints resume).
+            self.boiler_topup()
         self.emit(
             "wait",
             {"poll": 20.0},
@@ -1636,9 +1640,7 @@ class Compiler:
         on powered work the character tops it up: `fill_to` makes the step
         insert only what is missing (at most `coal`), whatever was burnt.
         """
-        if self.grid_fed or self.boiler is None or not self.cell:
-            # Before the hand-craft cell the boiler carries one lab, whose
-            # draw research() charges; the 40 coal of M3 cover it.
+        if self.grid_fed or self.boiler is None:
             return
         value = self.gd.fuel_value(FUEL) or 4e6
         coal = int(coal or self.BOILER_TOPUP)
@@ -1655,7 +1657,7 @@ class Compiler:
         )
         # Worst case for the hands (all of it went in), best for the boiler.
         self.stock[FUEL] = max(0, self.stock.get(FUEL, 0) - coal)
-        self.boiler_joules = max(self.boiler_joules + coal * value, self.BOILER_FILL * value)
+        self.boiler_joules = min(self.boiler_joules + coal * value, self.BOILER_FILL * value)
         # Back to where the plan was: later sites are chosen near the
         # character, and a detour must not move them.
         self.walk_to(back[0], back[1], reach=0.0, tol=2.0)
