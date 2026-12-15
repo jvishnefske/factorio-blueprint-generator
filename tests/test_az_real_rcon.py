@@ -11,7 +11,9 @@ from az.real import rcon
 
 
 class FakeServer:
-    def __init__(self, password="pw", replies=None, empty_first=False):
+    def __init__(self, password="pw", replies=None, empty_first=False, swallow_first=False):
+        self.swallow_first = swallow_first
+        self.speed = "1"
         self.password = password
         self.replies = replies or {}
         self.empty_first = empty_first
@@ -36,7 +38,15 @@ class FakeServer:
                         conn.sendall(rcon.pack(pid if ok else -1, rcon.AUTH_RESPONSE, ""))
                     else:
                         self.seen.append(body)
-                        conn.sendall(rcon.pack(pid, rcon.RESPONSE, self.replies.get(body, "")))
+                        out = self.replies.get(body, "")
+                        if body.startswith("/c game.speed ="):
+                            if self.swallow_first:  # the achievements warning eats the first /c
+                                self.swallow_first = False
+                            else:
+                                self.speed = body.split("=")[1].strip()
+                        elif body == "/c rcon.print(game.speed)" and body not in self.replies:
+                            out = self.speed
+                        conn.sendall(rcon.pack(pid, rcon.RESPONSE, out))
             except rcon.RconError:
                 return
         self.srv.close()
@@ -53,7 +63,11 @@ def test_auth_and_commands():
     with rcon.Rcon("127.0.0.1", fake.port, "pw") as r:
         assert r.tick() == 1234
         r.set_speed(4)
-    assert fake.seen == ["/c rcon.print(game.tick)", "/c game.speed = 4"]
+    assert fake.seen == [
+        "/c rcon.print(game.tick)",
+        "/c game.speed = 4",
+        "/c rcon.print(game.speed)",
+    ]
 
 
 def test_empty_response_before_auth_is_tolerated():
@@ -107,3 +121,20 @@ def test_bad_packet_size_is_an_error():
     b.sendall((3).to_bytes(4, "little") + b"abc")
     with pytest.raises(rcon.RconError, match="size"):
         rcon.read_packet(a)
+
+
+def test_set_speed_repeats_the_swallowed_first_console_command():
+    fake = FakeServer(swallow_first=True)
+    with rcon.Rcon("127.0.0.1", fake.port, "pw") as r:
+        r.set_speed(8)
+    assert fake.speed == "8" and fake.seen.count("/c game.speed = 8") == 2
+
+
+def test_set_speed_gives_up_when_it_never_takes_effect():
+    fake = FakeServer(replies={"/c rcon.print(game.speed)": "not a number"})
+    fake.swallow_first = True
+    with (
+        rcon.Rcon("127.0.0.1", fake.port, "pw") as r,
+        pytest.raises(rcon.RconError, match="did not become"),
+    ):
+        r.set_speed(8, tries=2)
