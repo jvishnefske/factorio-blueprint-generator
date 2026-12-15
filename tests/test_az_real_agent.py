@@ -170,3 +170,42 @@ def test_plan_agent_samples_stay_aligned_with_executed_moves(tmp_path, plan):
     with np.load(res["shard"]) as z:
         assert len(z["feats"]) == res["moves"]
         assert z["pi"][0].argmax() == guide.reference_actions()[0]
+
+
+def test_transport_failures_are_told_apart_from_plan_failures():
+    assert episode.is_infra_failure(
+        "m0-0003-walk walk(): failed (RuntimeError: the walk's ticks never arrived)"
+    )
+    assert episode.is_infra_failure("JoinError: could not join again: connection denied, status 14")
+    assert not episode.is_infra_failure("m0-0010-insert insert(): failed (item missing)")
+    assert not episode.is_infra_failure(None)
+
+
+def test_cli_plays_an_episode_again_after_a_transport_failure(tmp_path):
+    import json
+
+    calls = []
+
+    class Flaky(FakeRig):
+        def start(self):
+            calls.append(1)
+            super().start()
+            if len(calls) == 1:  # the first server's walk fails on the link
+                real = self.sim.do_walk
+
+                def broken(step):
+                    raise RuntimeError("the walk's ticks never arrived")
+
+                self.sim.do_walk = broken
+                self._real = real
+            return self
+
+    work = tmp_path / "w"
+    rc = episode.main(
+        ["--workdir", str(work), "--root", str(tmp_path), "--port", "1", "--oracle-port", "2"]
+        + ["--reference"],
+        rig_factory=Flaky,
+    )
+    res = json.loads((work / "result.json").read_text())
+    assert rc == 0 and res["ok"] and res["attempts"] == 2
+    assert "ticks never arrived" in res["infra_failures"][0]
