@@ -12,6 +12,42 @@ live `--through M3` run, M3 at tick 165830; `live/CALIBRATION.md`. Session 7: a 
 default compiler, game time 61412 s; an LP build-order planner behind `--planner lp`. Sim only:
 the furthest milestone reached live is unchanged, M5 still stops at m5-0381-wait).
 
+## LAN bot (branch `lan-bot`, 2026-12-15): the same mission over the network, no window
+
+A protocol-only client (`live/netclient.py`) plays the compiled mission on a pristine headless
+server bound to the LAN address; the world is read back from the server's memory
+(`live/netstate.py`). Commands and findings: `live/LAN.md`, wire layouts: `live/LAN_VERBS.md`
+and `live/PROTOCOL.md`, run it with `python -m live.lan run --through M3`.
+
+Furthest milestone reached by a real LAN run: see the table; reports are kept under
+`~/.hermes/cache/scratch/fbot-lan/reports/` (not committed).
+
+| run | through | result | game ticks (M1 / M2 / M3) | recoveries | pristine |
+|---|---|---|---|---|---|
+| r1 | M1 | 24/24 steps | 8517 | 0 | yes |
+| r15 (fresh map, seed 424242) | M3 | 221/221 steps, M1+M2+M3 | 8426 / 44502 / 177867 | 0 | yes |
+
+The GUI bot's best ticks for comparison: 10449 / 50163 / 165931 (it ran at the same game speed).
+
+Verbs proven on a real server (each read back in server memory): walk (tick-exact), mine (tree,
+ore, a placed building), craft, hold an item, place with direction, insert (whole stack and an
+exact count), take, rotate, research (started and confirmed from the autosave), plus the
+set-recipe and launch verbs are written but not yet exercised. See the table in `live/LAN.md`.
+
+What cost the time, so it is not rediscovered:
+- the client's heartbeat thread shares the GIL with the bot; heavy Python work stalls it, the
+  server skips ticks, and repeated stalls end in a **skip storm** and a drop. The client now
+  detects a storm and `NetSession` joins again (the character and inventory are kept);
+- an action in a closure the server skipped is dropped silently. `NetSession.flush` waits for
+  the server's echo of every action; the echo counter must ignore the actions the server writes
+  under our player (`StopMovementInTheNextTick`), or it returns early (that bug looked like
+  flaky pick-ups for an hour);
+- `ClientItemStackLocation`'s u64 is the id of the stack's extra-data object (a science pack's
+  durability): 0 for ordinary items, `ServerState.slot_extra_id` for the rest;
+- an offshore pump is only placed with a direction the water allows;
+- resuming from a checkpoint whose journal runs ahead of the save replays steps against a
+  world that does not have them yet; resume through `--from-checkpoint`, never by hand.
+
 ## The default command
 
 ```sh
