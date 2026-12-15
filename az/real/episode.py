@@ -27,7 +27,13 @@ from factorio_bot.safepath import SCRATCH_ROOT, confined
 MAX_FILLER_WAITS = 12
 #: A whole episode is played again when the protocol link, not the game, failed.
 MAX_ATTEMPTS = 3
-INFRA_MARKERS = ("JoinError", "ticks never arrived", "disconnected while", "skip storm")
+INFRA_MARKERS = (
+    "JoinError",
+    "ticks never arrived",
+    "disconnected while",
+    "skip storm",
+    "did not run past the actions",
+)
 
 
 def is_infra_failure(failure: str | None) -> bool:
@@ -160,6 +166,7 @@ def main(argv: list[str] | None = None, rig_factory=None) -> int:
     ap.add_argument("--seed-agent", type=int, default=0)
     ap.add_argument("--shard-dir", type=Path, help="write the real-return replay shard here")
     ap.add_argument("--name", default="ep")
+    ap.add_argument("--max-game-s", type=float, default=3000.0, help="cut an episode off here")
     args = ap.parse_args(argv)
     signal.signal(signal.SIGTERM, _interrupt)
     workdir = confined(args.workdir, SCRATCH_ROOT)
@@ -220,6 +227,7 @@ def main(argv: list[str] | None = None, rig_factory=None) -> int:
                 )
             )
             env = RealEnv(cfg, site_plan, rig_factory=rig_factory or GameRig)
+            env.cfg.max_game_s = args.max_game_s
             result = run_episode(env, make_agent(), log=log, shard_dir=shard_dir, name=args.name)
             if result["ok"] or not is_infra_failure(result["failure"]):
                 break
