@@ -158,3 +158,15 @@ def test_cli_records_a_crash_and_an_interrupt(tmp_path):
     assert episode.main(["--workdir", str(tmp_path / "a"), *base], rig_factory=Boom) == 1
     assert "no server" in (tmp_path / "a" / "error.json").read_text()
     assert episode.main(["--workdir", str(tmp_path / "b"), *base], rig_factory=Stop) == 130
+
+
+def test_plan_agent_samples_stay_aligned_with_executed_moves(tmp_path, plan):
+    env = make_env(tmp_path, plan)
+    from az import guide
+
+    ag = episode.PlanAgent(guide.reference_actions())
+    res = episode.run_episode(env, ag, log=lambda m: None, shard_dir=tmp_path / "sh", name="ref")
+    assert len(ag.samples) == res["moves"]
+    with np.load(res["shard"]) as z:
+        assert len(z["feats"]) == res["moves"]
+        assert z["pi"][0].argmax() == guide.reference_actions()[0]
