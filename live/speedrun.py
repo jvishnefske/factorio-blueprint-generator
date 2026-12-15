@@ -609,11 +609,12 @@ def cmd_run(args) -> int:
         except Exception as exc:  # refuse before booting anything
             say(f"[speedrun] cannot start from checkpoint {args.from_checkpoint}: {exc}")
             return 2
-    save = (
-        workdir / "game-save.zip"
-        if resumed_from
-        else (save_file(args.save) if args.save else create_save(workdir))
-    )
+    if resumed_from:
+        save = workdir / "game-save.zip"
+    elif args.save:
+        save = save_file(args.save)
+    else:
+        save = create_save(workdir)
     live_save = workdir / "game-save.zip"
     if not live_save.exists():
         shutil.copyfile(save, live_save)

@@ -68,7 +68,8 @@ def test_create_save_stages_the_new_map_outside_the_run_dir(tmp_path, monkeypatc
     assert save == rundir / "saves" / f"bench-{lab.SEED}.zip"
     assert save.read_bytes() == b"PK save"
     staged = [Path(a) for a in seen["cmd"][1:] if a.startswith("/")]
-    assert staged and not any(rundir in p.parents for p in staged)
+    assert staged
+    assert not any(rundir in p.parents for p in staged)
     assert all(not p.exists() for p in staged)  # the staging dir is gone
     assert lab.create_save(rundir) == save  # an existing save is reused, not recreated
 
