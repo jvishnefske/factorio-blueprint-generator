@@ -233,3 +233,18 @@ def test_prepare_mode_shared_without_a_readable_server(monkeypatch, tmp_path):
     extra = []
     ramp.prepare_mode(mode_args("shared"), tmp_path, [], extra)
     assert extra == []
+
+
+def test_cgroup_headroom(tmp_path):
+    proc, cg = tmp_path / "proc", tmp_path / "cg"
+    (proc / "self").mkdir(parents=True)
+    (proc / "self" / "cgroup").write_text("0::/s.scope\n")
+    (cg / "s.scope").mkdir(parents=True)
+    (cg / "s.scope" / "memory.max").write_text("10485760\n")
+    (cg / "s.scope" / "memory.current").write_text("4194304\n")
+    assert ramp.cgroup_headroom(str(proc), str(cg)) == 6144
+    (cg / "s.scope" / "memory.max").write_text("max\n")
+    assert ramp.cgroup_headroom(str(proc), str(cg)) is None  # no limit
+    assert ramp.cgroup_headroom(str(tmp_path / "none"), str(cg)) is None
+    (proc / "self" / "cgroup").write_text("")
+    assert ramp.cgroup_headroom(str(proc), str(cg)) is None

@@ -605,3 +605,19 @@ def test_gui_ups_comes_from_autosave_log_gaps(tmp_path):
     assert SubprocessHandle._ups_from_autosaves({"autosave_s": [1.0, 2.0]}) is None
     no_log = {"autosave_s": [0.0, 60.0], "ticks_per_autosave": 3600}
     assert SubprocessHandle._ups_from_autosaves(no_log) == pytest.approx(60.0)
+
+
+def test_cgroup_headroom_is_a_second_guard():
+    w = World()  # 44 GB free system wide
+    orch, _ = make(w, FakeLauncher(w, pss=2 * GB_KB), steps=(2, 4, 8))
+    room = {"kb": 40 * GB_KB}
+    orch.headroom = lambda: (
+        room["kb"] - len([p for p in w.procs.values() if p["code"] is None]) * GB_KB
+    )
+    assert orch._mem().avail_kb == w.avail_kb()  # plenty of room: the system figure rules
+    room["kb"] = 6 * GB_KB
+    assert orch._mem().avail_kb == orch.cfg.close_floor_kb + 6 * GB_KB - GB_KB
+    orch.headroom = lambda: None
+    assert orch._mem().avail_kb == w.avail_kb()
+    summary = orch.run()
+    assert summary["done"] in ("ramp-complete", "add-floor")

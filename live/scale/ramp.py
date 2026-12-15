@@ -58,6 +58,18 @@ def cgroup_limits(proc_root: str = "/proc", cg_root: str = "/sys/fs/cgroup") -> 
     return out
 
 
+def cgroup_headroom(proc_root: str = "/proc", cg_root: str = "/sys/fs/cgroup") -> int | None:
+    """kB left under this scope's memory.max (None when it has no limit or cannot be read)."""
+    try:
+        line = Path(proc_root, "self", "cgroup").read_text().strip().splitlines()[0]
+        rel = line.split(":", 2)[-1].lstrip("/")
+        limit = Path(cg_root, rel, "memory.max").read_text().strip()
+        current = Path(cg_root, rel, "memory.current").read_text().strip()
+        return (int(limit) - int(current)) // 1024
+    except (OSError, IndexError, ValueError):
+        return None
+
+
 def memory_capped(limits: dict[str, str]) -> bool:
     return limits.get("memory.max", "max") not in ("max", "")
 
@@ -230,6 +242,7 @@ def main(argv: list[str] | None = None) -> int:
         on_step=rec.on_step,
         on_tick=hog_tick(rec, hog, args) if hog else rec.on_tick,
         id_prefix=f"{args.mode[0]}",
+        headroom=cgroup_headroom,
     )
     # the baseline is the machine before ANY of our processes (the shared server included)
     orch.baseline_avail_kb = facts["mem_available_kb"]

@@ -49,6 +49,9 @@ from live.scale.policy import (
     decide,
 )
 
+#: memory of the cgroup budget kept free before the policy sees "no memory left"
+CGROUP_RESERVE_KB = 1024 * 1024
+
 
 @dataclass(frozen=True)
 class ProcRef:
@@ -198,6 +201,7 @@ class Orchestrator:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         id_prefix: str = "i",
+        headroom: Callable[[], int | None] | None = None,
     ):
         self.launcher = launcher
         self.cfg = policy
@@ -210,6 +214,7 @@ class Orchestrator:
         self.clock = clock
         self.sleep = sleep
         self.id_prefix = id_prefix
+        self.headroom = headroom
         self.instances: dict[str, Instance] = {}
         self.state = State()
         self.step_idx = 0
@@ -234,7 +239,14 @@ class Orchestrator:
 
     def _mem(self) -> Memory:
         s = self.ops.read_sys()
-        return Memory(s.mem_available_kb, s.swap_used_kb)
+        avail = s.mem_available_kb
+        room = self.headroom() if self.headroom is not None else None
+        if room is not None:
+            # the cgroup budget is a second guard: its headroom (less a 1 GB reserve) stands in
+            # for MemAvailable above the close floor, so the same policy sheds before the
+            # kernel would OOM-kill inside the scope
+            avail = min(avail, self.cfg.close_floor_kb + room - CGROUP_RESERVE_KB)
+        return Memory(avail, s.swap_used_kb)
 
     def _stop_requested(self) -> bool:
         return self.stop_file is not None and self.stop_file.exists()
