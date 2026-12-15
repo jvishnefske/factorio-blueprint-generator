@@ -9,11 +9,24 @@ dependencies = []
 lp = ["scipy>=1.11"]
 rx = ["reactivex==4.1.0"]
 plot = ["matplotlib==3.10.9"]
+# The AZ harness (az/, live/azinfer.py) is numpy-only at runtime.
+az = ["numpy==2.4.6"]
 
 [dependency-groups]
 # CI's tools, locked in uv.lock with hashes (`uv sync --locked --group ...`).
 dev = ["pytest==9.2.0", "pytest-cov==7.0.0", "ruff==0.15.14"]
 fuzz = ["atheris==3.1.0; python_version >= '3.12'"]
+# Offline AZ training tools only (az/model.py, az/train.py, az/loop.py): the CPU wheel, so
+# CI can run their tests. The bot's runtime path never imports torch (a test asserts it).
+az-torch = ["torch==2.15.0"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [project.scripts]
 factorio-bot = "factorio_bot.cli:main"
@@ -68,6 +81,18 @@ source = [
     # The AZ harness: numpy-only inference, search and (below) the macro-world.
     "live.azinfer",
     "az.mcts",
+    "az.macro",
+    "az.sites",
+    "az.world",
+    "az.guide",
+    "az.executor",
+    "az.calib",
+    "az.replay",
+    "az.selfplay",
+    "az.validate",
+    "az.curve",
+    # Not listed: az.model, az.train, az.loop (they import torch, which the default CI
+    # job does not install). The az-torch job in ci.yml runs them with their own floor.
 ]
 
 [tool.coverage.report]
