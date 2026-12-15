@@ -1,0 +1,815 @@
+[
+ {
+  "t": 1797346118.9701133,
+  "event": "server-start",
+  "port": 34312
+ },
+ {
+  "t": 1797346119.571245,
+  "event": "server-ingame"
+ },
+ {
+  "t": 1797346120.5706847,
+  "event": "proxy-start",
+  "port": 34313
+ },
+ {
+  "t": 1797346122.073886,
+  "event": "client-start"
+ },
+ {
+  "t": 1797346139.585539,
+  "event": "client-ingame"
+ },
+ {
+  "t": 1797346143.2854128,
+  "event": "character",
+  "pos": [
+   0.0,
+   0.0
+  ],
+  "inv": {
+   "burner-mining-drill": 1,
+   "stone-furnace": 1,
+   "wood": 1
+  }
+ },
+ {
+  "t": 1797346143.285745,
+  "event": "prototype-ids",
+  "items": {
+   "wooden-chest": 1,
+   "burner-mining-drill": 93,
+   "stone-furnace": 98,
+   "wood": 133,
+   "coal": 134,
+   "iron-plate": 141
+  },
+  "recipes": {
+   "wooden-chest": 1,
+   "stone-furnace": 103,
+   "iron-gear-wheel": 218
+  }
+ },
+ {
+  "t": 1797346143.2861867,
+  "event": "intro-wait",
+  "secs": 15.0
+ },
+ {
+  "t": 1797346158.28642,
+  "event": "verb:open-character-gui"
+ },
+ {
+  "t": 1797346159.0434601,
+  "event": "verb:cursor-pick",
+  "item": "stone-furnace",
+  "slot": 1
+ },
+ {
+  "t": 1797346159.0482962,
+  "event": "pointer",
+  "screen": [
+   372,
+   241
+  ]
+ },
+ {
+  "t": 1797346160.0550804,
+  "event": "verb:close-gui"
+ },
+ {
+  "t": 1797346161.0080774,
+  "event": "check",
+  "ok": true,
+  "what": "furnace is on the cursor"
+ },
+ {
+  "t": 1797346161.008486,
+  "event": "verb:clear-cursor"
+ },
+ {
+  "t": 1797346161.7637355,
+  "event": "check",
+  "ok": true,
+  "what": "Q put the furnace back"
+ },
+ {
+  "t": 1797346168.4986818,
+  "event": "verb:mine-tree",
+  "tree": [
+   19.1875,
+   -42.375
+  ],
+  "screen": [
+   629,
+   280
+  ]
+ },
+ {
+  "t": 1797346168.5015736,
+  "event": "pointer",
+  "screen": [
+   629,
+   280
+  ]
+ },
+ {
+  "t": 1797346172.4094086,
+  "event": "wood",
+  "have": 5
+ },
+ {
+  "t": 1797346173.9112408,
+  "event": "verb:mine-tree",
+  "tree": [
+   22.1875,
+   -41.375
+  ],
+  "screen": [
+   661,
+   301
+  ]
+ },
+ {
+  "t": 1797346173.9187186,
+  "event": "pointer",
+  "screen": [
+   661,
+   301
+  ]
+ },
+ {
+  "t": 1797346177.827901,
+  "event": "wood",
+  "have": 9
+ },
+ {
+  "t": 1797346179.1722312,
+  "event": "verb:mine-tree",
+  "tree": [
+   23.75,
+   -42.5
+  ],
+  "screen": [
+   662,
+   300
+  ]
+ },
+ {
+  "t": 1797346179.179602,
+  "event": "pointer",
+  "screen": [
+   662,
+   300
+  ]
+ },
+ {
+  "t": 1797346183.0944889,
+  "event": "wood",
+  "have": 13
+ },
+ {
+  "t": 1797346183.0950053,
+  "event": "verb:open-character-gui"
+ },
+ {
+  "t": 1797346184.0474508,
+  "event": "verb:craft",
+  "recipe": "wooden-chest",
+  "count": 1
+ },
+ {
+  "t": 1797346184.0547895,
+  "event": "pointer",
+  "screen": [
+   668,
+   270
+  ]
+ },
+ {
+  "t": 1797346185.9635766,
+  "event": "check",
+  "ok": true,
+  "what": "crafted a wooden chest"
+ },
+ {
+  "t": 1797346185.9643955,
+  "event": "verb:close-gui"
+ },
+ {
+  "t": 1797346186.9228406,
+  "event": "verb:open-character-gui"
+ },
+ {
+  "t": 1797346187.6777332,
+  "event": "verb:cursor-pick",
+  "item": "stone-furnace",
+  "slot": 2
+ },
+ {
+  "t": 1797346187.6804495,
+  "event": "pointer",
+  "screen": [
+   403,
+   241
+  ]
+ },
+ {
+  "t": 1797346188.6854584,
+  "event": "verb:close-gui"
+ },
+ {
+  "t": 1797346189.6534057,
+  "event": "pointer",
+  "screen": [
+   780,
+   430
+  ]
+ },
+ {
+  "t": 1797346190.253465,
+  "event": "verb:build",
+  "what": "stone-furnace",
+  "screen": [
+   780,
+   430
+  ],
+  "char": [
+   23.30078125,
+   -41.25
+  ]
+ },
+ {
+  "t": 1797346192.4112868,
+  "event": "check",
+  "ok": true,
+  "what": "furnace placed: [(26.0, -40.0)]"
+ },
+ {
+  "t": 1797346192.4115834,
+  "event": "verb:open-character-gui"
+ },
+ {
+  "t": 1797346193.162472,
+  "event": "verb:cursor-pick",
+  "item": "wooden-chest",
+  "slot": 0
+ },
+ {
+  "t": 1797346193.1662624,
+  "event": "pointer",
+  "screen": [
+   341,
+   241
+  ]
+ },
+ {
+  "t": 1797346194.173465,
+  "event": "verb:close-gui"
+ },
+ {
+  "t": 1797346195.1383128,
+  "event": "pointer",
+  "screen": [
+   690,
+   450
+  ]
+ },
+ {
+  "t": 1797346195.7384434,
+  "event": "verb:build",
+  "what": "wooden-chest",
+  "screen": [
+   690,
+   450
+  ],
+  "char": [
+   23.30078125,
+   -41.25
+  ]
+ },
+ {
+  "t": 1797346197.8112245,
+  "event": "check",
+  "ok": true,
+  "what": "chest placed: [(24.5, -39.5)]"
+ },
+ {
+  "t": 1797346197.8116379,
+  "event": "verb:open-gui",
+  "what": "wooden-chest"
+ },
+ {
+  "t": 1797346197.8144383,
+  "event": "pointer",
+  "screen": [
+   698,
+   444
+  ]
+ },
+ {
+  "t": 1797346199.222028,
+  "event": "verb:stack-transfer-to-chest"
+ },
+ {
+  "t": 1797346199.2248168,
+  "event": "pointer",
+  "screen": [
+   372,
+   241
+  ]
+ },
+ {
+  "t": 1797346200.6666868,
+  "event": "verb:stack-transfer-from-chest"
+ },
+ {
+  "t": 1797346200.6692927,
+  "event": "pointer",
+  "screen": [
+   668,
+   357
+  ]
+ },
+ {
+  "t": 1797346202.1090794,
+  "event": "verb:inventory-transfer-to-chest"
+ },
+ {
+  "t": 1797346202.1116354,
+  "event": "pointer",
+  "screen": [
+   372,
+   241
+  ]
+ },
+ {
+  "t": 1797346203.5454779,
+  "event": "verb:cursor-pick-from-chest"
+ },
+ {
+  "t": 1797346203.5515873,
+  "event": "pointer",
+  "screen": [
+   668,
+   357
+  ]
+ },
+ {
+  "t": 1797346204.5537248,
+  "event": "verb:cursor-put-into-chest"
+ },
+ {
+  "t": 1797346204.5606022,
+  "event": "pointer",
+  "screen": [
+   668,
+   357
+  ]
+ },
+ {
+  "t": 1797346205.5641837,
+  "event": "verb:cursor-split-chest"
+ },
+ {
+  "t": 1797346205.5662441,
+  "event": "pointer",
+  "screen": [
+   668,
+   357
+  ]
+ },
+ {
+  "t": 1797346206.5705914,
+  "event": "verb:cursor-put-into-inventory"
+ },
+ {
+  "t": 1797346206.5755434,
+  "event": "pointer",
+  "screen": [
+   372,
+   241
+  ]
+ },
+ {
+  "t": 1797346207.5782216,
+  "event": "verb:stack-split-from-chest"
+ },
+ {
+  "t": 1797346207.5817924,
+  "event": "pointer",
+  "screen": [
+   668,
+   357
+  ]
+ },
+ {
+  "t": 1797346209.0237203,
+  "event": "verb:inventory-split-to-chest"
+ },
+ {
+  "t": 1797346209.0295737,
+  "event": "pointer",
+  "screen": [
+   372,
+   241
+  ]
+ },
+ {
+  "t": 1797346210.4812887,
+  "event": "pointer",
+  "screen": [
+   668,
+   357
+  ]
+ },
+ {
+  "t": 1797346212.1985312,
+  "event": "verb:close-gui"
+ },
+ {
+  "t": 1797346213.1504586,
+  "event": "verb:open-gui",
+  "what": "stone-furnace"
+ },
+ {
+  "t": 1797346213.1546173,
+  "event": "pointer",
+  "screen": [
+   770,
+   420
+  ]
+ },
+ {
+  "t": 1797346214.561764,
+  "event": "verb:stack-transfer-to-furnace"
+ },
+ {
+  "t": 1797346214.5657136,
+  "event": "pointer",
+  "screen": [
+   372,
+   241
+  ]
+ },
+ {
+  "t": 1797346216.284171,
+  "event": "verb:stack-transfer-from-furnace"
+ },
+ {
+  "t": 1797346216.2864134,
+  "event": "pointer",
+  "screen": [
+   668,
+   402
+  ]
+ },
+ {
+  "t": 1797346217.7257264,
+  "event": "check",
+  "ok": true,
+  "what": "shift+click on the fuel slot gave the wood back"
+ },
+ {
+  "t": 1797346217.7261405,
+  "event": "verb:close-gui"
+ },
+ {
+  "t": 1797346218.68068,
+  "event": "verb:open-character-gui"
+ },
+ {
+  "t": 1797346219.4364522,
+  "event": "verb:cursor-split",
+  "item": "wood",
+  "slot": 1
+ },
+ {
+  "t": 1797346219.440146,
+  "event": "pointer",
+  "screen": [
+   372,
+   241
+  ]
+ },
+ {
+  "t": 1797346220.445845,
+  "event": "verb:close-gui"
+ },
+ {
+  "t": 1797346221.4046206,
+  "event": "pointer",
+  "screen": [
+   770,
+   420
+  ]
+ },
+ {
+  "t": 1797346221.904695,
+  "event": "verb:drop-item"
+ },
+ {
+  "t": 1797346223.0577805,
+  "event": "verb:clear-cursor",
+  "why": "rest of the wood after Z"
+ },
+ {
+  "t": 1797346223.8182828,
+  "event": "verb:open-character-gui"
+ },
+ {
+  "t": 1797346224.5754514,
+  "event": "verb:cursor-pick",
+  "item": "wood",
+  "slot": 1
+ },
+ {
+  "t": 1797346224.5796936,
+  "event": "pointer",
+  "screen": [
+   372,
+   241
+  ]
+ },
+ {
+  "t": 1797346225.5849943,
+  "event": "verb:close-gui"
+ },
+ {
+  "t": 1797346226.5452719,
+  "event": "verb:fast-transfer-insert"
+ },
+ {
+  "t": 1797346226.55257,
+  "event": "pointer",
+  "screen": [
+   770,
+   420
+  ]
+ },
+ {
+  "t": 1797346228.200817,
+  "event": "check",
+  "ok": true,
+  "what": "ctrl+click moved all the wood into the furnace"
+ },
+ {
+  "t": 1797346228.2017229,
+  "event": "verb:fast-transfer-take"
+ },
+ {
+  "t": 1797346228.2103596,
+  "event": "pointer",
+  "screen": [
+   770,
+   420
+  ]
+ },
+ {
+  "t": 1797346229.858605,
+  "event": "pointer",
+  "screen": [
+   770,
+   420
+  ]
+ },
+ {
+  "t": 1797346230.3589118,
+  "event": "verb:rotate-entity"
+ },
+ {
+  "t": 1797346231.317288,
+  "event": "verb:rotate-entity-reverse"
+ },
+ {
+  "t": 1797346232.3056498,
+  "event": "verb:pipette"
+ },
+ {
+  "t": 1797346233.2652123,
+  "event": "pointer",
+  "screen": [
+   881,
+   553
+  ]
+ },
+ {
+  "t": 1797346233.7684855,
+  "event": "verb:mine-entity",
+  "what": "wooden-chest",
+  "screen": [
+   698,
+   444
+  ]
+ },
+ {
+  "t": 1797346233.7785304,
+  "event": "pointer",
+  "screen": [
+   698,
+   444
+  ]
+ },
+ {
+  "t": 1797346237.1902373,
+  "event": "verb:mine-entity",
+  "what": "stone-furnace",
+  "screen": [
+   770,
+   420
+  ]
+ },
+ {
+  "t": 1797346237.1935751,
+  "event": "pointer",
+  "screen": [
+   770,
+   420
+  ]
+ },
+ {
+  "t": 1797346240.6015687,
+  "event": "check",
+  "ok": true,
+  "what": "furnace mined back"
+ },
+ {
+  "t": 1797346240.602541,
+  "event": "check",
+  "ok": true,
+  "what": "chest mined back"
+ },
+ {
+  "t": 1797346240.602996,
+  "event": "verb:open-technology-screen"
+ },
+ {
+  "t": 1797346241.9613495,
+  "event": "pointer",
+  "screen": [
+   425,
+   378
+  ]
+ },
+ {
+  "t": 1797346245.0927005,
+  "event": "pointer",
+  "screen": [
+   126,
+   425
+  ]
+ },
+ {
+  "t": 1797346246.49947,
+  "event": "verb:start-research",
+  "tech": "automation"
+ },
+ {
+  "t": 1797346246.5025694,
+  "event": "pointer",
+  "screen": [
+   390,
+   348
+  ]
+ },
+ {
+  "t": 1797346250.796469,
+  "event": "check",
+  "ok": true,
+  "what": "found an iron ore 2x2 spot"
+ },
+ {
+  "t": 1797346258.1196153,
+  "event": "verb:open-character-gui"
+ },
+ {
+  "t": 1797346258.8867443,
+  "event": "verb:cursor-pick",
+  "item": "burner-mining-drill",
+  "slot": 1
+ },
+ {
+  "t": 1797346258.8915107,
+  "event": "pointer",
+  "screen": [
+   372,
+   241
+  ]
+ },
+ {
+  "t": 1797346259.9037805,
+  "event": "verb:close-gui"
+ },
+ {
+  "t": 1797346260.8687027,
+  "event": "pointer",
+  "screen": [
+   808,
+   547
+  ]
+ },
+ {
+  "t": 1797346261.4687831,
+  "event": "verb:rotate-in-hand"
+ },
+ {
+  "t": 1797346262.2267537,
+  "event": "verb:build",
+  "what": "burner-mining-drill",
+  "screen": [
+   808,
+   547
+  ],
+  "char": [
+   50.51171875,
+   9.1171875
+  ]
+ },
+ {
+  "t": 1797346264.4641042,
+  "event": "check",
+  "ok": true,
+  "what": "drill placed facing east (direction byte [4])"
+ },
+ {
+  "t": 1797346264.464507,
+  "event": "verb:open-character-gui"
+ },
+ {
+  "t": 1797346265.2542017,
+  "event": "verb:cursor-pick",
+  "item": "wood",
+  "slot": 2
+ },
+ {
+  "t": 1797346265.259875,
+  "event": "pointer",
+  "screen": [
+   403,
+   241
+  ]
+ },
+ {
+  "t": 1797346266.2637818,
+  "event": "verb:close-gui"
+ },
+ {
+  "t": 1797346267.2254677,
+  "event": "verb:fast-transfer-insert",
+  "what": "drill fuel"
+ },
+ {
+  "t": 1797346267.2316082,
+  "event": "pointer",
+  "screen": [
+   808,
+   547
+  ]
+ },
+ {
+  "t": 1797346268.888083,
+  "event": "pointer",
+  "screen": [
+   808,
+   547
+  ]
+ },
+ {
+  "t": 1797346269.3881655,
+  "event": "verb:rotate-entity",
+  "what": "drill"
+ },
+ {
+  "t": 1797346271.365967,
+  "event": "check",
+  "ok": true,
+  "what": "drill rotated to south"
+ },
+ {
+  "t": 1797346271.3663313,
+  "event": "verb:mine-entity",
+  "what": "burner-mining-drill",
+  "screen": [
+   808,
+   547
+  ]
+ },
+ {
+  "t": 1797346271.3686004,
+  "event": "pointer",
+  "screen": [
+   808,
+   547
+  ]
+ },
+ {
+  "t": 1797346274.7767432,
+  "event": "done",
+  "problems": []
+ },
+ {
+  "t": 1797346276.0840302,
+  "event": "server-pristine-ok"
+ }
+]
