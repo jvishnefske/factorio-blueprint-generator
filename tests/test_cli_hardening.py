@@ -38,7 +38,42 @@ def test_ore_arg_keeps_only_model_resources_and_integers():
 
 def test_sim_command_refuses_an_unknown_planner(tmp_path):
     with pytest.raises(ValueError, match="planner"):
-        bench_planner.sim_command("--evil", "M3", tmp_path / "r.json", None)
+        bench_planner.sim_command("--evil", "M3", None)
+
+
+def test_sim_command_reports_to_a_bare_file_name():
+    cmd = bench_planner.sim_command(
+        bench_planner.PLANNERS[0], " M3 ", "iron-ore=600", calibrated=True
+    )
+    report = cmd[cmd.index("--report") + 1]
+    assert report == f"{bench_planner.PLANNERS[0]}.json"
+    assert "/" not in report
+    assert cmd[cmd.index("--through") + 1] == "M3"
+    assert cmd[-1] == "--calibrated"
+
+
+def test_bench_planner_runs_each_sim_in_the_output_dir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    seen = []
+
+    class Done:
+        returncode = 1
+
+        def wait(self):
+            return 1
+
+    def popen(cmd, **kw):
+        seen.append((cmd, kw["cwd"]))
+        return Done()
+
+    monkeypatch.setattr(bench_planner.subprocess, "Popen", popen)
+    assert bench_planner.main(["--out", "o", "--through", "M3"]) == 0
+    out = (tmp_path / "o").resolve()
+    assert [cwd for _, cwd in seen] == [out] * len(bench_planner.PLANNERS)
+    assert [c[c.index("--report") + 1] for c, _ in seen] == [
+        f"{p}.json" for p in bench_planner.PLANNERS
+    ]
+    assert "no report" in (out / "table.md").read_text()
 
 
 def test_bench_planner_refuses_an_out_dir_outside_the_roots(tmp_path, monkeypatch):

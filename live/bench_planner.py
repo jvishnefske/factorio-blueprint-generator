@@ -55,11 +55,20 @@ def ore_arg(spec: str) -> str:
     return ",".join(parts)
 
 
-def sim_command(
-    planner: str, through: str, report: Path, ore: str | None, calibrated: bool = False
-) -> list[str]:
+def report_name(planner: str) -> str:
+    """The report file a planner's sim writes, relative to the output directory."""
     if planner not in PLANNERS:
         raise ValueError(f"unknown planner {planner!r}")
+    return f"{PLANNERS[PLANNERS.index(planner)]}.json"
+
+
+def sim_command(planner: str, through: str, ore: str | None, calibrated: bool = False) -> list[str]:
+    """The child's argv.
+
+    The child runs with the output directory as its working directory, so the report argument
+    is a bare file name built from the planner allowlist, never a path from the command line.
+    """
+    name = report_name(planner)
     cmd = [
         sys.executable,
         str(ROOT / "live" / "speedrun.py"),
@@ -69,7 +78,7 @@ def sim_command(
         "--planner",
         PLANNERS[PLANNERS.index(planner)],
         "--report",
-        str(report),
+        name,
     ]
     if ore:
         cmd += ["--ore", ore_arg(ore)]
@@ -152,11 +161,12 @@ def main(argv=None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     procs = {}
     for planner in PLANNERS:
-        report = out / f"{planner}.json"
+        report = out / report_name(planner)
         log = (out / f"{planner}.log").open("w")
         procs[planner] = (
             subprocess.Popen(
-                sim_command(planner, through, report, ore, args.calibrated),
+                sim_command(planner, through, ore, args.calibrated),
+                cwd=out,
                 stdout=log,
                 stderr=subprocess.STDOUT,
             ),

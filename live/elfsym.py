@@ -276,7 +276,12 @@ def _main(argv: list[str]) -> int:
         print("usage: elfsym.py <elf-path> <substring> [--objects-only]", file=sys.stderr)
         return 2
     objects_only = "--objects-only" in argv
-    symtab = SymTab.load(args[0])
+    root = str(Path(__file__).resolve().parent.parent)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from factorio_bot.safepath import NIX_STORE, confine
+
+    symtab = SymTab.load(confine(args[0], NIX_STORE))  # the game binary: repo, cwd or the Nix store
     hits = symtab.search(args[1])
     if objects_only:
         hits = [s for s in hits if s.is_object]
