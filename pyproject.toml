@@ -69,6 +69,8 @@ source = [
     "live.netsession",
     "live.netexec",
     "live.servermem",
+    "live.netstate",
+    "live.netresearch",
 ]
 
 [tool.coverage.report]

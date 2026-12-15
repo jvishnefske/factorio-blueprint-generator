@@ -746,8 +746,15 @@ class State:
         return offsets
 
     def burner_inventories(self, ptr: int, vptr: int) -> list[dict[str, int]]:
-        """What the entity's burner(s) hold, one dict per inventory."""
+        """What the entity's burner(s) hold, one dict per inventory.
+
+        A Burner that lives *inside* the entity (a boiler's, live 2026-12-15:
+        ``Boiler+0x318`` points at ``Boiler+0x360``) puts its fuel inventory at
+        an address the embedded-inventory scan already covers; those are
+        skipped here or the fuel is counted twice (9 wood read as 18).
+        """
         out: list[dict[str, int]] = []
+        embedded = {ptr + o for o in self.inventory_offsets(ptr, vptr)}
         for off in self.burner_pointer_offsets(ptr, vptr):
             try:
                 burner = self._read_u64(ptr + off)
@@ -761,6 +768,8 @@ class State:
             except OSError:
                 continue
             for inv_off in self._burner_inv_offsets:
+                if burner + inv_off in embedded:
+                    continue
                 items = self._inventory_items(burner + inv_off)
                 if items is not None:
                     out.append(items[1])
