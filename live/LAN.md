@@ -25,8 +25,8 @@ All from the repo root, on NixOS:
 ```sh
 export PATH=/run/current-system/sw/bin:$HOME/.nix-profile/bin:$PATH
 # reactivex is not in the dev shell; CI installs it (pinned). Locally:
-#   uv pip install --target ~/.hermes/cache/scratch/rxlib reactivex
-export PYTHONPATH=$HOME/.hermes/cache/scratch/rxlib
+#   uv pip install --target ~/.hermes/cache/scratch/fbot-lan/rxlib reactivex
+export PYTHONPATH=$HOME/.hermes/cache/scratch/fbot-lan/rxlib
 
 # 0. before anything: nothing of ours running, and plenty of disk
 ps -eo pid,etime,comm | grep -E 'factorio' ; df -h /home ; ss -ltnu | grep 34297
