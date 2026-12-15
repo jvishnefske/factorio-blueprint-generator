@@ -144,7 +144,7 @@ class PristineServer:
 
     def start(self, timeout: float = 180.0) -> PristineServer:
         template = self.start_save or ensure_template(self.root, self.seed)
-        (self.dir / "saves").mkdir(parents=True, exist_ok=False)
+        (self.dir / "saves").mkdir(parents=True, exist_ok=True)  # a seeded run already has one
         save = self.dir / "saves" / "server.zip"
         shutil.copyfile(template, save)
         (self.dir / "config.ini").write_text(
