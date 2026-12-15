@@ -31,6 +31,7 @@ DUMP_DIR = Path.home() / ".factorio" / "script-output"
 NIX_STORE = Path("/nix/store")
 
 SECTIONS = ("recipe-name", "item-name", "entity-name", "fluid-name")
+ITEM_KINDS = frozenset(("item", "fluid", "tool", "ammo", "capsule", "armor", "gun", "module"))
 DUMP_SUFFIXES = (".json",)
 LOCALE_SUFFIXES = (".cfg", ".lang")
 
@@ -162,15 +163,38 @@ def main_product(rec: dict) -> str | None:
     return results[0]["name"] if len(results) == 1 else None
 
 
-def build(dump: dict, locale: dict[str, dict[str, str]]) -> dict[str, dict]:
+def _is_item_table(kind: str, table: object) -> bool:
+    if kind in ITEM_KINDS:
+        return True
+    if not isinstance(table, dict):
+        return False
+    return any(isinstance(v, dict) and "place_result" in v for v in table.values())
+
+
+def _collect_item_protos(dump: dict) -> dict[str, dict]:
     protos: dict[str, dict] = {}
     for kind, table in dump.items():
-        if kind in ("item", "fluid", "tool", "ammo", "capsule", "armor", "gun", "module") or (
-            isinstance(table, dict)
-            and any(isinstance(v, dict) and "place_result" in v for v in table.values())
-        ):
-            for name, proto in table.items():
-                protos.setdefault(name, proto)
+        if not _is_item_table(kind, table):
+            continue
+        for name, proto in table.items():
+            protos.setdefault(name, proto)
+    return protos
+
+
+def _lookup_locale_name(name: str, product: str | None, locale: dict[str, dict[str, str]]) -> str:
+    text = locale.get("recipe-name", {}).get(name)
+    if text is not None:
+        return text
+    if product:
+        for section in ("item-name", "entity-name", "fluid-name"):
+            found = locale.get(section, {}).get(product)
+            if found is not None:
+                return found
+    return name
+
+
+def build(dump: dict, locale: dict[str, dict[str, str]]) -> dict[str, dict]:
+    protos = _collect_item_protos(dump)
     subgroups = dump.get("item-subgroup", {})
     groups = dump.get("item-group", {})
     out = {}
@@ -180,14 +204,8 @@ def build(dump: dict, locale: dict[str, dict[str, str]]) -> dict[str, dict]:
         subgroup = rec.get("subgroup") or proto.get("subgroup") or "other"
         order = rec.get("order") or proto.get("order") or ""
         group = subgroups.get(subgroup, {}).get("group", "other")
-        text = locale.get("recipe-name", {}).get(name)
-        if text is None and product:
-            for section in ("item-name", "entity-name", "fluid-name"):
-                text = locale.get(section, {}).get(product)
-                if text is not None:
-                    break
         out[name] = {
-            "name": text or name,
+            "name": _lookup_locale_name(name, product, locale),
             "group": group,
             # Not in the character's crafting grid at all (barrelling etc.).
             "hidden": bool(rec.get("hidden") or rec.get("hide_from_player_crafting")),
