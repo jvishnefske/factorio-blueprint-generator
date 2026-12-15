@@ -1278,15 +1278,17 @@ class SimWorld:
     def _run_belted(self, ent: SimEntity, dt: float) -> None:
         """Per step: empty what waits in the output, fill a belted chest, and
         let a furnace adopt the recipe of the ore its inserters bring."""
-        for item in list(ent.outputs):
-            amount = ent.outputs[item]
+        depleted_outputs: list[str] = []
+        for item, amount in ent.outputs.items():
             moved = self._belt_put(ent, item, amount)
             if moved > 1e-12:
                 left = amount - moved
                 if left <= 1e-9:
-                    ent.outputs.pop(item)
+                    depleted_outputs.append(item)
                 else:
                     ent.outputs[item] = left
+        for item in depleted_outputs:
+            ent.outputs.pop(item)
         if ent.name in self.gd.boilers:
             # A belted boiler burns only what its inserters bring off the
             # belt (no shared pool: m5-0753 live, a pool-fed boiler was coal
@@ -1307,13 +1309,18 @@ class SimWorld:
                         self.bus.pop(item)
         elif self.is_container(ent.name):
             # A chest's own contents go out first (inserters pulling from it).
-            for item in list(ent.inputs):
+            depleted_inputs: list[str] = []
+            for item, amount in ent.inputs.items():
                 rate = INSERTER_ITEMS_PER_SEC * dt * self.power_ratio
-                moved = self._belt_put(ent, item, min(rate, ent.inputs[item]))
+                moved = self._belt_put(ent, item, min(rate, amount))
                 if moved > 1e-12:
-                    ent.inputs[item] -= moved
-                    if ent.inputs[item] <= 1e-9:
-                        ent.inputs.pop(item)
+                    left = amount - moved
+                    if left <= 1e-9:
+                        depleted_inputs.append(item)
+                    else:
+                        ent.inputs[item] = left
+            for item in depleted_inputs:
+                ent.inputs.pop(item)
             room = self.container_slots(ent.name)
             for link in self._belt_links(ent, "draws"):
                 if link.net is None or not self._link_live(link):

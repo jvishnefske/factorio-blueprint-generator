@@ -50,7 +50,8 @@ def test_m5_automates_red_science():
         if s.kind == "checkpoint" and s.params["name"] == "m5-red-automated"
     )
     chest = world.entity_at(check.expect[0].args["x"], check.expect[0].args["y"])
-    assert chest.belted and chest.inputs.get("automation-science-pack", 0) >= 20
+    assert chest.belted
+    assert chest.inputs.get("automation-science-pack", 0) >= 20
     assert world.bus.get("automation-science-pack", 0) == 0
     # The bootstrap chain the model forces: a connected burner drill on coal
     # fuels itself off the bus, the coal runs the boilers, the boilers power
