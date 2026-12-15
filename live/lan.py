@@ -194,6 +194,7 @@ def run(args) -> int:
             return 2
         args.save = str(workdir / "game-save.zip")
     map_db = oracle_map(root, args.seed, say)
+    (workdir / "map.json").write_text(json.dumps(map_db))  # checkpoints carry the compiler's map
     terrain = SimMap.from_oracle(map_db)
     water = {(w["x"], w["y"]) for w in map_db.get("water", [])}
 
