@@ -171,3 +171,15 @@ def test_an_incomplete_evaluation_ends_the_loop_and_a_restart_finishes_it(tmp_pa
     lp2.play = stand_in_play(lp2)
     lp2.run()
     assert lp2.state["iteration"] == 1 and cand.stat().st_mtime_ns == stamp  # not retrained
+
+
+def test_pristine_confirmation_pairs_the_incumbent_with_the_reference(tmp_path):
+    lp = loop.Loop(tiny_cfg(tmp_path, iterations=0, confirm_pairs=2, speed=4.0), log=lambda m: None)
+    lp.play = stand_in_play(lp)
+    lp.run()
+    got = json.loads((Path(lp.root) / "confirm.json").read_text())
+    assert got["pristine"] is True and len(got["incumbent_s"]) == 2 == len(got["reference_s"])
+    metas = {r["id"]: r["meta"] for r in lp.ledger.records() if "meta" in r}
+    assert metas["confirm00-inc"]["pristine"] is True and metas["confirm00-ref"]["role"] == "ref"
+    assert metas["boot-ref00"]["pristine"] is False  # the loop itself ran at speed 4
+    assert loop.Loop(tiny_cfg(tmp_path / "other"), log=lambda m: None).confirm() is None
