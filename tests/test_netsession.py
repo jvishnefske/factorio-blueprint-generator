@@ -211,3 +211,28 @@ def test_clock_properties_follow_the_current_client():
     s.connect()
     s.client.next_closure_tick = 105
     assert (s.next_closure_tick, s.last_server_tick, s.disconnected_reason) == (105, 100, None)
+
+
+def test_the_crc_sink_is_given_to_every_client_the_session_joins():
+    got = []
+
+    class WithSink(FakeClient):
+        def __init__(self, server, username, log=print, crc_sink=None):
+            super().__init__(server, username, log)
+            got.append(crc_sink)
+
+    def sink(tick, crc):
+        return None
+
+    s = NetSession(
+        ("h", 1),
+        "bot",
+        log=lambda *_: None,
+        client_factory=WithSink,
+        sleep=lambda _s: None,
+        crc_sink=sink,
+    )
+    s.connect()
+    s.client.disconnected_reason = "x"
+    s.ensure()
+    assert got == [sink, sink]

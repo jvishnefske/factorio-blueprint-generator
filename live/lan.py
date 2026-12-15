@@ -156,6 +156,7 @@ def run(args) -> int:
     from live.checkpoint import Checkpointer
     from live.engine import Engine
     from live.mission import Mission
+    from live.netclient import CrcLog
     from live.netexec import NetBackend
     from live.netmove import NetMover
     from live.netsession import NetSession
@@ -216,7 +217,8 @@ def run(args) -> int:
         run_dir=workdir / "game",
         save=confined(args.save, SCRATCH_ROOT, root) if args.save else None,
     )
-    session = NetSession((bind, args.port), "netbot", log=say)
+    crc_log = CrcLog(workdir / "crc.bin")  # (tick, server state hash) for every tick of the run
+    session = NetSession((bind, args.port), "netbot", log=say, crc_sink=crc_log)
     state = None
     outcome = None
     plan: dict = {"asked_through": args.through}
@@ -325,6 +327,7 @@ def run(args) -> int:
         if state is not None:
             state.close()
         session.close()
+        crc_log.close()
         time.sleep(1.0)
         server.stop()
         audit_error = None

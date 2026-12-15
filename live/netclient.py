@@ -28,6 +28,7 @@ import time
 import zlib
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from live import netproto as P
 
@@ -68,6 +69,46 @@ SKIP_STORM_MIN_NOTICES = 90
 SERVER_WRITTEN = frozenset({"PlayerJoinGame", "PlayerLeaveGame", "StopMovementInTheNextTick"})
 
 
+class CrcLog:
+    """Appends (tick, crc) records to a file: 12 bytes each (u64 tick, u32 crc, little-endian).
+
+    One record per server tick is about 2.6 MB per game hour. Ticks are written once, in order:
+    a tick seen again (a resent heartbeat, a rejoin) is skipped. Records are buffered and
+    appended every `flush_every` ticks and by `close`."""
+
+    RECORD = struct.Struct("<QI")
+
+    def __init__(self, path, flush_every: int = 600):
+        self.path = Path(path)
+        self._last = -1
+        self._buffer = bytearray()
+        self._flush_every = flush_every
+        self.count = 0
+
+    def __call__(self, tick: int, crc: int) -> None:
+        if tick <= self._last:
+            return
+        self._last = tick
+        self._buffer += self.RECORD.pack(tick, crc)
+        self.count += 1
+        if len(self._buffer) >= self._flush_every * self.RECORD.size:
+            self.flush()
+
+    def flush(self) -> None:
+        if self._buffer:
+            with self.path.open("ab") as fh:
+                fh.write(self._buffer)
+            self._buffer.clear()
+
+    close = flush
+
+    @classmethod
+    def read(cls, path) -> list[tuple[int, int]]:
+        raw = Path(path).read_bytes()
+        n = cls.RECORD.size
+        return [cls.RECORD.unpack_from(raw, i) for i in range(0, len(raw) - n + 1, n)]
+
+
 class JoinError(RuntimeError):
     pass
 
@@ -102,7 +143,12 @@ class NetClient:
         log=print,
         download_map: bool = True,
         dead_after: float = DEAD_SECONDS,
+        crc_sink=None,
     ):
+        #: Called with (tick, crc) for every CheckCRCHeuristic the server broadcasts. The hash
+        #: is the server's own state hash: two runs of one plan are identical iff their
+        #: sequences match (a determinism oracle, see CrcLog).
+        self.crc_sink = crc_sink
         self.dead_after = dead_after
         self._progress_at: float | None = None  # when last_server_tick last moved
         self.server = server
@@ -285,6 +331,8 @@ class NetClient:
             for a in c.actions:
                 if a.type in (P.ACTION["CheckCRCHeuristic"], P.ACTION["CheckCRC"]):
                     self.stats.crc_actions_seen += 1
+                    if self.crc_sink is not None and a.type == P.ACTION["CheckCRCHeuristic"]:
+                        self.crc_sink(a.data[1], a.data[0])  # (the tick it checks, the hash)
                 elif a.player != P.SERVER_PLAYER:
                     self.stats.echoed_actions.append((c.tick, a.player, a.name, a.data))
                     # the server also writes actions for our player (PlayerJoinGame; a

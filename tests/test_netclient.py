@@ -496,3 +496,22 @@ def test_check_alive_waits_for_the_game_to_start():
     c = NetClient(("127.0.0.1", 9), "x", log=lambda *_: None, dead_after=0.0)
     c.sock.close()
     assert c.check_alive(now=1e9)  # no tick seen yet: still joining, not dead
+
+
+def test_crc_stream_is_logged_once_per_tick(stub, tmp_path):
+    """The server's per-tick CheckCRCHeuristic is a free state hash: a determinism oracle."""
+    from live.netclient import CrcLog
+
+    log = CrcLog(tmp_path / "crc.bin", flush_every=5)
+    c = NetClient(stub.addr, "stubbot", log=lambda *_: None, crc_sink=log)
+    c.join(timeout=10)
+    c.run_for(0.4)
+    c.leave()
+    log.close()
+    got = CrcLog.read(tmp_path / "crc.bin")
+    assert len(got) == log.count > 20
+    assert [t for t, _ in got] == sorted(set(t for t, _ in got))  # in order, none twice
+    assert {crc for _, crc in got} == {1234}  # what the stub's CheckCRCHeuristic carries
+    log(got[-1][0], 99)  # a tick that was already written is skipped
+    log.close()
+    assert len(CrcLog.read(tmp_path / "crc.bin")) == len(got)
