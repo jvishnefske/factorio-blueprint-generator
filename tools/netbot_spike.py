@@ -44,11 +44,24 @@ def walk_vector(dx: float, dy: float) -> tuple[float, float]:
     return (dx / d * 0.9999, dy / d * 0.9999)
 
 
-def mine_nearest_tree(client: NetClient, mem: ServerMemory, char: int) -> dict:
+def mine_nearest_tree(
+    client: NetClient,
+    mem: ServerMemory,
+    char: int,
+    exclude: list[tuple[float, float]] | None = None,
+) -> dict:
     """Walk toward the nearest tree (closed loop on the server's memory), select it,
-    BeginMining, and check the wood count in the character's inventory."""
+    BeginMining, and check the wood count in the character's inventory.
+
+    Trees within 0.01 tiles of a position in `exclude` are ignored (a caller that
+    failed on one tree asks for the next-nearest)."""
     tree_vptr = vtable_ptr(mem.pid, TREE_VTABLE)
-    trees = [(x, y) for _a, x, y in mem.entities(tree_vptr)]
+    skip = exclude or []
+    trees = [
+        (x, y)
+        for _a, x, y in mem.entities(tree_vptr)
+        if all(abs(x - ex) + abs(y - ey) > 0.01 for ex, ey in skip)
+    ]
     pos = mem.position(char)
     if not trees or pos is None:
         return {"ok": False, "why": "no tree or no character"}
