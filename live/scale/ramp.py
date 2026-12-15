@@ -287,10 +287,10 @@ def hog_tick(rec: Recorder, hog: Hog, args: argparse.Namespace) -> Callable[[Orc
     def tick(orch: Orchestrator) -> None:
         rec.on_tick(orch)
         started = bool(rec.rows) and rec.rows[-1]["n"] >= args.hog_at
-        if started and not orch.state.tripped and not orch.done:
-            if hog.held_kb < args.hog_gb * GB_KB:
-                # the orchestrator's own view of memory: system MemAvailable and the cgroup budget
-                hog.grow(orch._mem().avail_kb, target_kb)
+        growing = started and not orch.state.tripped and not orch.done
+        if growing and hog.held_kb < args.hog_gb * GB_KB:
+            # the orchestrator's own view of memory: system MemAvailable and the cgroup budget
+            hog.grow(orch._mem().avail_kb, target_kb)
 
     return tick
 
