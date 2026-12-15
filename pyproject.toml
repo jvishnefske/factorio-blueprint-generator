@@ -72,6 +72,9 @@ source = [
     "live.servermem",
     "live.netstate",
     "live.netresearch",
+    # The AZ harness: numpy-only inference, search and (below) the macro-world.
+    "live.azinfer",
+    "az.mcts",
 ]
 
 [tool.coverage.report]
