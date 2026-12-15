@@ -262,7 +262,9 @@ def run(args) -> int:
 
         from live.netresearch import NetResearch
 
-        research = NetResearch(server.dir, log=say) if args.research else None
+        research = (
+            NetResearch(server.dir, port=args.oracle_port, log=say) if args.research else None
+        )
         size_of = gamedata.load().entity_size
         mover = NetMover(session, state.character_position, log=say)
         nav = _Nav(mover, state, water, size_of, say)
@@ -436,6 +438,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--hand-craft-limit", type=float, default=None)
     ap.add_argument("--autosave-minutes", type=float, default=2.0)
     ap.add_argument("--research", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument(
+        "--oracle-port",
+        type=int,
+        default=None,
+        help="UDP port of the research oracle's own headless run (default: the oracle's fixed "
+        "one; concurrent bots on one host each need their own)",
+    )
     ap.add_argument("--checkpoints", help="where milestone checkpoints go")
     ap.add_argument("--checkpoint-wait", type=float, default=300.0)
     args = ap.parse_args(argv)
