@@ -515,3 +515,28 @@ def test_crc_stream_is_logged_once_per_tick(stub, tmp_path):
     log(got[-1][0], 99)  # a tick that was already written is skipped
     log.close()
     assert len(CrcLog.read(tmp_path / "crc.bin")) == len(got)
+
+
+@pytest.mark.game
+@pytest.mark.skipif(not FACTORIO.exists(), reason="needs the game")
+def test_72_actions_in_one_closure_do_not_stall_the_session(tmp_path):
+    """The M5 stall, live: 72 actions in one tick make the server's heartbeat exceed a
+    datagram (508 + 250 bytes). Without reassembly the tick froze and the server dropped us."""
+    from live.netserver import PristineServer
+
+    with PristineServer(root=tmp_path, name="frag") as server:
+        c = NetClient(("127.0.0.1", server.port), "fragbot", log=lambda *_: None)
+        c.join()
+        c.start_background()
+        try:
+            time.sleep(1.0)
+            for i in range(72):
+                c.act(P.ACTION["SelectedEntityChanged"], (i * 256, 0))
+            tick = c.last_server_tick
+            time.sleep(3.0)
+            assert c.disconnected_reason is None
+            assert c.reassembler.completed >= 1
+            assert c.last_server_tick - tick > 120  # 3 s of a running server
+            assert not c.requests_out
+        finally:
+            c.leave()
