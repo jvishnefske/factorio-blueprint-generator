@@ -6,7 +6,7 @@ milestone counts only when a real run's `report.json` lists it in `milestones_re
 and the checks behind it read game state. Companion docs: `live/ROADMAP.md` (what each
 milestone needs), `live/SPEEDRUN.md` (the engine), `live/DESIGN.md` (lessons).
 
-Last updated: 2026-12-14 (campaign C4 iter 12: live M5 2818/5941 from a mid-M5 checkpoint at x10,
+Last updated: 2026-12-14 (campaign C4 iter 13: the hands' plates come from belted columns of their own, sim M5 passes on the real map, live run from the 222-step checkpoint; iter 12: live M5 2818/5941 from a mid-M5 checkpoint at x10,
 stopped at m5-2819-wait, the bus chest nothing feeds live; see "Campaign C4 iter 12"). Earlier: 2026-12-14 (campaign C4 iter 11: live M5 1550/5941 from the M3 checkpoint at x10,
 stopped at m5-1551-recipe; see "Campaign C4 iter 11"). Earlier: 2026-12-14 (branch `agy/reactive`: added `live/awaiting.py` wait primitives + `WaitLog`, `timed_sleep` timing seam + report `waits` summary + `[boot]` phase timings, and reactive boot readiness with exact-constant fallbacks for Xvfb, `wait_loaded`, and post-boot tick settle; offline-tested with fakes, live verification pending — see `live/REACTIVE.md`). Prior: 2026-12-13 (session 8, branch `sim-calibration`: the simulator's clock calibrated
 against 9 live runs, held-out M1-M3 within -11..+7.7 %, gated in the fast suite; one fresh
@@ -1212,6 +1212,31 @@ containers that nothing feeds (REFUSE what the game refuses).
 
 **Other:** the model-M5 sim test (`test_m5_automates_red_science`) fails its 4 h bound at
 14442 s, the same number on the parent commit (older than this iteration).
+
+## Campaign C4 iter 13 (2026-12-14): the hands' plates come from belted columns, not the bus chest
+
+**m5-2819-wait (8df01f9).** In run-20261214-165427 the run took every crafting plate out of the
+monitor chest: 46 iron takes (1704 plates) and 12 copper takes (266 plates). That chest is
+`connected`, which means the simulator fills it from the shared pool. Nothing fills it in the
+game. **Fix:** M5 builds one belted smelting column per plate for the hands
+(`Compiler.hand_feeders`, `HAND_ALLOWANCE` = 1 plate/s, four stone furnaces). Each column has
+its own belted ore and coal drills, and its plate lane ends in a chest through an inserter
+(`chest_sink`). `plate_source` sends every plate take to that chest. Two more changes came out
+of it:
+- A belted smelter no longer marks its plate as being on the bus.
+- `_wire_chain` keeps poles off the tile in front of a belted module's input port. A coal
+  column's pole had stood on the copper column's ore-lane entry.
+
+On the model map the hand columns' drills use up ore that M10 needs. There the compile runs
+again without them and records a layout gap.
+
+**Offline:** on the real map with finite ore, M5 runs in the sim with 7794 steps, 21987 game s
+and 0 failures. No M5 take reads a connected chest. The new tests in `tests/test_beltnet.py`
+fail on the old code.
+
+**Live:** M5 now differs from m5-0406 onward, because coal and power are sized for the new
+columns. Only `M3-run-20261213-223312` (222 steps kept) can resume it. In the live compile the
+first hand chest is placed at about m5-2401.
 
 ## Next
 
