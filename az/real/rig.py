@@ -20,9 +20,10 @@ from pathlib import Path
 
 from factorio_bot.safepath import SCRATCH_ROOT, confined
 
-#: Autosave cadence of an episode's server, in game minutes: finer than the LAN bot's 2 so a
-#: technology's finish is bracketed to ~30 game seconds (az/real/world.py).
-AUTOSAVE_MINUTES = 0.5
+#: Autosave cadence of an episode's server, in whole game minutes (0.5 is read as 0: the server
+#: wrote no autosave at all, measured): the LAN bot's 2 halved, so a technology's finish is
+#: bracketed to about a minute and then interpolated (az/real/world.py).
+AUTOSAVE_MINUTES = 1.0
 
 
 @dataclass
