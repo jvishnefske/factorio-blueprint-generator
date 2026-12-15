@@ -181,7 +181,7 @@ class NetBackend:
         """Get the stack of `item` onto the cursor and prove it by memory."""
         slot = self.state.slot_of(item)
         if slot is None:
-            raise BackendError(f"no {item} in the inventory")
+            raise BackendError(f"no {item} in a slot of the inventory ({self.state.read_slots()})")
         self.verbs.pick_up(item, slot, self.state.slot_extra_id(slot))
         self._flush()
         held = self.state.cursor_stack()
@@ -435,7 +435,7 @@ class NetBackend:
                 return f"the entity at {(x, y)} already holds {item}={held}>={fill_to}"
             want = min(want, fill_to - held) if step.params.get("count") else fill_to - held
         if have < 1:
-            raise BackendError(f"no {item} in the inventory")
+            raise BackendError(f"no {item} in the inventory ({self.state.read_inventory()})")
         self._near(x, y, TRANSFER_REACH)
         moved = 0
         for _ in range(INSERT_ROUNDS):

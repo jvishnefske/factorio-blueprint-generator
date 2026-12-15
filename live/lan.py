@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -50,6 +51,10 @@ def git_head(repo: Path) -> str | None:
     except (OSError, subprocess.SubprocessError):
         return None
     return out.stdout.strip() or None if out.returncode == 0 else None
+
+
+def _interrupt(signum, frame):
+    raise KeyboardInterrupt
 
 
 class Tee:
@@ -162,6 +167,9 @@ def run(args) -> int:
     from live.supervisor import Supervisor
 
     checkpoint.CHECKPOINT_CAP_BYTES = CHECKPOINT_CAP_BYTES
+    # `kill` (SIGTERM) and a backgrounded run's ignored Ctrl-C must still stop the server.
+    signal.signal(signal.SIGTERM, _interrupt)
+    signal.signal(signal.SIGINT, _interrupt)
     root = lan_root()
     stamp = time.strftime("%Y%m%d-%H%M%S")
     workdir = Path(args.workdir).resolve() if args.workdir else root / "runs" / f"run-{stamp}"

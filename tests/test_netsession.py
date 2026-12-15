@@ -6,6 +6,12 @@ from live.netclient import JoinError
 from live.netsession import EFFECT_TICKS, NetSession
 
 
+class FakeStats:
+    actions_sent = 0
+    actions_echoed = 0
+    last_echo_tick = 0
+
+
 class FakeClient:
     made: list = []
 
@@ -19,6 +25,7 @@ class FakeClient:
         self.acts: list = []
         self.joined = self.started = self.stopped = self.left = False
         self.latency = 4
+        self.stats = FakeStats()
         FakeClient.made.append(self)
 
     def join(self, timeout=60.0):
@@ -103,7 +110,7 @@ def test_tick_and_waits():
     assert s.wait_tick(10**9) is False
 
 
-def test_flush_waits_for_the_queue_and_the_server_to_pass_the_last_action():
+def test_flush_waits_for_the_queue_the_echo_and_the_servers_own_tick():
     state = {"t": 0.0}
 
     def clock():
@@ -115,6 +122,9 @@ def test_flush_waits_for_the_queue_and_the_server_to_pass_the_last_action():
         c.pending_actions.clear()
         c.scheduled.clear()
         c.last_server_tick += 1
+        if c.stats.actions_echoed < c.stats.actions_sent:
+            c.stats.actions_echoed += 1  # the server echoes what it took
+            c.stats.last_echo_tick = c.last_server_tick
 
     s = NetSession(
         ("h", 1), "bot", log=lambda *_: None, client_factory=FakeClient, clock=clock, sleep=sleep
@@ -123,11 +133,35 @@ def test_flush_waits_for_the_queue_and_the_server_to_pass_the_last_action():
     s.connect()
     assert s.flush() is True  # nothing was ever sent
     s.client.pending_actions.append(object())
-    s.client.sent_actions.append((110, object()))
-    assert s.flush() is True and s.client.last_server_tick >= 110 + 4 + EFFECT_TICKS
+    s.client.stats.actions_sent = 2
+    assert s.flush() is True
+    assert s.client.stats.actions_echoed == 2
+    assert s.client.last_server_tick >= s.client.stats.last_echo_tick + 4 + EFFECT_TICKS
     s.client.scheduled.append((999, object()))
     s.client.disconnected_reason = "gone"
     assert s.flush() is False
+
+
+def test_flush_gives_up_when_an_action_is_never_echoed():
+    state = {"t": 0.0}
+
+    def clock():
+        state["t"] += 1.0
+        return state["t"]
+
+    s = NetSession(
+        ("h", 1),
+        "bot",
+        log=lambda *_: None,
+        client_factory=FakeClient,
+        clock=clock,
+        sleep=lambda _s: None,
+    )
+    s.connect()
+    s.client.stats.actions_sent = 1  # sent into a closure the server skipped: no echo, ever
+    assert s.flush(timeout=3.0) is False
+    s.client.disconnected_reason = "gone"
+    assert s.flush(timeout=3.0) is False
 
 
 def test_flush_times_out_when_the_queue_never_drains():
