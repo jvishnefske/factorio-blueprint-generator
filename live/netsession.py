@@ -37,7 +37,9 @@ class NetSession:
         client_factory=NetClient,
         clock=time.monotonic,
         sleep=time.sleep,
+        crc_sink=None,
     ):
+        self.crc_sink = crc_sink  # given to every client we join with (live/netclient.CrcLog)
         self.server = server
         self.username = username
         self.log = log
@@ -53,7 +55,8 @@ class NetSession:
     def connect(self, join_timeout: float = 90.0) -> NetClient:
         if self.client is not None:
             self.client.stop_background()
-        client = self.client_factory(self.server, self.username, log=self.log)
+        kwargs = {} if self.crc_sink is None else {"crc_sink": self.crc_sink}
+        client = self.client_factory(self.server, self.username, log=self.log, **kwargs)
         client.join(timeout=join_timeout)
         client.start_background()
         self.client = client
