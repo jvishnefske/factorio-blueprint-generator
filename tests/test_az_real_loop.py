@@ -151,3 +151,23 @@ def test_pool_play_builds_pool_jobs(tmp_path, monkeypatch):
 def test_main_requires_roots(tmp_path):
     with pytest.raises(SystemExit):
         loop.main([])
+
+
+def test_an_incomplete_evaluation_ends_the_loop_and_a_restart_finishes_it(tmp_path):
+    lp = loop.Loop(tiny_cfg(tmp_path), log=lambda m: None)
+    play = stand_in_play(lp)
+    lp.play = play
+    lp.bootstrap()
+
+    def cut_short(specs):  # the stop file arrived: the last evaluation episode never ran
+        play([s for s in specs if not s.id.endswith("eval01-inc")])
+
+    lp.play = cut_short
+    lp.run()
+    assert lp.state["iteration"] == 0 and "it001-eval01-inc" not in lp._finals()
+    cand = Path(lp.root) / "ckpt" / "it001-cand.npz"
+    stamp = cand.stat().st_mtime_ns
+    lp2 = loop.Loop(tiny_cfg(tmp_path), log=lambda m: None)
+    lp2.play = stand_in_play(lp2)
+    lp2.run()
+    assert lp2.state["iteration"] == 1 and cand.stat().st_mtime_ns == stamp  # not retrained
