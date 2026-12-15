@@ -403,26 +403,26 @@ SelectedEntityChanged(MapPosition). [CAPTURE for mining]
 | 5 | OpenGui | — (opens the selected entity) | [DECOMP] |
 | 6 | OpenCharacterGui | — | [CAPTURE] client (key E) |
 | 61 | CloseGui | u8 (0 seen) | [CAPTURE] client |
-| 65 | DropItem | MapPosition | [DECOMP] |
-| 66 | Build | i32 x, i32 y, u8 direction, u8, [u8 + 2×i32 when +0x1c set], u8, u8, [BlueprintParameters] | [DECOMP] |
+| 65 | DropItem | MapPosition (the pointer's world position; drops ONE item of the cursor stack into the entity there) | [CAPTURE] `live/LAN_VERBS.md`; live: 1 item per action |
+| 66 | Build | i32 x, i32 y (tiles × 256), u8 direction (16-step: N0 E4 S8 W12), u8 has_position2, [u8 + 2×i32], u8, u8 flags, [BlueprintParameters if flags & 0x80]; builds the cursor stack | [CAPTURE] (real client sends `00 00 10` after the direction) + live: furnace, chest, drill landed on the asked tile, drill built with direction 8 reads back 8 |
 | 67 | StartWalking | f64 dx, f64 dy, length ≤ 1 (y grows south) | [CAPTURE] client keys d/s/a = (1,0)/(0,1)/(−1,0); live: +9.05 tiles; length > 1 → "Bad InputAction::StartWalking" |
 | 68 | BeginMiningTerrain | MapPosition | [DECOMP] |
-| 76/77 | CursorTransfer / CursorSplit | item id (u16, + u8 quality if non-zero), u64, u8 kind, [u8 inventory, u16 slot if kind 0], u8 | [DECOMP] |
+| 76/77 | CursorTransfer / CursorSplit | ClientItemStackLocation: item u16 (+ u8 quality 1 if non-zero), u64 0, u8 kind 0, u8 inventory 1 (character main), u16 slot, u8 source (**1** = player's own inventory, 4 = an opened entity; live: source 0 does nothing) | [CAPTURE] + live (stack reaches the cursor, `Character+0x4D8`) |
 | 78 | StackTransfer | ClientItemStackLocation (`::save` 0x20b94e0, same shape as above) + u8 | [DECOMP] |
 | 81 | InventoryTransfer | ClientItemStackLocation + u8 | [DECOMP] |
 | 82 | CheckCRCHeuristic | u32 crc, u64 crc tick (server only) | [CAPTURE] |
-| 83 | Craft | u16 recipe id, u32 count | [DECOMP] (recipe id resolved live) |
+| 83 | Craft | u16 recipe id, u32 count (crafts, not items) | [CAPTURE] + live (wooden chest from 2 wood in 0.75 s) |
 | 86 | SetupAssemblingMachine (set recipe) | u16 recipe id, then u8 quality if id ≠ 0 | [DECOMP] |
 | 87 | SelectedEntityChanged | MapPosition | [CAPTURE] live (tree selected → mined) |
 | 89/90 | StackSplit / InventorySplit | ClientItemStackLocation + u8 | [DECOMP] |
 | 91 | CancelCraft | u16 queue index, u32 count | [DECOMP] |
 | 94 | CheckCRC | u32 crc, u64 tick; **kicks a client** | [CAPTURE] live probe |
-| 97 | StartResearch | u16 technology id | [DECOMP] |
+| 97 | StartResearch | u16 technology id (`PrototypeList<TechnologyPrototype>`: automation = 18) | [DECOMP]; the server accepts it, the GUI client cannot send it on a fresh game, effect see PROGRESS.md |
 | 153 | PlayerJoinGame | opt_u16 peer, u16 player index, u8 mode, str name, u8, u8 (server only) | [CAPTURE] |
 | 233 | PlayerLeaveGame | u8 | [CAPTURE] |
 | 251/252/253/254 | SelectedEntityChanged{VeryClose, VeryClosePrecise, Relative, BasedOnUnitNumber} | u8 / u16 / u32 / u64 | [DECOMP] |
-| 264 | FastEntityTransfer | u8 (direction; acts on the selected entity) | [DECOMP] |
-| 265 | RotateEntity | u8 (reverse flag; selected entity) | [DECOMP] |
+| 264 | FastEntityTransfer | u8: 1 = the cursor stack into the selected entity, 0 = empty hand: take the entity's output (the u8 must equal "the cursor holds something") | [CAPTURE] + live (8 wood in, 8 wood out) |
+| 265 | RotateEntity | u8 (1 = reverse; selected entity) | [CAPTURE] + live (drill 0 → 4 → 8) |
 | 267 | FastEntitySplit | u8 | [DECOMP] |
 
 The real GUI client also sends, at join, DisplayResolutionChanged (229: u32 w, u32
@@ -461,3 +461,19 @@ not mind. [CAPTURE]
   is present (it should not matter, the bot's actions are simulated by everyone).
 - Achievements: no console command reached the server (stdin closed, logs
   pristine), but the save's achievement state was not inspected.
+
+## 9. What the LAN bot added (live/LAN.md, live/LAN_VERBS.md)
+
+- Skipped ticks: the real client answers `SkippedTickClosure(s)` with the confirm
+  `max(s + latency, next tick to send)` (decompiled `ClientMultiplayerManager::receiveSkippedTickClosure`).
+  Naming our own horizon works for ordinary stalls but, after repeated long stalls, can run
+  into a **skip storm**: the server skips every tick, the client confirms every skip and never
+  sends a closure, and the server drops it ("peer dropped", reason 1). `NetClient` ends the
+  session on a storm and `NetSession` joins again. [CAPTURE live, three drops]
+- A client that left or was dropped keeps its character; joining again with the same name
+  gives the same character and inventory (new peer id, `PlayerJoinGame` mode `connect`). [CAPTURE live]
+- `NetClient.schedule(tick, ...)` puts an action in a chosen closure; Start/Stop walking `n`
+  ticks apart moves the character exactly `n × 38/256` tiles. [CAPTURE live]
+- Selection: the bot sends `SelectedEntityChanged` (87, exact position); the real client only
+  sends the relative variants. Both select the entity under the position; a tree's selection box
+  can win over a neighbouring building (live/LAN_VERBS.md traps).
