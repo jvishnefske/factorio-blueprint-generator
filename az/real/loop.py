@@ -57,6 +57,7 @@ class LoopConfig:
     device: str = "auto"
     seed: int = 0
     stop_after_h: float = 0.0  # 0 = no wall-clock limit
+    confirm_pairs: int = 0  # final PRISTINE pairs: the incumbent against the reference plan
 
     @property
     def game_speed(self) -> float | None:
@@ -251,6 +252,41 @@ class Loop:
     def _game_seconds(rec: dict) -> float:
         return float(((rec.get("result") or {}).get("game_s_end")) or 0.0)
 
+    def confirm(self) -> dict | None:
+        """The headline check: the final incumbent and the scripted reference plan each play
+        `confirm_pairs` PRISTINE real episodes (no RCON, no speed-up), paired side by side;
+        written to ``confirm.json`` with the same statistics as a promotion."""
+        n = self.cfg.confirm_pairs
+        if n <= 0 or not self.state["incumbent"]:
+            return None
+        pairs = [(f"confirm{i:02d}-inc", f"confirm{i:02d}-ref") for i in range(n)]
+        specs = []
+        for i, (cid, rid) in enumerate(pairs):
+            tags = (("stage", "confirm"), ("pair", str(i)))
+            specs.append(
+                jobs.Spec(
+                    cid,
+                    "search",
+                    net=self.state["incumbent"],
+                    residual=self.state["residual"],
+                    sims=self.cfg.sims,
+                    seed=i,
+                    tags=tags + (("role", "inc"),),
+                )
+            )
+            specs.append(jobs.Spec(rid, "reference", tags=tags + (("role", "ref"),)))
+        self.play(specs)
+        outcome = jobs.paired_outcomes(self._finals(), pairs)
+        if outcome is None:
+            return None
+        inc_t, ref_t = outcome
+        decision = jobs.promotion(inc_t, ref_t, alpha=self.cfg.alpha, min_gain_s=0.0)
+        out = {"incumbent_s": inc_t, "reference_s": ref_t, "pristine": True, **decision}
+        (self.root / "confirm.json").write_text(json.dumps(out, indent=1))
+        gain = decision["mean_gain"]
+        self.log(f"[loop] pristine confirmation: {decision['method']}; gain {gain:.1f} s")
+        return out
+
     def run(self) -> None:
         self.bootstrap()
         for it in range(self.state["iteration"] + 1, self.cfg.iterations + 1):
@@ -258,6 +294,8 @@ class Loop:
                 break
             if not self.iterate(it):
                 break
+        if not (self.root / "STOP").exists():
+            self.confirm()
 
 
 def main(argv: list[str] | None = None) -> int:
