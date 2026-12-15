@@ -107,6 +107,7 @@ class NetClient:
         self.sel = selectors.DefaultSelector()
         self.sel.register(self.sock, selectors.EVENT_READ)
         self.stats = Stats()
+        self.reassembler = P.Reassembler()  # server messages larger than one datagram
         # set by the handshake
         self.peer_id: int | None = None
         self.accept: P.ConnectionAcceptOrDeny | None = None
@@ -166,7 +167,9 @@ class NetClient:
                 except ConnectionRefusedError:
                     raise JoinError("server port closed (ICMP refused)") from None
                 try:
-                    out.append(P.decode(data))
+                    whole = self.reassembler.add(P.decode(data))
+                    if whole is not None:
+                        out.append(whole)
                 except P.ProtocolError as e:
                     self.log(f"[net] undecodable datagram ({e}): {data[:48].hex()}")
             if out or left <= 0:

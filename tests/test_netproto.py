@@ -385,3 +385,61 @@ def test_property_tree_depth_limit():
         P.read_property_tree(P.Reader(nested))
     shallow = bytes([5, 0, 1, 0, 0, 0, 1]) * 3 + bytes([0, 0])
     assert P.read_property_tree(P.Reader(shallow)) == shallow
+
+
+FRAGMENTED = Path(__file__).parent / "fixtures" / "netcap-fragmented-heartbeat.fcap"
+
+
+def _fragment_fixture():
+    from live.udpproxy import read_capture
+
+    return [P.decode(d.data) for d in read_capture(FRAGMENTED)]
+
+
+def test_reassembler_puts_back_the_captured_split_heartbeat():
+    """[CAPTURE live] a server heartbeat with 72 actions in one closure: 508 + 250 bytes."""
+    datagrams = _fragment_fixture()
+    parts = [d for d in datagrams if d.header.fragmented]
+    assert [(len(p.body), p.header.fragment_id, p.header.last_fragment) for p in parts] == [
+        (504, 0, False),
+        (246, 1, True),
+    ]
+    r = P.Reassembler()
+    out = [x for x in (r.add(d) for d in datagrams) if x is not None]
+    big = [
+        m for m in out if isinstance(m.body, P.Heartbeat) and len(m.body.closures[0].actions) > 50
+    ]
+    assert len(big) == 1
+    hb = big[0].body
+    assert len(hb.closures[0].actions) == 73  # 72 of ours and the server's CRC check
+    assert {a.name for a in hb.closures[0].actions} == {
+        "SelectedEntityChanged",
+        "CheckCRCHeuristic",
+    }
+    assert r.completed == 1
+
+
+def test_reassembler_takes_the_pieces_in_any_order_and_ignores_repeats():
+    datagrams = _fragment_fixture()
+    parts = [d for d in datagrams if d.header.fragmented]
+    r = P.Reassembler()
+    assert r.add(parts[1]) is None  # the last piece first
+    assert r.add(parts[1]) is None  # a repeat changes nothing
+    whole = r.add(parts[0])
+    assert whole is not None and whole.header.fragmented is False
+    assert r.add(parts[0]) is None  # a straggler of a finished message waits for its partner
+
+
+def test_reassembler_passes_whole_messages_and_forgets_old_partials():
+    datagrams = _fragment_fixture()
+    whole = [d for d in datagrams if not d.header.fragmented]
+    r = P.Reassembler(keep=2)
+    assert all(r.add(d) is d for d in whole)
+    first = next(d for d in datagrams if d.header.fragmented)
+    for mid in range(10, 15):  # five messages that never complete
+        h = P.Header(first.header.type, True, False, False, mid, 0)
+        assert r.add(P.Datagram(h, b"x")) is None
+    assert r.dropped == 3
+    # the oldest partial is gone, so its last piece alone no longer completes anything
+    h = P.Header(first.header.type, True, True, False, 10, 1)
+    assert r.add(P.Datagram(h, b"y")) is None
