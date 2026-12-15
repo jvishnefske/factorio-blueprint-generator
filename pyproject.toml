@@ -62,6 +62,7 @@ source = [
     "live.bench_planner",
     "live.netproto",
     "live.netproto_names",
+    "live.netverbs_decode",
     "live.netclient",
     "live.udpproxy",
     "live.netverbs",
