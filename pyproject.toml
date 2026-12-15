@@ -108,6 +108,7 @@ source = [
     "az.real.measure",
     "az.real.agent",
     "az.real.episode",
+    "az.real.jobs",
     # Not listed: az.model, az.train, az.loop (they import torch, which the default CI
     # job does not install). The az-torch job in ci.yml runs them with their own floor.
 ]

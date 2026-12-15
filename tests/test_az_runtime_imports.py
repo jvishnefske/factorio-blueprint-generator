@@ -19,12 +19,31 @@ RUNTIME = [
     "az.selfplay",
     "az.replay",
     "az.calib",
+    "az.real.stats",
+    "az.real.ledger",
+    "az.real.rcon",
+    "az.real.pool",
+    "az.real.obs",
+    "az.real.world",
+    "az.real.surrogate",
+    "az.real.jobs",
+    "az.real.agent",
+    "az.real.env",
+    "az.real.episode",
+    "az.real.measure",
     "live.engine",
     "live.simworld",
     "live.compiler",
     "live.speedrun",
 ]
-TORCH_ONLY = {"az/model.py", "az/train.py", "az/loop.py", "az/bench_infer.py"}
+TORCH_ONLY = {
+    "az/model.py",
+    "az/train.py",
+    "az/loop.py",
+    "az/bench_infer.py",
+    "az/real/learn.py",
+    "az/real/loop.py",
+}
 
 
 @pytest.mark.parametrize("module", RUNTIME)
@@ -43,7 +62,12 @@ def test_importing_a_runtime_module_never_loads_torch(module):
 
 def test_only_the_offline_training_modules_import_torch_at_all():
     offenders = []
-    for path in [*ROOT.glob("az/*.py"), *ROOT.glob("live/*.py"), *ROOT.glob("factorio_bot/*.py")]:
+    for path in [
+        *ROOT.glob("az/*.py"),
+        *ROOT.glob("az/real/*.py"),
+        *ROOT.glob("live/*.py"),
+        *ROOT.glob("factorio_bot/*.py"),
+    ]:
         rel = path.relative_to(ROOT).as_posix()
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
