@@ -23,9 +23,13 @@ import sys
 import time
 from pathlib import Path
 
+from live.livenav import LiveNav
+
 ROOT_ENV = "FBOT_LAN_ROOT"
 #: Resource tiles the oracle reads (radius in tiles around the spawn).
 MAP_RADIUS = 300
+#: Milestone checkpoints of the LAN bot share this much disk (the owner's cap).
+CHECKPOINT_CAP_BYTES = 2 * 1024**3
 
 
 def lan_root() -> Path:
@@ -38,7 +42,10 @@ def lan_root() -> Path:
 def git_head(repo: Path) -> str | None:
     try:
         out = subprocess.run(
-            ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=10,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -138,16 +145,15 @@ def await_control(session, verbs, state, say, timeout: float = 60.0) -> float:
 
 def run(args) -> int:
     from factorio_bot import gamedata
+    from live import checkpoint, netserver
     from live import compiler as co
-    from live import netserver
-    from live.checkpoint import Checkpointer, checkpoint_root
+    from live.checkpoint import Checkpointer
     from live.engine import Engine
-    from live.livenav import LiveNav
     from live.mission import Mission
     from live.netexec import NetBackend
     from live.netmove import NetMover
     from live.netsession import NetSession
-    from live.netstate import ClientTick, ServerState
+    from live.netstate import ServerState
     from live.netverbs import SYM_TECH_INDEX, Verbs
     from live.oracle import assert_pristine
     from live.servermem import SYM_ITEM_INDEX, SYM_RECIPE_INDEX, prototype_ids
@@ -155,6 +161,7 @@ def run(args) -> int:
     from live.speedrun import compile_config, compile_furthest, make_craftable
     from live.supervisor import Supervisor
 
+    checkpoint.CHECKPOINT_CAP_BYTES = CHECKPOINT_CAP_BYTES
     root = lan_root()
     stamp = time.strftime("%Y%m%d-%H%M%S")
     workdir = Path(args.workdir).resolve() if args.workdir else root / "runs" / f"run-{stamp}"
@@ -200,7 +207,7 @@ def run(args) -> int:
         time.sleep(1.0)
         state = ServerState.attach(
             server.pid,
-            tick=ClientTick(session) if False else (lambda: session.tick),
+            tick=lambda: session.tick,  # the session's client changes when it rejoins
             offsets_cache=root / "state-offsets.json",
             log=say,
         )
@@ -241,7 +248,7 @@ def run(args) -> int:
         engine = Engine(backend, journal=workdir / "journal.jsonl", log=say)
         checkpointer = Checkpointer(
             workdir,
-            Path(args.checkpoints) if args.checkpoints else checkpoint_root(),
+            Path(args.checkpoints) if args.checkpoints else root / "checkpoints",
             info={"fast": None, "pristine": True, "client": "protocol-only", "lan": True},
             log=say,
         )

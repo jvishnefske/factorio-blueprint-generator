@@ -74,7 +74,10 @@ class NetBackend:
     def _snapshot(self):
         for attempt in range(1, OBSERVE_TRIES + 1):
             try:
-                return self.state.snapshot(radius=self.radius, contents=True)
+                snap = self.state.snapshot(radius=self.radius, contents=True)
+                if snap is None:
+                    raise BackendError("the player's character is not in the world")
+                return snap
             except (OverflowError, ValueError, OSError) as exc:
                 if attempt == OBSERVE_TRIES:
                     raise
