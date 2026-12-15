@@ -410,3 +410,17 @@ def test_scheduled_actions_ride_the_closure_of_their_tick(stub):
     assert sent[t0] == ["StartWalking"]
     assert sent[t0 + 10] == ["StopWalking"]
     assert sum(1 for names in sent.values() if names) == 2
+
+
+def test_echo_counter_ignores_actions_the_server_writes_for_us(stub):
+    c = NetClient(stub.addr, "stubbot", log=lambda *_: None)
+    c.join(timeout=10)
+    own = P.InputAction(P.ACTION["StopWalking"], 0)
+    server_made = [
+        P.InputAction(P.ACTION["StopMovementInTheNextTick"], 0),
+        P.InputAction(P.ACTION["PlayerJoinGame"], 0, (1, 0, 1, b"x", 0, 0)),
+    ]
+    hb = P.Heartbeat(True, 5, [P.TickClosure(77, [*server_made, own])])
+    c._process(hb)
+    assert c.stats.actions_echoed == 1 and c.stats.last_echo_tick == 77
+    c.leave()

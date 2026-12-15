@@ -58,6 +58,10 @@ SKIP_STORM_SECONDS = 3.0
 SKIP_STORM_MIN_NOTICES = 90
 
 
+#: Actions that appear in the closures under our player's index without our having sent them.
+SERVER_WRITTEN = frozenset({"PlayerJoinGame", "PlayerLeaveGame", "StopMovementInTheNextTick"})
+
+
 class JoinError(RuntimeError):
     pass
 
@@ -270,7 +274,9 @@ class NetClient:
                     self.stats.crc_actions_seen += 1
                 elif a.player != P.SERVER_PLAYER:
                     self.stats.echoed_actions.append((c.tick, a.player, a.name, a.data))
-                    if a.name not in ("PlayerJoinGame", "PlayerLeaveGame"):
+                    # the server also writes actions for our player (PlayerJoinGame; a
+                    # StopMovementInTheNextTick for each tick a latency increase skips)
+                    if a.name not in SERVER_WRITTEN:
                         self.stats.actions_echoed += 1
                         self.stats.last_echo_tick = c.tick
         for s in hb.sync_actions:
