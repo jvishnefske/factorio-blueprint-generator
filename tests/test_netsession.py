@@ -167,3 +167,12 @@ def test_close_leaves_politely_even_if_the_server_is_gone():
     s2.connect()
     s2.close()
     assert s2.client is None
+
+
+def test_clock_properties_follow_the_current_client():
+    s = session()
+    assert s.next_closure_tick is None and s.last_server_tick is None
+    assert s.disconnected_reason == "not connected"
+    s.connect()
+    s.client.next_closure_tick = 105
+    assert (s.next_closure_tick, s.last_server_tick, s.disconnected_reason) == (105, 100, None)

@@ -86,6 +86,20 @@ class NetSession:
         self.ensure()
         self.client.schedule(tick, action_type, data)
 
+    # -- the client's clocks, for the mover (it schedules actions on closure ticks) ----------
+
+    @property
+    def next_closure_tick(self) -> int | None:
+        return None if self.client is None else self.client.next_closure_tick
+
+    @property
+    def last_server_tick(self) -> int | None:
+        return None if self.client is None else self.client.last_server_tick
+
+    @property
+    def disconnected_reason(self) -> str | None:
+        return "not connected" if self.client is None else self.client.disconnected_reason
+
     # -- time -----------------------------------------------------------------------------
 
     @property

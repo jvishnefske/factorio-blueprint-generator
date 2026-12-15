@@ -192,12 +192,13 @@ def _size(path: Path) -> int:
     return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
 
 
-def prune(root: Path, cap: int = CHECKPOINT_CAP_BYTES, log=print) -> list[Path]:
+def prune(root: Path, cap: int | None = None, log=print) -> list[Path]:
     """Delete the oldest checkpoints until the total fits `cap`.
 
     The newest checkpoint of each milestone is never deleted: it is the one a
     run would start from.
     """
+    cap = CHECKPOINT_CAP_BYTES if cap is None else cap
     root = Path(root)
     if not root.exists():
         return []
