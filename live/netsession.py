@@ -1,0 +1,127 @@
+"""A connection that survives: joins a server, flushes actions, rejoins after a drop.
+
+A protocol-only client is dropped whenever the server's schedule and ours come apart
+(a long stall, a skip storm; live/netclient.py). Nothing is lost by that: the player's
+character and inventory stay in the world, and joining again with the same name gives
+them back (seen live: same character, same inventory, a new peer id). So the session
+treats a drop as an incident, not an end: :meth:`ensure` joins again, and everything the
+backend does is verified by read-back anyway.
+
+``act`` and ``schedule`` are what live/netverbs.py needs of a client.
+"""
+
+from __future__ import annotations
+
+import time
+
+from live.netclient import JoinError, NetClient
+
+#: Ticks after the last action's tick before the server's memory shows its effect.
+EFFECT_TICKS = 3
+
+
+class NetSession:
+    def __init__(
+        self,
+        server: tuple[str, int],
+        username: str = "netbot",
+        log=print,
+        client_factory=NetClient,
+        clock=time.monotonic,
+        sleep=time.sleep,
+    ):
+        self.server = server
+        self.username = username
+        self.log = log
+        self.client_factory = client_factory
+        self.clock = clock
+        self.sleep = sleep
+        self.client = None
+        self.joins = 0
+        self.rejoins: list[str] = []  # why each rejoin happened
+
+    # -- connection ---------------------------------------------------------------
+
+    def connect(self, join_timeout: float = 90.0) -> NetClient:
+        if self.client is not None:
+            self.client.stop_background()
+        client = self.client_factory(self.server, self.username, log=self.log)
+        client.join(timeout=join_timeout)
+        client.start_background()
+        self.client = client
+        self.joins += 1
+        return client
+
+    def ensure(self) -> bool:
+        """Join again if the server dropped us; True when that happened."""
+        if self.client is not None and self.client.disconnected_reason is None:
+            return False
+        reason = "never joined" if self.client is None else self.client.disconnected_reason
+        self.log(f"[netsession] joining again ({reason})")
+        self.rejoins.append(str(reason))
+        last: Exception | None = None
+        for _ in range(3):
+            try:
+                self.connect()
+                return True
+            except (JoinError, OSError) as exc:  # the old peer may linger a moment on the server
+                last = exc
+                self.sleep(2.0)
+        raise JoinError(f"could not join again: {last}")
+
+    def close(self) -> None:
+        if self.client is not None:
+            try:
+                self.client.leave()
+            except (OSError, RuntimeError):
+                pass  # the server may be gone already
+            self.client = None
+
+    # -- what the verbs need --------------------------------------------------------------
+
+    def act(self, action_type: int, data: tuple = ()) -> None:
+        self.ensure()
+        self.client.act(action_type, data)
+
+    def schedule(self, tick: int, action_type: int, data: tuple = ()) -> None:
+        self.ensure()
+        self.client.schedule(tick, action_type, data)
+
+    # -- time -----------------------------------------------------------------------------
+
+    @property
+    def tick(self) -> int | None:
+        return None if self.client is None else self.client.last_server_tick
+
+    def wait_ticks(self, n: int, timeout: float = 30.0) -> bool:
+        """Wait until the server has run `n` more ticks than it has now."""
+        c = self.client
+        if c is None or c.last_server_tick is None:
+            return False
+        return self.wait_tick(c.last_server_tick + n, timeout)
+
+    def wait_tick(self, tick: int, timeout: float = 30.0) -> bool:
+        deadline = self.clock() + timeout
+        while self.clock() < deadline:
+            c = self.client
+            if c is None or c.disconnected_reason is not None:
+                return False
+            if c.last_server_tick is not None and c.last_server_tick >= tick:
+                return True
+            self.sleep(0.005)
+        return False
+
+    def flush(self, timeout: float = 10.0) -> bool:
+        """Wait until everything queued has gone out and the server has run past it, so a
+        read of its memory shows the effect. False on timeout or a drop."""
+        deadline = self.clock() + timeout
+        c = self.client
+        while c is not None and (c.pending_actions or c.scheduled):
+            if self.clock() > deadline or c.disconnected_reason is not None:
+                return False
+            self.sleep(0.005)
+        if c is None or not c.sent_actions:
+            return c is not None
+        return self.wait_tick(
+            c.sent_actions[-1][0] + EFFECT_TICKS, max(0.1, deadline - self.clock())
+        )

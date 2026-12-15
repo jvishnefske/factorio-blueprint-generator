@@ -122,6 +122,8 @@ class NetClient:
         self.next_closure_tick: int | None = None
         self.latency = 4
         self.pending_actions: list[P.InputAction] = []
+        #: (tick, action): actions held back for a given closure tick (see `schedule`).
+        self.scheduled: list[tuple[int, P.InputAction]] = []
         self.sent_actions: list[tuple[int, P.InputAction]] = []
         self.disconnected_reason: str | None = None
         self.pending_skips = 0
@@ -350,8 +352,11 @@ class NetClient:
                 self.next_closure_tick <= target and len(hb.closures) < MAX_CLOSURES_PER_HEARTBEAT
             ):
                 tc = P.TickClosure(self.next_closure_tick)
-                if self.pending_actions:
-                    tc.actions = sorted(self.pending_actions, key=lambda a: a.player)
+                due = [a for t, a in self.scheduled if t <= tc.tick]
+                if due:
+                    self.scheduled = [(t, a) for t, a in self.scheduled if t > tc.tick]
+                if self.pending_actions or due:
+                    tc.actions = sorted([*self.pending_actions, *due], key=lambda a: a.player)
                     self.sent_actions.extend((tc.tick, a) for a in tc.actions)
                     self.pending_actions = []
                 hb.closures.append(tc)
@@ -506,6 +511,21 @@ class NetClient:
             except (P.ProtocolError, TypeError, ValueError, struct.error) as e:
                 raise ValueError(f"bad data for {action.name}: {data!r} ({e})") from e
             self.pending_actions.append(action)
+
+    def schedule(self, tick: int, action_type: int, data: tuple = ()) -> None:
+        """Queue an InputAction for the closure of a given tick (or the first after it).
+
+        With it, two actions can be a chosen number of ticks apart: a StartWalking
+        and a StopWalking `n` ticks later move the character `n` ticks exactly."""
+        with self._lock:
+            if self.disconnected_reason is not None:
+                raise JoinError(f"not connected: {self.disconnected_reason}")
+            action = P.InputAction(action_type, self._player_index(), tuple(data))
+            try:
+                action.write_data(P.Writer())
+            except (P.ProtocolError, TypeError, ValueError, struct.error) as e:
+                raise ValueError(f"bad data for {action.name}: {data!r} ({e})") from e
+            self.scheduled.append((tick, action))
 
     def _player_index(self) -> int:
         # PlayerJoinGame (echoed by the server) carries our player index; default 0.
