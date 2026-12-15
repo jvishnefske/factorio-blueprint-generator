@@ -39,6 +39,7 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
+from factorio_bot.safepath import SCRATCH_ROOT, confined
 from live import netproto as P
 from live import oracle
 from live.netserver import PristineServer
@@ -732,6 +733,8 @@ def cut_fixture(capture: Path, events: Path, dst: Path, events_dst: Path) -> Non
     heartbeats and the thousand of empty client heartbeats (one per tick), which is
     all the verb tests do not need. Checks that no secret is in the handshake.
     Writes the events file with absolute paths and process ids stripped."""
+    capture, events = confined(capture, SCRATCH_ROOT), confined(events, SCRATCH_ROOT)
+    dst, events_dst = confined(dst, SCRATCH_ROOT), confined(events_dst, SCRATCH_ROOT)
     kept = []
     for d in read_capture(capture):
         t = d.data[0] & 0x1F
@@ -776,7 +779,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cut:
         cut_fixture(*args.cut)
         return 0
-    from factorio_bot.safepath import confined, x_display
+    from factorio_bot.safepath import x_display
 
     display = x_display(args.display)
     root = confined(args.root, DEFAULT_ROOT.parent)
