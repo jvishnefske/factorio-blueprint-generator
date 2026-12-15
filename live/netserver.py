@@ -45,6 +45,17 @@ def free_udp_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def lan_address() -> str:
+    """This host's primary LAN IPv4 address (the interface the default route uses).
+
+    A UDP ``connect`` only selects a route; nothing is sent."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.connect(
+            ("192.0.2.1", 9)
+        )  # TEST-NET-1: never routed anywhere, only the route is chosen
+        return str(sock.getsockname()[0])
+
+
 def server_settings(name: str = "fbot-protocol") -> dict:
     """server-settings.json for a private localhost bot server.
 
@@ -111,7 +122,9 @@ class PristineServer:
         port: int | None = None,
         seed: int = SEED,
         settings: dict | None = None,
+        bind: str = "127.0.0.1",
     ):
+        self.bind = bind
         self.root = (root or default_root()).resolve()
         self.name = name or datetime.now().strftime("srv-%Y%m%d-%H%M%S-%f")
         self.dir = self.root / "runs" / self.name
@@ -146,7 +159,7 @@ class PristineServer:
             "--port",
             str(self.port),
             "--bind",
-            "127.0.0.1",
+            self.bind,
         ]
         with self.stdout_log.open("wb") as log:
             # stdin is /dev/null: no console command can ever reach this server.
@@ -193,3 +206,55 @@ class PristineServer:
 
     def __exit__(self, *exc) -> None:
         self.stop()
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run a pristine server until SIGTERM/SIGINT: the long-lived server of a lab session.
+
+    python -m live.netserver --bind lan --port 34297 --root ~/.hermes/cache/scratch/fbot-lan
+    """
+    import argparse
+    import signal
+
+    ap = argparse.ArgumentParser(description=(main.__doc__ or "").splitlines()[0])
+    ap.add_argument("--bind", default="127.0.0.1", help="address, or 'lan' for this host's LAN IP")
+    ap.add_argument("--port", type=int, default=None)
+    ap.add_argument("--root", type=Path, default=None)
+    ap.add_argument("--name", default=None)
+    ap.add_argument("--seed", type=int, default=SEED)
+    ap.add_argument("--autosave-minutes", type=float, default=0.0)
+    args = ap.parse_args(argv)
+    settings = server_settings()
+    settings["autosave_interval"] = args.autosave_minutes
+    bind = lan_address() if args.bind == "lan" else args.bind
+    srv = PristineServer(
+        root=args.root,
+        name=args.name,
+        port=args.port,
+        seed=args.seed,
+        settings=settings,
+        bind=bind,
+    )
+    stop = False
+
+    def _stop(*_):
+        nonlocal stop
+        stop = True
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    srv.start()
+    print(
+        json.dumps({"pid": srv.pid, "bind": bind, "port": srv.port, "dir": str(srv.dir)}),
+        flush=True,
+    )
+    try:
+        while not stop and srv.proc is not None and srv.proc.poll() is None:
+            time.sleep(0.5)
+    finally:
+        srv.stop()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
