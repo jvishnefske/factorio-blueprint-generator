@@ -35,9 +35,9 @@ def _captured_accept() -> P.ConnectionAcceptOrDeny:
 class StubServer:
     MAP = bytes(range(256)) * 4 + b"auxaux"  # 1024 map bytes + 6 aux bytes
 
-    def __init__(self, deny: bool = False):
+    def __init__(self, deny: bool = False, host: str = "127.0.0.1"):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.bind(("127.0.0.1", 0))
+        self.sock.bind((host, 0))
         self.sock.settimeout(0.002)
         self.addr = self.sock.getsockname()
         self.deny = deny
@@ -226,6 +226,26 @@ def test_join_stay_act_against_stub(stub):
     walks = [(cl.tick, a.data) for hb in stub.c2s for cl in hb.closures for a in cl.actions]
     assert len(walks) == 1 and walks[0][1] == (1.0, 0.0)
     assert c.stats.crc_actions_seen > 10
+
+
+def test_join_over_the_lan_address():
+    """The client picks its source address by route: a server on the LAN IP works, not
+    only one on loopback (the LAN bot's setup, live/LAN.md)."""
+    from live.netserver import lan_address
+
+    host = lan_address()
+    s = StubServer(host=host)
+    s.thread.start()
+    try:
+        assert s.addr[0] == host
+        c = NetClient(s.addr, "lanbot", log=lambda *_: None)
+        c.join(timeout=10)
+        assert c.client_state == P.CLIENT_STATE["InGame"]
+        c.leave()
+    finally:
+        s.running = False
+        s.thread.join(timeout=2)
+        s.sock.close()
 
 
 def test_denied(stub):
