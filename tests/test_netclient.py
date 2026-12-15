@@ -41,6 +41,7 @@ class StubServer:
         self.sock.settimeout(0.002)
         self.addr = self.sock.getsockname()
         self.deny = deny
+        self.fragment_accept = 0  # >0: send the ConnectionAcceptOrDeny in pieces of this many bytes
         self.client = None
         self.seq = 100
         self.tick = 1000
@@ -55,6 +56,23 @@ class StubServer:
 
     def send(self, header, body):
         self.sock.sendto(P.encode(P.Datagram(header, body)), self.client)
+
+    def send_fragmented(self, body, size: int) -> None:
+        """`body` as a ConnectionAcceptOrDeny split over datagrams of `size` payload bytes."""
+        whole = P.encode(P.Datagram(P.Header(P.CONNECTION_ACCEPT_OR_DENY), body))
+        payload = whole[P.parse_header(whole)[1] :]
+        chunks = [payload[i : i + size] for i in range(0, len(payload), size)]
+        for i, chunk in reversed(
+            list(enumerate(chunks))
+        ):  # last piece first: order must not matter
+            header = P.Header(
+                P.CONNECTION_ACCEPT_OR_DENY,
+                fragmented=True,
+                last_fragment=i == len(chunks) - 1,
+                msg_id=1,
+                fragment_id=i,
+            )
+            self.sock.sendto(P.encode_header(header) + chunk, self.client)
 
     def on(self, g: P.Datagram) -> None:
         b = g.body
@@ -76,6 +94,9 @@ class StubServer:
             acc.status = 3 if self.deny else 0
             acc.first_sequence_number = self.seq
             acc.client_first_sequence_number = 5000
+            if self.fragment_accept:
+                self.send_fragmented(acc, self.fragment_accept)
+                return
             self.send(
                 P.Header(
                     P.CONNECTION_ACCEPT_OR_DENY,
@@ -246,6 +267,14 @@ def test_join_over_the_lan_address():
         s.running = False
         s.thread.join(timeout=2)
         s.sock.close()
+
+
+def test_join_when_the_accept_is_fragmented(stub):
+    # a server with many peers sends a peer list larger than one datagram (53+ players)
+    stub.fragment_accept = 60
+    c = NetClient(stub.addr, "stubbot", log=lambda *_: None)
+    accept = c.handshake(timeout=5)
+    assert accept.status == 0 and c.peer_id == accept.peer_id and c.seq == 5000
 
 
 def test_denied(stub):

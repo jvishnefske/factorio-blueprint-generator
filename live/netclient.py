@@ -105,6 +105,7 @@ class NetClient:
         self.sock.bind(("0.0.0.0", 0))  # connect() below picks the source address by route
         self.sock.connect(server)
         self.sel = selectors.DefaultSelector()
+        self.reassembler = P.Reassembler()
         self.sel.register(self.sock, selectors.EVENT_READ)
         self.stats = Stats()
         # set by the handshake
@@ -166,7 +167,9 @@ class NetClient:
                 except ConnectionRefusedError:
                     raise JoinError("server port closed (ICMP refused)") from None
                 try:
-                    out.append(P.decode(data))
+                    whole = self.reassembler.add(P.decode(data))
+                    if whole is not None:
+                        out.append(whole)
                 except P.ProtocolError as e:
                     self.log(f"[net] undecodable datagram ({e}): {data[:48].hex()}")
             if out or left <= 0:

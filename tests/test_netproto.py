@@ -385,3 +385,63 @@ def test_property_tree_depth_limit():
         P.read_property_tree(P.Reader(nested))
     shallow = bytes([5, 0, 1, 0, 0, 0, 1]) * 3 + bytes([0, 0])
     assert P.read_property_tree(P.Reader(shallow)) == shallow
+
+
+def _accept_payload(decoded):
+    """The captured ConnectionAcceptOrDeny, as (message type, its body bytes, parsed body)."""
+    d, g = next((d, g) for d, g in decoded if isinstance(g.body, P.ConnectionAcceptOrDeny))
+    _h, pos = P.parse_header(d.data)
+    return g.header.type, d.data[pos:], g.body
+
+
+def _fragments(mtype, payload, size, msg_id=9):
+    chunks = [payload[i : i + size] for i in range(0, len(payload), size)]
+    return [
+        P.decode(
+            P.encode_header(
+                P.Header(
+                    mtype,
+                    fragmented=True,
+                    last_fragment=i == len(chunks) - 1,
+                    msg_id=msg_id,
+                    fragment_id=i,
+                )
+            )
+            + chunk
+        )
+        for i, chunk in enumerate(chunks)
+    ]
+
+
+def test_reassembler_joins_fragments_in_any_order_and_ignores_duplicates(decoded):
+    mtype, payload, parsed = _accept_payload(decoded)
+    frags = _fragments(mtype, payload, 40)
+    assert len(frags) > 3 and all(isinstance(f.body, bytes) for f in frags)
+    for order in (frags, frags[::-1], frags[1:] + frags[:1]):
+        ra = P.Reassembler()
+        got = [ra.add(f) for f in order + order[:2]]  # two duplicates after completion
+        done = [g for g in got if g is not None]
+        assert done[0].body == parsed and done[0].header.msg_id == 9
+        assert not done[0].header.fragmented
+        assert all(g is None for g in got[: len(frags) - 1])  # nothing before the last piece
+
+
+def test_reassembler_passes_whole_datagrams_and_waits_for_missing_pieces(decoded):
+    mtype, payload, _parsed = _accept_payload(decoded)
+    whole = decoded[3][1]
+    ra = P.Reassembler()
+    assert ra.add(whole) is whole
+    frags = _fragments(mtype, payload, 40)
+    assert ra.add(frags[0]) is None and ra.add(frags[-1]) is None  # a hole in the middle
+    other = _fragments(mtype, payload, 40, msg_id=11)  # another message does not mix in
+    assert ra.add(other[1]) is None
+
+
+def test_reassembler_drops_the_oldest_incomplete_message_when_full(decoded):
+    mtype, payload, _parsed = _accept_payload(decoded)
+    ra = P.Reassembler()
+    first = _fragments(mtype, payload, 40, msg_id=1)
+    ra.add(first[0])
+    for mid in range(2, 2 + P.Reassembler.MAX_PENDING):
+        ra.add(_fragments(mtype, payload, 40, msg_id=mid)[0])
+    assert (mtype, 1) not in ra._parts and len(ra._parts) == P.Reassembler.MAX_PENDING

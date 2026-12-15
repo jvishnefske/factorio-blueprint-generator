@@ -1022,11 +1022,7 @@ class Datagram:
         return self.header.type_name
 
 
-def decode(data: bytes) -> Datagram:
-    """Parse one datagram. Fragments that are not a whole message stay raw bytes."""
-    h, pos = parse_header(data)
-    if h.fragmented and not (h.fragment_id == 0 and h.last_fragment):
-        return Datagram(h, data[pos:])
+def _decode_body(h: Header, data: bytes, pos: int) -> Datagram:
     r = Reader(data, pos)
     if h.type in (C2S_HEARTBEAT, S2C_HEARTBEAT):
         body: object = Heartbeat.read(r, h.type == S2C_HEARTBEAT)
@@ -1037,6 +1033,55 @@ def decode(data: bytes) -> Datagram:
     if r.remaining:
         raise ProtocolError(f"{h.type_name}: {r.remaining} trailing bytes")
     return Datagram(h, body)
+
+
+def decode(data: bytes) -> Datagram:
+    """Parse one datagram. Fragments that are not a whole message stay raw bytes
+    (see :class:`Reassembler` to join them)."""
+    h, pos = parse_header(data)
+    if h.fragmented and not (h.fragment_id == 0 and h.last_fragment):
+        return Datagram(h, data[pos:])
+    return _decode_body(h, data, pos)
+
+
+class Reassembler:
+    """Joins the fragments of a message that does not fit one datagram.
+
+    A fragmented message is sent as datagrams that share a type and message id and carry
+    fragment ids 0..n, the last flagged ``last_fragment``; the body is the concatenation of
+    their payloads. A server with many peers sends a ConnectionAcceptOrDeny that needs this:
+    its peer list grows by one entry per connected player (about 53 four-character names fill
+    one datagram). Whole datagrams pass through untouched.
+    """
+
+    MAX_PENDING = 64
+
+    def __init__(self) -> None:
+        self._parts: dict[tuple[int, int | None], dict[int, bytes]] = {}
+        self._last: dict[tuple[int, int | None], int] = {}
+
+    def add(self, d: Datagram) -> Datagram | None:
+        """`d` if it is whole; the joined message if `d` completes one; else None."""
+        h = d.header
+        if not isinstance(d.body, bytes) or not h.fragmented:
+            return d
+        key = (h.type, h.msg_id)
+        if key not in self._parts and len(self._parts) >= self.MAX_PENDING:
+            oldest = next(iter(self._parts))
+            del self._parts[oldest]
+            self._last.pop(oldest, None)
+        parts = self._parts.setdefault(key, {})
+        parts[h.fragment_id or 0] = d.body
+        if h.last_fragment:
+            self._last[key] = h.fragment_id or 0
+        last = self._last.get(key)
+        if last is None or any(i not in parts for i in range(last + 1)):
+            return None
+        payload = b"".join(parts[i] for i in range(last + 1))
+        del self._parts[key]
+        del self._last[key]
+        whole = Header(h.type, False, False, h.random_bit, h.msg_id, None, h.confirms)
+        return _decode_body(whole, payload, 0)
 
 
 def encode(d: Datagram) -> bytes:
