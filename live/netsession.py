@@ -17,8 +17,10 @@ import time
 
 from live.netclient import JoinError, NetClient
 
-#: Ticks after the last action's tick before the server's memory shows its effect.
-EFFECT_TICKS = 3
+#: Ticks after the last action's echo before the server's memory shows its effect. Measured
+#: live: a pick-up shows on the cursor 20-40 ms after the echo came in, however low the
+#: latency; the first guess (3 ticks) was read too soon after a walk and missed a pick-up.
+EFFECT_TICKS = 8
 
 
 class NetSession:
