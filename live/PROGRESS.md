@@ -1237,6 +1237,12 @@ fail on the old code.
 **Live:** M5 now differs from m5-0406 onward, because coal and power are sized for the new
 columns. Only `M3-run-20261213-223312` (222 steps kept) can resume it. In the live compile the
 first hand chest is placed at about m5-2401.
+run-20261214-181058 (x10, NOT pristine) from that checkpoint verified 455/8500 with 0 recoveries
+up to m5-0455. Then m5-0456-insert (5 stone furnaces into the cell assembler) failed: "could not
+put stone-furnace back: it is still on the cursor". It failed at 18:29:58, the same second as an
+autosave, and every retry of m5-0457 failed the same way. **Next:** fix m5-0456, then resume from
+the new checkpoint `M3-run-20261214-181058` (453 kept) and carry the run past m5-2401 and
+m5-2493 (the first hand take). The hand columns are not verified live yet.
 
 ## Next
 
