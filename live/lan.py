@@ -185,6 +185,14 @@ def run(args) -> int:
     bind = netserver.lan_address() if args.bind == "lan" else args.bind
     say(f"[lan] run directory {workdir}; server on {bind}:{args.port}")
 
+    resumed_from = None
+    if args.from_checkpoint:
+        try:
+            resumed_from = seed_from_checkpoint(args, workdir, say)
+        except Exception as exc:  # refuse before booting anything
+            say(f"[lan] cannot start from checkpoint {args.from_checkpoint}: {exc}")
+            return 2
+        args.save = str(workdir / "game-save.zip")
     map_db = oracle_map(root, args.seed, say)
     terrain = SimMap.from_oracle(map_db)
     water = {(w["x"], w["y"]) for w in map_db.get("water", [])}
@@ -283,6 +291,7 @@ def run(args) -> int:
                     "rockets_launched": progress.get("rockets_launched"),
                 },
                 "fast": None,
+                "from_checkpoint": resumed_from,
             }
 
         def watch(event, step, result=None):
@@ -353,6 +362,49 @@ class _Nav(LiveNav):
         return blocked
 
 
+def seed_from_checkpoint(args, workdir: Path, say) -> dict:
+    """`--from-checkpoint DIR`: recompile through `--through` with the checkpoint's config
+    and seed `workdir` so the run starts at the milestone (live/checkpoint.py)."""
+    from live import checkpoint as ck
+    from live import compiler as co
+    from live.simworld import SimMap
+    from live.speedrun import compile_config, compile_furthest
+
+    src = Path(args.from_checkpoint)
+    meta = ck.load_checkpoint(src)
+    cfg = meta.get("config")
+    if not cfg:
+        raise ck.CheckpointError("it records no compile config")
+    config = co.Config(
+        labs=cfg["labs"],
+        start_inventory=dict(cfg["start_inventory"]),
+        hand_craft_limit=cfg["hand_craft_limit"],
+    )
+    terrain = SimMap.from_oracle(json.loads((src / ck.MAP).read_text()))
+    say(f"[lan] recompiling through {args.through} for checkpoint {src.name}")
+    mission, reached, shortfall = compile_furthest(terrain, config, args.through, say)
+    mission.meta["plan"] = {
+        "asked_through": args.through,
+        "planned_through": reached,
+        "plan_shortfall": shortfall,
+    }
+    mission.meta["config"] = compile_config(config)
+    plan = ck.prepare_resume(src, mission)
+    ck.seed_workdir(src, workdir, plan)
+    say(
+        f"[lan] starting at checkpoint {src.name}: {meta['milestone']} of run {meta['run_id']}; "
+        f"{len(plan.keep)} steps already verified (milestones {', '.join(plan.reached)}), "
+        f"{len(mission) - len(plan.keep)} to play"
+    )
+    return {
+        "dir": str(src),
+        "milestone": meta["milestone"],
+        "run_id": meta["run_id"],
+        "pristine": bool(meta.get("pristine")),
+        "skipped_steps": len(plan.keep),
+    }
+
+
 def stamp_report(path: Path, fields: dict) -> None:
     if not path.exists():
         return
@@ -370,6 +422,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--bind", default="lan", help="server address, or 'lan' for this host's")
     ap.add_argument("--port", type=int, default=34297)
     ap.add_argument("--seed", type=int, default=netserver_seed())
+    ap.add_argument("--from-checkpoint", metavar="DIR", help="start at a milestone checkpoint")
     ap.add_argument("--save", help="boot this save instead of a fresh map (resume a checkpoint)")
     ap.add_argument("--labs", type=int, default=12)
     ap.add_argument("--hand-craft-limit", type=float, default=None)
