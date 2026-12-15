@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import signal
@@ -972,3 +973,11 @@ def test_final_exit_event_survives_a_worker_counter_named_errors():
         "errors": 2,
         "close_errors": ["x"],
     }
+
+
+def test_host_must_be_loopback_or_private():
+    for ok in ("127.0.0.1", "192.168.1.148", "10.0.0.7", "::1"):
+        assert L.local_address(ok) == ok
+    for bad in ("8.8.8.8", "example.com", "http://127.0.0.1", "", "127.0.0.1; ls"):
+        with pytest.raises(argparse.ArgumentTypeError):
+            L.local_address(bad)

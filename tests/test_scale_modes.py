@@ -45,13 +45,6 @@ def test_pick_display_skips_used():
         modes.pick_display(0, set(range(200, 1300)))
 
 
-def test_x_displays_in_use(tmp_path):
-    for n in ("X0", "X1024", "X200", "Xfoo", "notx", "X"):
-        (tmp_path / n).touch()
-    assert modes.x_displays_in_use(str(tmp_path)) == {0, 1024, 200}
-    assert modes.x_displays_in_use(str(tmp_path / "missing")) == set()
-
-
 def test_argv_builders():
     h = modes.argv_headless("i001", 35001, Path("/r"), Path("/r/t.zip"), True, python="py")
     assert h[:3] == ["py", "-m", "live.scale.bot"] and h[-1] == "--ksm"

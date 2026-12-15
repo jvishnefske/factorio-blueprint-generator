@@ -64,14 +64,6 @@ def pick_display(
     return f":{n}"
 
 
-def x_displays_in_use(sock_dir: str = "/tmp/.X11-unix") -> set[int]:
-    """Display numbers that have a socket in `sock_dir` (X0 -> 0)."""
-    path = Path(sock_dir)
-    if not path.is_dir():
-        return set()
-    return {int(p.name[1:]) for p in path.iterdir() if p.name[1:].isdigit() and p.name[0] == "X"}
-
-
 def argv_headless(
     name: str, port: int, root: Path, template: Path, ksm: bool, python: str = sys.executable
 ) -> list[str]:

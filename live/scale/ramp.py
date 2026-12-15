@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from factorio_bot.safepath import SCRATCH_ROOT, confined
+from live import xdisplay
 from live.scale import analysis, modes, procstat
 from live.scale.orchestrator import EventLog, Orchestrator, RampConfig, SubprocessLauncher
 from live.scale.policy import GB_KB, Config
@@ -100,7 +101,7 @@ def baseline_facts(
         "ptrace_scope": read_text(f"{proc_root}/sys/kernel/yama/ptrace_scope"),
         "rlimit_nofile": resource.getrlimit(resource.RLIMIT_NOFILE),
         "rlimit_nproc": resource.getrlimit(resource.RLIMIT_NPROC),
-        "x_displays": sorted(modes.x_displays_in_use()),
+        "x_displays": sorted(xdisplay.displays_in_use()),
         "time": time.time(),
     }
 
@@ -319,10 +320,10 @@ def prepare_mode(
             name, modes.pick_port(i), root, template, args.ksm
         )
     if args.mode == "x11":
-        used = modes.x_displays_in_use()
+        used = xdisplay.displays_in_use()
         return lambda name, i: modes.argv_x11(
             name,
-            modes.pick_display(i, used | modes.x_displays_in_use()),
+            modes.pick_display(i, used | xdisplay.displays_in_use()),
             root,
             template,
             args.size,

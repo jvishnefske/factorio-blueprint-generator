@@ -11,6 +11,7 @@ the autosave counting of the GUI game log.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import re
@@ -41,6 +42,20 @@ EXCLUDE_LIMIT = 50
 
 
 # -- JSON event lines -------------------------------------------------------------
+
+
+def local_address(text: str) -> str:
+    """`text` as a loopback or private-network IP address, else an argparse error.
+
+    The bot is pointed at a game server on this machine or its LAN, never at an arbitrary host.
+    """
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not an IP address: {text!r}") from None
+    if not (ip.is_loopback or ip.is_private):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a loopback or private address")
+    return str(ip)
 
 
 def emit(event: dict, out=None) -> None:
@@ -429,7 +444,12 @@ def parse_bot_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--root", type=scratch_path, help="scratch root of a headless instance")
     ap.add_argument("--name", default="scalebot")
     ap.add_argument("--port", type=_port, default=None)
-    ap.add_argument("--host", default="127.0.0.1", help="server address in client mode")
+    ap.add_argument(
+        "--host",
+        type=local_address,
+        default="127.0.0.1",
+        help="server IP address in client mode (loopback or private network only)",
+    )
     ap.add_argument("--template", type=scratch_path, default=None, help="template zip to copy")
     ap.add_argument("--seconds", type=float, default=0.0, help="run this long (0 = forever)")
     ap.add_argument("--ksm", action="store_true", help="start the server through ksmwrap")
