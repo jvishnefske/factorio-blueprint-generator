@@ -81,11 +81,23 @@ class Rcon:
             raise RconError(f"unexpected RCON reply (id {packet_id}, type {kind})")
         return body
 
-    def set_speed(self, speed: float) -> None:
-        """``game.speed = speed`` (a console command: the episode is non-pristine)."""
+    def set_speed(self, speed: float, tries: int = 3) -> None:
+        """``game.speed = speed`` (a console command: the episode is non-pristine).
+
+        The first ``/c`` of a game only prints the achievements warning and does nothing
+        (measured over RCON as in the GUI), so the command is repeated until the speed reads
+        back."""
         if not 0.05 <= speed <= MAX_SPEED:
             raise ValueError(f"game speed {speed} outside 0.05..{MAX_SPEED}")
-        self.command(f"/c game.speed = {speed:g}")
+        for _ in range(tries):
+            self.command(f"/c game.speed = {speed:g}")
+            got = self.command("/c rcon.print(game.speed)").strip()
+            try:
+                if abs(float(got) - speed) < 1e-6:
+                    return
+            except ValueError:
+                pass
+        raise RconError(f"game.speed did not become {speed} after {tries} tries")
 
     def researched(self, tech: str) -> bool:
         """Whether the player force has finished `tech` (exact: read at this tick)."""
