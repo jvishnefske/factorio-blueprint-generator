@@ -51,9 +51,13 @@ def test_an_inserter_picks_up_on_the_side_it_faces_and_drops_on_the_other():
     assert not net.problems
     (out,) = net.feeds[id(src)]
     (inp,) = net.draws[id(dst)]
-    assert out.tile == (0, 2) and inp.tile == (4, 2) and out.net == inp.net
-    assert net.reaches((0, 2), (4, 2)) and not net.reaches((4, 2), (0, 2))
-    assert net.size[out.net] == 5 and net.capacity(out.net) == 40
+    assert out.tile == (0, 2)
+    assert inp.tile == (4, 2)
+    assert out.net == inp.net
+    assert net.reaches((0, 2), (4, 2))
+    assert not net.reaches((4, 2), (0, 2))
+    assert net.size[out.net] == 5
+    assert net.capacity(out.net) == 40
 
 
 def test_a_belt_running_the_wrong_way_does_not_reach_the_consumer():
@@ -250,7 +254,8 @@ def test_placing_belted_reads_the_mission_params():
     )
     world.do_place(step)
     placed = world.entities[-1]
-    assert placed.belted and placed.kind == "input"
+    assert placed.belted
+    assert placed.kind == "input"
 
 
 def boiler_line(feed: bool):
@@ -356,7 +361,9 @@ def test_m5_red_packs_ride_a_belt_from_the_assemblers_to_the_lab_chest(m5):
     )
     cond = wait.expect[0]
     chest = world.entity_at(cond.args["x"], cond.args["y"])
-    assert chest is not None and chest.belted and not chest.connected
+    assert chest is not None
+    assert chest.belted
+    assert not chest.connected
     (into_chest,) = net.draws[id(chest)]
     feeds = [link.tile for e in makers for link in net.feeds[id(e)] if link.tile]
     assert any(net.reaches(t, into_chest.tile) for t in feeds)
@@ -387,8 +394,10 @@ def test_m5_belted_machines_are_powered_by_poles_wired_to_the_plant(m5):
     assert not dead, dead[:5]
 
 
-def test_m5_taps_are_the_only_bus_links_and_are_recorded_as_gaps():
-    sys.path.insert(0, str(ROOT / "tests"))
+def test_m5_taps_are_the_only_bus_links_and_are_recorded_as_gaps(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.syspath_prepend(str(ROOT / "tests"))
     from test_realmap import GD as RGD
     from test_realmap import START, real_map
 
@@ -449,7 +458,8 @@ def test_m5_red_science_runs_on_belts_from_the_drills(m5):
         ]
 
     drills, furnaces = feeding("electric-mining-drill"), feeding("stone-furnace")
-    assert len(drills) >= 4 and furnaces  # iron x2, copper, coal x2
+    assert len(drills) >= 4  # iron x2, copper, coal x2
+    assert furnaces
 
     def fed_from(ent, sources):
         return [
@@ -507,7 +517,8 @@ def test_m5_every_plate_the_hands_take_comes_off_a_belt_drills_and_furnaces_feed
     assert len(containers) == 2, chests
     for x, y in containers:
         chest = world.entity_at(x, y)
-        assert chest.belted and not chest.connected, (chest.name, x, y)
+        assert chest.belted, (chest.name, x, y)
+        assert not chest.connected, (chest.name, x, y)
         (into,) = net.draws[id(chest)]
         assert any(net.reaches(t, into.tile) for t in furnaces), (x, y)
     for furnace in world.entities:
@@ -544,7 +555,8 @@ def test_a_wire_chain_keeps_off_the_tile_a_lane_comes_in_by():
         for s in comp.steps
         if s.id.endswith("wire-pole")
     }
-    assert placed and not placed & used
+    assert placed
+    assert not (placed & used)
 
 
 def test_a_drill_column_drops_every_drill_onto_one_collector():
@@ -621,8 +633,8 @@ def test_the_median_of_three_points_is_nearer_than_any_corner():
     assert total(mx, my) < min(total(*p) for p in pts) - 10
 
 
-def test_belt_logistics_off_keeps_the_legacy_pool():
-    sys.path.insert(0, str(ROOT / "tests"))
+def test_belt_logistics_off_keeps_the_legacy_pool(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.syspath_prepend(str(ROOT / "tests"))
     from test_realmap import GD as RGD
     from test_realmap import START, real_map
 
@@ -649,14 +661,14 @@ def test_a_wire_chain_brings_its_own_poles_and_leaves_the_modules_alone():
     assert comp.stock.get(co.CELL_POLE, 0) == 4
 
 
-def test_m5_grows_the_plant_with_a_belt_fed_boiler_row(m5):
+def test_m5_grows_the_plant_with_a_belt_fed_boiler_row(m5, monkeypatch: pytest.MonkeyPatch):
     """C4 m5-0753 (run-20261214-051756, oracle at tick 1685108): M5's
     extension boilers and engines were placed `connected` - scattered, no
     pipe, no wire, coal from the model's pool - and live all three boilers
     sat unfuelled with every machine unpowered. The extension is now a real
     row: its own pump, piped boilers, engines on poles wired to the plant,
     and an inserter into every boiler off a belt that coal drills feed."""
-    sys.path.insert(0, str(ROOT / "tests"))
+    monkeypatch.syspath_prepend(str(ROOT / "tests"))
     from test_realmap import real_map
 
     power = {"offshore-pump", "boiler", "steam-engine"}
@@ -676,7 +688,8 @@ def test_m5_grows_the_plant_with_a_belt_fed_boiler_row(m5):
     world.entities = [e for e in world.entities if not e.connected]
     covered = world.pole_covered()
     engines = [e for e in world.entities if e.name == "steam-engine"]
-    assert len(engines) >= 3 and all(id(e) in covered for e in engines)
+    assert len(engines) >= 3
+    assert all(id(e) in covered for e in engines)
     coal_drills = [
         e
         for e in world.entities
@@ -687,7 +700,8 @@ def test_m5_grows_the_plant_with_a_belt_fed_boiler_row(m5):
     assert len(boilers) == sum(1 for s in new if s.params["entity"] == "boiler")
     for boiler in boilers:
         (link,) = net.draws[id(boiler)]
-        assert link.via is not None and id(link.via) in covered
+        assert link.via is not None
+        assert id(link.via) in covered
         assert any(net.reaches(t, link.tile) for t in drops), (boiler.x, boiler.y)
     # Each new boiler gets coal by hand once, to start the row and its drills.
     boots = {
@@ -723,7 +737,8 @@ def test_a_boiler_row_turned_any_way_keeps_its_pieces_apart_and_inside(direction
 
     def put(name, tile, d=0):
         for t in sw.footprint(GD, name, *GD.entity_center(name, tile[0], tile[1], d), d):
-            assert x0 <= t[0] < x0 + w and y0 <= t[1] < y0 + h, (name, t)
+            assert x0 <= t[0] < x0 + w, (name, t)
+            assert y0 <= t[1] < y0 + h, (name, t)
             assert t not in taken, (name, t, taken.get(t))
             taken[t] = name
 
@@ -767,7 +782,8 @@ def test_a_route_into_one_port_leaves_the_other_ports_approach_free():
     )
     pieces = comp.route_into((6, -1), dst, "coal", "drills-coal")
     tiles = beltroute.belt_tiles(pieces)
-    assert (0, -1) in tiles and (2, -1) not in tiles
+    assert (0, -1) in tiles
+    assert (2, -1) not in tiles
     comp.route_into((6, -3), dst, "iron-ore", "drills-iron-ore")  # still arrives
 
 
@@ -787,7 +803,9 @@ def test_a_map_with_no_room_for_the_hand_columns_compiles_without_them_as_a_gap(
 
     comp.build_module = build_module
     mission = comp.compile(through="M10")
-    assert not comp.plate_chests and not comp.cfg.hand_columns
+    assert not comp.plate_chests
+    assert not comp.cfg.hand_columns
     assert any(g.startswith("no room for the hand columns") for g in comp.layout_gaps)
     assert any(g.startswith("no room for the hand columns") for g in mission.meta["layout_gaps"])
-    assert calls and not any(name.endswith("-hand") for name in calls[calls.index("red-science") :])
+    assert calls
+    assert not any(name.endswith("-hand") for name in calls[calls.index("red-science") :])

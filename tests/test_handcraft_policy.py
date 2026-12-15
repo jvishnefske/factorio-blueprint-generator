@@ -159,7 +159,8 @@ def test_an_order_reloading_its_machines_does_not_spend_what_another_order_made(
     on its 35th piece. Each order of a list keeps what the others made."""
     c, mission = m3_then({"pipe": 64, "steam-engine": 16})
     assert {"pipe", "steam-engine"} <= {o["item"] for o in c.cell_log}
-    assert c.stock.get("pipe", 0) >= 64 and c.stock.get("steam-engine", 0) >= 16
+    assert c.stock.get("pipe", 0) >= 64
+    assert c.stock.get("steam-engine", 0) >= 16
     world, bad = run(mission)
     assert not bad, bad[:5]
     assert world.inventory.get("pipe", 0) >= 64
