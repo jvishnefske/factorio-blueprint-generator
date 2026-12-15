@@ -7,6 +7,7 @@ Usage:
 
 import json
 import math
+import os
 import sys
 
 # Prototype sections whose entries are inventory items (have stack_size).
@@ -569,8 +570,22 @@ def _extract(raw):
     return out
 
 
+#: Where ``factorio --dump-data`` writes its dump by default (read-only use).
+DUMP_DIR = os.path.join(os.path.expanduser("~"), ".factorio", "script-output")
+
+
+def _workspace_path(arg, *extra_roots):
+    """`arg` resolved and kept to the checkout, the cwd or `extra_roots`."""
+    root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    if root not in sys.path:  # run as a script, without the package installed
+        sys.path.insert(0, root)
+    from factorio_bot.safepath import confine
+
+    return confine(arg, *extra_roots)
+
+
 def main():
-    src, dst = sys.argv[1], sys.argv[2]
+    src, dst = _workspace_path(sys.argv[1], DUMP_DIR), _workspace_path(sys.argv[2])
     with open(src) as f:
         raw = json.load(f)
     compact = extract(raw)

@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(1, str(Path(__file__).resolve().parent.parent))
 from driver import GameSession  # noqa: E402
 from memscan import PoseSensor  # noqa: E402
 from oracle import assert_pristine, dump_map  # noqa: E402
@@ -33,9 +34,9 @@ from pilot import Pilot, nearest  # noqa: E402
 from record import Recorder  # noqa: E402
 from vncview import attach_vnc  # noqa: E402
 
-SCRATCH = Path(
-    "/tmp/claude-1000/-home-j-src-factorio-bot/4b62e43a-bae9-4f98-a94b-61ed67077acf/scratchpad"
-)
+#: The selftest's scratch tree inside the checkout (git-ignored live/runs/);
+#: put the run1.zip save under live/saves/ there.
+SCRATCH = Path(__file__).resolve().parent / "runs" / "scratch"
 SAVE_SRC = SCRATCH / "live" / "saves" / "run1.zip"
 
 # screen-space constants, 1280x720 window, UI scale 100% (calibrated by eye
@@ -519,7 +520,10 @@ def main() -> int:
     ap.add_argument("--workdir", type=Path, default=SCRATCH / "mission")
     ap.add_argument("--record", type=Path, default=None, help="save an mp4 of the run")
     args = ap.parse_args()
-    return run(args.display, args.vnc, args.workdir, record=args.record)
+    from factorio_bot.safepath import confined, x_display
+
+    record = confined(args.record) if args.record is not None else None
+    return run(x_display(args.display), args.vnc, confined(args.workdir), record=record)
 
 
 if __name__ == "__main__":

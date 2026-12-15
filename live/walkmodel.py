@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -104,7 +105,7 @@ class WalkModel:
                 "layers": sorted((proto.get("collision_mask") or {}).get("layers", {}).keys())
             }
             mod = proto.get("walking_speed_modifier")
-            if mod and mod != 1.0:
+            if mod and not math.isclose(float(mod), 1.0):
                 entry["mod"] = float(mod)
             tiles[name] = entry
 

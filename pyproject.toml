@@ -10,6 +10,11 @@ lp = ["scipy>=1.11"]
 rx = ["reactivex==4.1.0"]
 plot = ["matplotlib==3.10.9"]
 
+[dependency-groups]
+# CI's tools, locked in uv.lock with hashes (`uv sync --locked --group ...`).
+dev = ["pytest==9.2.0", "pytest-cov==7.0.0", "ruff==0.15.14"]
+fuzz = ["atheris==3.1.0; python_version >= '3.12'"]
+
 [project.scripts]
 factorio-bot = "factorio_bot.cli:main"
 
@@ -25,6 +30,9 @@ factorio_bot = ["data/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# The checkout is importable as is (factorio_bot, live): CI syncs only the
+# locked dependencies, never builds the project.
+pythonpath = ["."]
 
 [tool.coverage.run]
 # The planner, plus the live modules that run without a game. The rest of

@@ -12,8 +12,8 @@ achievement-safe (synthetic input + read-only /proc memory access).
 
 Usage:
     nix-shell -p "python3.withPackages(p:[p.opencv4 p.numpy p.scipy p.xlib p.pytest])" \
-        --run 'python live/lab.py /tmp/fbot-lab'
-    python live/labctl.py /tmp/fbot-lab/lab.sock 'print(session.pid)'
+        --run 'python live/lab.py live/runs/lab'
+    python live/labctl.py live/runs/lab/lab.sock 'print(session.pid)'
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import traceback
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -41,36 +42,45 @@ DISPLAY = ":97"
 def create_save(rundir: Path) -> Path:
     """Create a fresh deterministic freeplay save inside the run dir.
 
-    Never touches ~/.factorio: a private config.ini keeps write-data here.
+    Never touches ~/.factorio: a private config.ini keeps write-data in a
+    staging directory made here, so every path on Factorio's command line is
+    one this function built (never a caller's string); the finished save is
+    then moved into ``rundir/saves``.
     """
     saves = rundir / "saves"
     saves.mkdir(parents=True, exist_ok=True)
     save = saves / f"bench-{SEED}.zip"
     if save.exists():
         return save
-    mgs = rundir / "map-gen-settings.json"
-    mgs.write_text(json.dumps({"seed": SEED}))
-    cfg_dir = rundir / "create-workdir"
-    cfg_dir.mkdir(exist_ok=True)
-    data_dir = FACTORIO.parent.parent / "share" / "factorio" / "data"
-    cfg = cfg_dir / "config.ini"
-    cfg.write_text(f"[path]\nread-data={data_dir}\nwrite-data={cfg_dir}\n")
-    res = subprocess.run(
-        [
-            str(FACTORIO),
-            "-c",
-            str(cfg),
-            "--create",
-            str(save),
-            "--map-gen-settings",
-            str(mgs),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=300,
-    )
-    if res.returncode != 0 or not save.exists():
-        raise RuntimeError(f"--create failed: {res.stdout[-2000:]} {res.stderr[-2000:]}")
+    stage = Path(tempfile.mkdtemp(prefix="fbot-create-save-"))
+    try:
+        staged = stage / f"bench-{SEED}.zip"
+        mgs = stage / "map-gen-settings.json"
+        mgs.write_text(json.dumps({"seed": SEED}))
+        cfg_dir = stage / "create-workdir"
+        cfg_dir.mkdir()
+        data_dir = FACTORIO.parent.parent / "share" / "factorio" / "data"
+        cfg = cfg_dir / "config.ini"
+        cfg.write_text(f"[path]\nread-data={data_dir}\nwrite-data={cfg_dir}\n")
+        res = subprocess.run(
+            [
+                str(FACTORIO),
+                "-c",
+                str(cfg),
+                "--create",
+                str(staged),
+                "--map-gen-settings",
+                str(mgs),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        if res.returncode != 0 or not staged.exists():
+            raise RuntimeError(f"--create failed: {res.stdout[-2000:]} {res.stderr[-2000:]}")
+        shutil.move(staged, save)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
     return save
 
 
@@ -152,5 +162,11 @@ def serve(rundir: Path) -> None:
         session.stop()
 
 
+def main(argv: list[str]) -> None:
+    from factorio_bot.safepath import confined
+
+    serve(confined(argv[1]))  # the run dir: inside the checkout or the cwd
+
+
 if __name__ == "__main__":
-    serve(Path(sys.argv[1]))
+    main(sys.argv)

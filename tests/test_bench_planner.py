@@ -73,8 +73,9 @@ def test_main_runs_both_planners(monkeypatch, tmp_path):
             return self.returncode
 
     monkeypatch.setattr(bench.subprocess, "Popen", Proc)
-    assert bench.main(["--out", str(tmp_path), "--through", "M1"]) == 0
-    text = (tmp_path / "table.md").read_text()
+    monkeypatch.chdir(tmp_path)
+    assert bench.main(["--out", "bench", "--through", "M1"]) == 0
+    text = (tmp_path / "bench" / "table.md").read_text()
     assert "| default | 1763" in text and "no report (exit 1)" in text
 
 

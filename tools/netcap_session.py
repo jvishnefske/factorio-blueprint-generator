@@ -96,9 +96,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--idle", type=float, default=20.0)
     args = ap.parse_args(argv)
+    from factorio_bot.safepath import confined, x_display
 
+    # ':N' rebuilt from its number: nothing else reaches Xvfb's or the game's argv.
+    args.display = x_display(args.display)
     root = default_root()
     out = args.out or root / "captures" / datetime.now().strftime("cap-%Y%m%d-%H%M%S")
+    out = confined(out, root)
     out.mkdir(parents=True, exist_ok=False)
     s = Session(out, args.display)
 

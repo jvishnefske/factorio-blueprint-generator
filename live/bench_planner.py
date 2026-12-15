@@ -12,30 +12,67 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 PLANNERS = ("default", "lp")
+#: Where the bench writes when no --out is given (git-ignored).
+DEFAULT_OUT = ROOT / "live" / "runs" / "bench-planner"
+#: The resource patches of the model map (SimMap.nauvis_like); --ore names one.
+MODEL_RESOURCES = ("iron-ore", "copper-ore", "coal", "stone", "crude-oil")
+_MILESTONE_RE = re.compile(r"M(\d{1,2})")
+_ORE_PART_RE = re.compile(r"\s*([a-z-]+)\s*=\s*(\d{1,9})\s*")
+
+
+def milestone_arg(through: str) -> str:
+    """A milestone name (M1..M10) rebuilt from its number; ValueError otherwise."""
+    m = _MILESTONE_RE.fullmatch(through.strip())
+    if m is None or not 1 <= int(m.group(1)) <= 10:
+        raise ValueError(f"--through must be a milestone M1..M10, not {through!r}")
+    return f"M{int(m.group(1))}"
+
+
+def ore_arg(spec: str) -> str:
+    """An --ore spec rebuilt from the model map's resource names and integers.
+
+    Every name must be one of `MODEL_RESOURCES` (any other had no effect on
+    the model map anyway); the result holds only those names and numbers.
+    """
+    parts = []
+    for part in spec.split(","):
+        m = _ORE_PART_RE.fullmatch(part)
+        if m is None:
+            raise ValueError(f"--ore parts look like iron-ore=600, not {part!r}")
+        name = next((r for r in MODEL_RESOURCES if r == m.group(1)), None)
+        if name is None:
+            raise ValueError(f"--ore: {m.group(1)!r} is not one of {', '.join(MODEL_RESOURCES)}")
+        parts.append(f"{name}={int(m.group(2))}")
+    return ",".join(parts)
 
 
 def sim_command(
     planner: str, through: str, report: Path, ore: str | None, calibrated: bool = False
 ) -> list[str]:
+    if planner not in PLANNERS:
+        raise ValueError(f"unknown planner {planner!r}")
     cmd = [
         sys.executable,
         str(ROOT / "live" / "speedrun.py"),
         "sim",
         "--through",
-        through,
+        milestone_arg(through),
         "--planner",
-        planner,
+        PLANNERS[PLANNERS.index(planner)],
         "--report",
         str(report),
     ]
     if ore:
-        cmd += ["--ore", ore]
+        cmd += ["--ore", ore_arg(ore)]
     if calibrated:
         cmd += ["--calibrated"]
     return cmd
@@ -101,13 +138,17 @@ def table(rows: list[dict]) -> str:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--through", default="M10")
-    ap.add_argument("--out", default="/tmp/fbot-bench-planner")
+    ap.add_argument("--out", default=str(DEFAULT_OUT), help="output directory (repo or cwd)")
     ap.add_argument("--ore", help="finite ore on the model map, e.g. iron-ore=600,copper-ore=600")
     ap.add_argument(
         "--calibrated", action="store_true", help="live-calibrated timings (live/CALIBRATION.md)"
     )
     args = ap.parse_args(argv)
-    out = Path(args.out)
+    from factorio_bot.safepath import confined
+
+    out = confined(args.out)
+    through = milestone_arg(args.through)
+    ore = ore_arg(args.ore) if args.ore else None
     out.mkdir(parents=True, exist_ok=True)
     procs = {}
     for planner in PLANNERS:
@@ -115,7 +156,7 @@ def main(argv=None) -> int:
         log = (out / f"{planner}.log").open("w")
         procs[planner] = (
             subprocess.Popen(
-                sim_command(planner, args.through, report, args.ore, args.calibrated),
+                sim_command(planner, through, report, ore, args.calibrated),
                 stdout=log,
                 stderr=subprocess.STDOUT,
             ),

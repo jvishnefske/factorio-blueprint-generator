@@ -145,6 +145,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--duration", type=float, default=None)
     args = ap.parse_args(argv)
+    from factorio_bot.safepath import SCRATCH_ROOT, confined
+    from live.netserver import default_root
+
+    # The capture goes in the checkout, the cwd or the protocol scratch tree.
+    args.out = confined(args.out, SCRATCH_ROOT, default_root())
     proxy = Proxy(("127.0.0.1", args.listen), _hostport(args.server), args.out)
 
     def _stop(*_):

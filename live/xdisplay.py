@@ -9,13 +9,26 @@ among equals the most recently started wins. The user's desktop X server
 is not an Xvfb and is never a candidate.
 
 `pick_display` is pure and unit tested; only `scan_proc` reads /proc.
+
+Which display numbers are taken at all (by anyone's X server, ours or not)
+comes from the kernel's table of UNIX sockets: `listening_displays` parses it,
+`displays_in_use` reads it. A display is taken while some process listens on
+its X socket (``.X11-unix/X<n>``, as a file or in the abstract namespace); a
+socket file a dead server left behind does not count, the X server replaces it.
 """
 
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
+
+#: The kernel's table of UNIX sockets in this network namespace.
+PROC_NET_UNIX = Path("/proc/net/unix")
+#: Flags bit of a listening socket in that table (__SO_ACCEPTCON).
+_SO_ACCEPTCON = 0x10000
+_X_SOCKET_RE = re.compile(r"/\.X11-unix/X(\d+)$")
 
 
 @dataclass(frozen=True)
@@ -120,3 +133,31 @@ def describe(choice: Choice) -> str:
     if others:
         line += f"; also running: {' '.join(others)} (pass --display to pick one)"
     return line
+
+
+def display_number(display: str) -> int | None:
+    """The number of a local display spec (':95', ':95.0' -> 95), or None."""
+    spec = display.lstrip(":").split(".", 1)[0]
+    return int(spec) if spec.isdigit() else None
+
+
+def listening_displays(table: str) -> set[int]:
+    """Display numbers with a listening X socket in a /proc/net/unix listing."""
+    found: set[int] = set()
+    for line in table.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 8:
+            continue  # an unbound socket has no path
+        try:
+            flags = int(parts[3], 16)
+        except ValueError:
+            continue
+        m = _X_SOCKET_RE.search(parts[7])
+        if m and flags & _SO_ACCEPTCON:
+            found.add(int(m.group(1)))
+    return found
+
+
+def displays_in_use(table: Path = PROC_NET_UNIX) -> set[int]:
+    """Every display number some X server listens on right now."""
+    return listening_displays(table.read_text(errors="replace"))

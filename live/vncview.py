@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(1, str(Path(__file__).resolve().parent.parent))
 from driver import tool  # noqa: E402
 from xdisplay import describe, find_display, pick_display, scan_proc, xvfb_display  # noqa: E402
 
@@ -35,6 +36,12 @@ WATCH_PORT = 5999  # one port for every run, so a viewer never has to change add
 
 def attach_vnc(display: str = ":99", port: int = 5999, view_only: bool = False):
     """Start x11vnc mirroring `display` on localhost:`port`. Returns the process."""
+    from factorio_bot.safepath import x_display
+
+    display = x_display(display)  # ':N' rebuilt from its number, nothing else reaches argv
+    port = int(port)
+    if not 1024 <= port <= 65535:
+        raise ValueError(f"VNC port {port} is outside 1024..65535")
     cmd = [
         tool("x11vnc"),
         "-display",

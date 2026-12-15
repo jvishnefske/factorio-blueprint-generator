@@ -55,9 +55,11 @@ from live.engine import VERIFIED, Engine  # noqa: E402
 from live.mission import Mission  # noqa: E402
 from live.simworld import CALIBRATION_FILE, Calibration, SimMap, SimWorld  # noqa: E402
 
+#: The scratch tree live runs are recorded under; --runs/--lp-report may point into it.
+SCRATCH_ROOT = Path.home() / ".hermes" / "cache" / "scratch"
 RUN_ROOTS = (
-    Path.home() / ".hermes/cache/scratch/fbot/runs",
-    Path.home() / ".hermes/cache/scratch/fbot-stream-runs",
+    SCRATCH_ROOT / "fbot" / "runs",
+    SCRATCH_ROOT / "fbot-stream-runs",
 )
 OUT_DIR = ROOT / "live" / "runs" / "calibration"
 DATASET = OUT_DIR / "dataset.json.gz"
@@ -1322,15 +1324,23 @@ def main(argv=None) -> int:
     )
     ap.add_argument("--markdown", default=str(CALIBRATION_MD), help="'' to skip")
     args = ap.parse_args(argv)
+    from factorio_bot.safepath import confined
+
+    # Every path is resolved and kept to the checkout, the cwd or the scratch
+    # tree the runs are recorded in; what reaches the pipeline is the resolved one.
+    lp_reports = {}
+    for item in args.lp_report:
+        label, _, path = item.partition("=")
+        lp_reports[label] = confined(path, SCRATCH_ROOT)
     result = run_pipeline(
-        roots=[Path(p) for p in args.runs] if args.runs else RUN_ROOTS,
+        roots=[confined(p, SCRATCH_ROOT) for p in args.runs] if args.runs else RUN_ROOTS,
         refit=args.fit,
-        out_dir=Path(args.out),
-        calibration_file=Path(args.constants),
+        out_dir=confined(args.out),
+        calibration_file=confined(args.constants),
         jobs=args.jobs,
         make_plots=not args.no_plots,
-        markdown_path=Path(args.markdown) if args.markdown else None,
-        lp_reports=dict(item.split("=", 1) for item in args.lp_report),
+        markdown_path=confined(args.markdown) if args.markdown else None,
+        lp_reports=lp_reports,
     )
     for variant in ("uncalibrated", "calibrated"):
         for split in ("train", "heldout"):

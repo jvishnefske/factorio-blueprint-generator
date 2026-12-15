@@ -25,7 +25,9 @@ LABEL = re.compile(r"\b_L_str_(\d+)(?:_(\d+))?\b(?!/\*)")
 
 
 def main(argv: list[str]) -> int:
-    elf = argv[1]
+    from factorio_bot.safepath import NIX_STORE, confine, confined
+
+    elf = confine(argv[1], NIX_STORE)  # the game binary: repo, cwd or the Nix store
     st = SymTab.load(elf)
     with open(elf, "rb") as f:
         m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
@@ -43,7 +45,7 @@ def main(argv: list[str]) -> int:
         return f'{mo.group(0)}/*"{" | ".join(cands[:3])}"*/'
 
     for d in argv[2:]:
-        for p in Path(d).glob("*.c"):
+        for p in confined(d).glob("*.c"):
             src = p.read_text()
             p.write_text(LABEL.sub(sub, src))
     return 0

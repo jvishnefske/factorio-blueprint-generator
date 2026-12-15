@@ -62,6 +62,8 @@ FPS = 10
 MAXRATE_KBPS = 1000  # 1 Mbit/s * 3600 s = 450 MB: an hour stays under ~500 MB
 VIDEO_KEEP_RUNS = 5  # rolling retention: this many run directories, the newest
 MILESTONES = ("M1", "M2", "M3", "M5", "M6", "M7", "M8", "M4", "M9", "M10")
+#: The project's cache tree (run directories live under it by default).
+CACHE_ROOT = Path.home() / ".cache" / "factorio-bot"
 
 
 def video_root() -> Path:
@@ -92,6 +94,13 @@ def clean_env() -> dict[str, str]:
     """
     env = dict(os.environ)
     env.pop("LD_LIBRARY_PATH", None)
+    return env
+
+
+def capture_env() -> dict[str, str]:
+    """The capture process's environment: ours, with the checkout first on PYTHONPATH."""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(ROOT), env.get("PYTHONPATH")) if p)
     return env
 
 
@@ -595,6 +604,7 @@ class RunRecorder:
             self.proc = self._popen(
                 [
                     sys.executable,
+                    "-P",  # the checkout comes from PYTHONPATH, never from the cwd
                     "-m",
                     "live.video",
                     "capture",
@@ -610,7 +620,10 @@ class RunRecorder:
                     str(self.video.with_suffix(".stats.json")),
                     *(["--hls-dir", str(self.stream_dir)] if self.stream_dir else []),
                 ],
-                cwd=str(ROOT),
+                # Our own working directory: the capture accepts paths inside
+                # it (live/video.main), as the run that made them did.
+                cwd=os.getcwd(),
+                env=capture_env(),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=(self.video.with_suffix(".capture.log")).open("wb"),
@@ -830,13 +843,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--stats", help="write frame/drop counts here on exit")
     ap.add_argument("--hls-dir", help="also write a live HLS stream (live/stream.py) here")
     args = ap.parse_args(argv)
+    from factorio_bot.safepath import confined
+
+    # Every file is resolved and kept to the checkout, the cwd (the run's own,
+    # see RunRecorder.start), the video root or the project's cache tree.
+    roots = (video_root(), CACHE_ROOT)
     return capture(
-        Path(args.fb),
-        Path(args.out),
-        Path(args.overlay) if args.overlay else None,
+        confined(args.fb, *roots),
+        confined(args.out, *roots),
+        confined(args.overlay, *roots) if args.overlay else None,
         fps=args.fps,
-        stats=Path(args.stats) if args.stats else None,
-        hls_dir=Path(args.hls_dir) if args.hls_dir else None,
+        stats=confined(args.stats, *roots) if args.stats else None,
+        hls_dir=confined(args.hls_dir, *roots) if args.hls_dir else None,
     )
 
 

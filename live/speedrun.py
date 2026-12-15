@@ -18,15 +18,15 @@
     # --no-stream turns that off, --no-video turns both off.
 
     # what the compiler would do, without touching a game
-    python live/speedrun.py compile --through M10 --out /tmp/rocket.json
-    python live/speedrun.py describe --mission /tmp/rocket.json
+    python live/speedrun.py compile --through M10 --out live/runs/rocket.json
+    python live/speedrun.py describe --mission live/runs/rocket.json
 
     # execute it against the offline model (minutes, not hours)
     python live/speedrun.py sim --through M3 --report live/runs/sim-m3.json
 
     # execute it against a real achievements-enabled game
-    python live/speedrun.py live --through M1 --workdir /tmp/fbot-run
-    python live/speedrun.py live --mission /tmp/rocket.json --workdir /tmp/fbot-run --resume
+    python live/speedrun.py live --through M1 --workdir live/runs/r1
+    python live/speedrun.py live --mission live/runs/rocket.json --workdir live/runs/r1 --resume
 
     # start at a milestone checkpoint a run saved (live/checkpoint.py)
     python live/speedrun.py --from-checkpoint ~/.cache/factorio-bot/checkpoints/M3-run-<stamp>
@@ -215,11 +215,11 @@ def cmd_live(args) -> int:
     from live.state import State
     from live.ticksensor import TickSensor
 
-    workdir = Path(args.workdir or "/tmp/fbot-speedrun")
+    workdir = run_dir(args.workdir)
     if workdir.exists() and args.fresh:
         shutil.rmtree(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    save = Path(args.save) if args.save else create_save(workdir)
+    save = save_file(args.save) if args.save else create_save(workdir)
     live_save = workdir / "game-save.zip"
     if not live_save.exists():
         shutil.copyfile(save, live_save)
@@ -287,6 +287,27 @@ def default_workdir(now: float | None = None) -> Path:
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
     base = Path(os.environ.get("FBOT_RUNS") or Path.home() / ".cache" / "factorio-bot" / "runs")
     return base / f"run-{stamp}"
+
+
+#: The user's cache tree for this project (run dirs, checkpoints).
+CACHE_ROOT = Path.home() / ".cache" / "factorio-bot"
+
+
+def run_dir(workdir: str | None) -> Path:
+    """The run directory: --workdir resolved and kept to the checkout, the cwd or
+    the cache tree (it is wiped with --fresh), else a fresh `default_workdir`."""
+    if not workdir:
+        return default_workdir()
+    from factorio_bot.safepath import confined
+
+    return confined(workdir, CACHE_ROOT)
+
+
+def save_file(save: str) -> Path:
+    """--save resolved and kept to the checkout, the cwd or the cache tree."""
+    from factorio_bot.safepath import confined
+
+    return confined(save, CACHE_ROOT)
 
 
 class Tee:
@@ -562,7 +583,7 @@ def cmd_run(args) -> int:
     from live.rig import LiveRig
     from live.supervisor import Supervisor
 
-    workdir = Path(args.workdir) if args.workdir else default_workdir()
+    workdir = run_dir(args.workdir)
     if workdir.exists() and args.fresh:
         shutil.rmtree(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
@@ -588,11 +609,12 @@ def cmd_run(args) -> int:
         except Exception as exc:  # refuse before booting anything
             say(f"[speedrun] cannot start from checkpoint {args.from_checkpoint}: {exc}")
             return 2
-    save = (
-        workdir / "game-save.zip"
-        if resumed_from
-        else (Path(args.save) if args.save else create_save(workdir))
-    )
+    if resumed_from:
+        save = workdir / "game-save.zip"
+    elif args.save:
+        save = save_file(args.save)
+    else:
+        save = create_save(workdir)
     live_save = workdir / "game-save.zip"
     if not live_save.exists():
         shutil.copyfile(save, live_save)

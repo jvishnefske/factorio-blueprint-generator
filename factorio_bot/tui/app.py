@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import contextlib
-from pathlib import Path
 
 from .. import gamedata
+from ..safepath import confined
 from .render import render
 from .state import Planner
 
@@ -69,8 +69,10 @@ def loop(screen, planner: Planner, curses_mod=None) -> None:
 def main(plan_file: str, out_file: str) -> int:
     import curses
 
+    plan_path = confined(plan_file)
+    out_path = confined(out_file)
     gd = gamedata.load()
-    planner = Planner.load(gd, Path(plan_file), Path(out_file))
+    planner = Planner.load(gd, plan_path, out_path)
 
     def _run(stdscr):
         curses.curs_set(0)
