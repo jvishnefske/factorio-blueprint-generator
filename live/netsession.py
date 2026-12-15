@@ -135,6 +135,7 @@ class NetSession:
             self.sleep(0.005)
         if c is None or not c.sent_actions:
             return c is not None
-        return self.wait_tick(
-            c.sent_actions[-1][0] + EFFECT_TICKS, max(0.1, deadline - self.clock())
-        )
+        # The server sends us each tick's closure `latency` ticks before it runs it, so the
+        # newest tick we have seen is that far ahead of the one its memory shows.
+        horizon = c.sent_actions[-1][0] + c.latency + EFFECT_TICKS
+        return self.wait_tick(horizon, max(0.1, deadline - self.clock()))

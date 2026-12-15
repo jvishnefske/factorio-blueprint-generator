@@ -18,6 +18,7 @@ class FakeClient:
         self.sent_actions: list = []
         self.acts: list = []
         self.joined = self.started = self.stopped = self.left = False
+        self.latency = 4
         FakeClient.made.append(self)
 
     def join(self, timeout=60.0):
@@ -123,7 +124,7 @@ def test_flush_waits_for_the_queue_and_the_server_to_pass_the_last_action():
     assert s.flush() is True  # nothing was ever sent
     s.client.pending_actions.append(object())
     s.client.sent_actions.append((110, object()))
-    assert s.flush() is True and s.client.last_server_tick >= 110 + EFFECT_TICKS
+    assert s.flush() is True and s.client.last_server_tick >= 110 + 4 + EFFECT_TICKS
     s.client.scheduled.append((999, object()))
     s.client.disconnected_reason = "gone"
     assert s.flush() is False
