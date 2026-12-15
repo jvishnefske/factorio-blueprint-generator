@@ -657,7 +657,7 @@ def test_headless_run_sigterm_path(botmod, monkeypatch, tmp_path, capsys):
     assert lines[0]["ksm"] == "ok"
     assert any(e["event"] == "tick" and e["tick"] == 123 for e in lines)
     assert lines[-1]["event"] == "exit" and lines[-1]["reason"] == "signal SIGTERM"
-    assert lines[-1]["errors"] == []
+    assert lines[-1]["close_errors"] == []
     srv = FakeServer.instances[0]
     assert srv.stopped and client.left
     assert srv.kw["launcher_prefix"][-1] == "--"
@@ -722,7 +722,7 @@ def test_headless_startup_failure_is_reported(botmod, monkeypatch, capsys):
     )
     assert botmod.run_headless(args, L.Shutdown()) == 1
     out = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
-    assert out == [{"event": "exit", "reason": "RuntimeError: join timed out", "errors": []}]
+    assert out == [{"event": "exit", "reason": "RuntimeError: join timed out", "close_errors": []}]
     assert FakeServer.instances[0].stopped
 
 
@@ -961,3 +961,14 @@ def test_xbot_main_installs_the_handlers(xbotmod, monkeypatch, capsys):
         ]
     )
     assert rc == 0 and installed == [1]
+
+
+def test_final_exit_event_survives_a_worker_counter_named_errors():
+    ev = L.final_exit_event("signal SIGTERM", {"wood": 5, "errors": 2, "trees": 0}, ["x"])
+    assert ev == {
+        "event": "exit",
+        "reason": "signal SIGTERM",
+        "wood": 5,
+        "errors": 2,
+        "close_errors": ["x"],
+    }

@@ -56,6 +56,15 @@ def exit_event(reason: str, **extra) -> dict:
     return {"event": "exit", "reason": reason, **extra}
 
 
+def final_exit_event(reason: str, state: dict, close_errors: list) -> dict:
+    """The exit line of a headless run: the worker's non-empty counters, then how closing went.
+
+    The worker's own counters may include an ``errors`` key; the close result is reported
+    as ``close_errors`` so the two never collide (they once did: exit code 1 on every close).
+    """
+    return exit_event(reason, **{k: v for k, v in state.items() if v}, close_errors=close_errors)
+
+
 class TickEmitter:
     """Emits ``{"event": "tick", "wall": ..., **snapshot()}`` at most every `interval` s."""
 

@@ -107,7 +107,8 @@ def test_selftest_ramp_writes_every_artifact(outdir, capsys):
     events = [json.loads(line) for line in (outdir / "events.jsonl").read_text().splitlines()]
     kinds = [e["event"] for e in events]
     assert kinds[0] == "begin" and kinds[-1] == "end" and kinds.count("ready") == 2
-    assert json.loads((outdir / "baseline.json").read_text())["mem_available_kb"] > 0
+    base = json.loads((outdir / "baseline.json").read_text())["mem_available_kb"]
+    assert base > 0 and {r["baseline_available_kb"] for r in rows} == {base}
     assert "ramp-complete" in capsys.readouterr().out
 
 

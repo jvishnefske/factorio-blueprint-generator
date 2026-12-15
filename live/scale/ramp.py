@@ -231,6 +231,8 @@ def main(argv: list[str] | None = None) -> int:
         on_tick=hog_tick(rec, hog, args) if hog else rec.on_tick,
         id_prefix=f"{args.mode[0]}",
     )
+    # the baseline is the machine before ANY of our processes (the shared server included)
+    orch.baseline_avail_kb = facts["mem_available_kb"]
     try:
         summary = orch.run()
     finally:

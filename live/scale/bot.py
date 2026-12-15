@@ -191,7 +191,7 @@ def run_headless(args, shutdown: L.Shutdown) -> int:
     except Exception as e:
         stop = L.Stop(f"{type(e).__name__}: {e}", shutdown.requested)
     errors = close_instance(client, server, mem, worker, shutdown)
-    L.emit(L.exit_event(stop.reason, errors=errors, **{k: v for k, v in state.items() if v}))
+    L.emit(L.final_exit_event(stop.reason, state, errors))
     return stop.code
 
 
