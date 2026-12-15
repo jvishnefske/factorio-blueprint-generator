@@ -200,7 +200,7 @@ def test_plan_agent_fills_with_waits_then_skips(plan):
     mask = np.zeros(macro.N_ACTIONS, dtype=bool)
     wait5 = macro.action_id("wait", "", 5)
     mask[wait5] = True
-    out = SimpleNamespace(mask=mask)
+    out = SimpleNamespace(mask=mask, features=np.zeros(macro.N_FEATURES, dtype=np.float32))
     stuck = macro.action_id("build_power")
     agent = episode.PlanAgent([stuck])
     seen = [agent.act(out, None) for _ in range(episode.MAX_FILLER_WAITS)]

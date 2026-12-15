@@ -22,6 +22,7 @@ import sys
 import time
 from pathlib import Path
 
+from az.real.measure import first_control_tick, first_researched, load_journal
 from az.real.rig import GameRig, RigConfig
 from factorio_bot.safepath import SCRATCH_ROOT, confined
 
@@ -120,15 +121,56 @@ def probe(
     return rows
 
 
+def brackets_cli(args) -> int:
+    """Oracle-dump the archived autosaves of every run (a headless Factorio per dump)."""
+    from factorio_bot.safepath import SCRATCH_ROOT, confined
+    from live import oracle
+
+    root = confined(args.root, SCRATCH_ROOT)
+    work = confined(args.workdir, SCRATCH_ROOT)
+    work.mkdir(parents=True, exist_ok=True)
+    oracle.PORT = args.oracle_port
+    out = {}
+    for run in sorted(root.glob("run[0-9]*")):
+        saves = sorted((run / "autosaves").glob("*.zip"))
+        got = first_researched(
+            saves,
+            {"automation", "electric-mining-drill"},
+            lambda p: oracle.dump_progress(p, work),
+        )
+        jr = load_journal(run / "journal.jsonl")
+        out[run.name] = {
+            "control_tick": first_control_tick(jr),
+            "saves": len(saves),
+            "bracket": None
+            if got is None
+            else {k: got[k] for k in ("lo", "hi")}
+            | {
+                "prev_progress": (got["prev"] or {}).get("progress"),
+                "prev_current": (got["prev"] or {}).get("current"),
+            },
+        }
+        print(run.name, json.dumps(out[run.name]), flush=True)
+    (root / "r0-brackets.json").write_text(json.dumps(out, indent=1))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    ap.add_argument("--brackets", action="store_true", help="R0: bracket archived autosaves")
+    ap.add_argument("--oracle-port", type=int, default=36300)
+    ap.add_argument("--workdir", type=Path)
     ap.add_argument("root", type=Path, help="the LAN root (base/, map/, state-offsets.json)")
-    ap.add_argument("--save", type=Path, required=True)
-    ap.add_argument("--work", type=Path, required=True)
+    ap.add_argument("--save", type=Path)
+    ap.add_argument("--work", type=Path)
     ap.add_argument("--ports", default="36090,36190,36290")
     ap.add_argument("--speeds", default="4,8,16")
-    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--out", type=Path)
     args = ap.parse_args(argv)
+    if args.brackets:
+        return brackets_cli(args)
+    if not (args.save and args.work and args.out):
+        ap.error("--save, --work and --out are required")
     p0, p1, p2 = (int(p) for p in args.ports.split(","))
     rows = probe(
         confined(args.root, SCRATCH_ROOT),

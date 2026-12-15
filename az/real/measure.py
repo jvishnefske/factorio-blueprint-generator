@@ -192,53 +192,13 @@ def write_csv(path: Path, rows: list[dict]) -> None:
         w.writerows(rows)
 
 
-def brackets_cli(args) -> int:
-    """Oracle-dump the archived autosaves of every run (a headless Factorio per dump)."""
-    from factorio_bot.safepath import SCRATCH_ROOT, confined
-    from live import oracle
-
-    root = confined(args.root, SCRATCH_ROOT)
-    work = confined(args.workdir, SCRATCH_ROOT)
-    work.mkdir(parents=True, exist_ok=True)
-    oracle.PORT = args.oracle_port
-    out = {}
-    for run in sorted(root.glob("run[0-9]*")):
-        saves = sorted((run / "autosaves").glob("*.zip"))
-        got = first_researched(
-            saves,
-            {"automation", "electric-mining-drill"},
-            lambda p: oracle.dump_progress(p, work),
-        )
-        jr = load_journal(run / "journal.jsonl")
-        out[run.name] = {
-            "control_tick": first_control_tick(jr),
-            "saves": len(saves),
-            "bracket": None
-            if got is None
-            else {k: got[k] for k in ("lo", "hi")}
-            | {
-                "prev_progress": (got["prev"] or {}).get("progress"),
-                "prev_current": (got["prev"] or {}).get("current"),
-            },
-        }
-        print(run.name, json.dumps(out[run.name]), flush=True)
-    (root / "r0-brackets.json").write_text(json.dumps(out, indent=1))
-    return 0
-
-
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     r0 = sub.add_parser("r0", help="noise table of finished repeated runs")
     r0.add_argument("root", type=Path)
     r0.add_argument("--out", type=Path, help="write r0.json and r0.csv here")
-    br = sub.add_parser("r0-brackets", help="bracket each run's finish from its archived autosaves")
-    br.add_argument("root", type=Path)
-    br.add_argument("--oracle-port", type=int, default=36300)
-    br.add_argument("--workdir", type=Path, required=True)
     args = ap.parse_args(argv)
-    if args.cmd == "r0-brackets":
-        return brackets_cli(args)
     if args.cmd == "r0":
         from factorio_bot.safepath import SCRATCH_ROOT, confined
 
