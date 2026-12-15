@@ -167,6 +167,17 @@ class NetBackend:
     def _count(self, item: str) -> int:
         return self.state.read_inventory().get(item, 0)
 
+    def _stable_count(self, item: str, tries: int = 10) -> int:
+        """The count once two looks 0.1 s apart agree (stacks may still be moving)."""
+        last = self._count(item)
+        for _ in range(tries):
+            self.sleep(POLL)
+            now = self._count(item)
+            if now == last:
+                return now
+            last = now
+        return last
+
     def _entities_near(self, x: float, y: float, radius: float):
         for attempt in range(1, OBSERVE_TRIES + 1):
             try:
@@ -177,9 +188,20 @@ class NetBackend:
                 self.sleep(0.2)
         return []
 
+    def _slot_of(self, item: str, timeout: float = 1.5) -> int | None:
+        """The slot holding `item`. A stack that was just moved (a cursor put back, a craft
+        landing) is in neither place for a moment (seen live: the leftover of a transfer),
+        so a miss is looked at again for a while before it counts."""
+        deadline = self.clock() + timeout
+        while True:
+            slot = self.state.slot_of(item)
+            if slot is not None or self.clock() >= deadline:
+                return slot
+            self.sleep(POLL / 2)
+
     def _pick_up(self, item: str) -> None:
         """Get the stack of `item` onto the cursor and prove it by memory."""
-        slot = self.state.slot_of(item)
+        slot = self._slot_of(item)
         if slot is None:
             raise BackendError(f"no {item} in a slot of the inventory ({self.state.read_slots()})")
         self.verbs.pick_up(item, slot, self.state.slot_extra_id(slot))
@@ -454,7 +476,7 @@ class NetBackend:
                 self._flush()
             finally:
                 self._clear_hand()
-            moved = have - self._count(item)
+            moved = have - self._stable_count(item)
             if moved <= 0:
                 break  # nothing went in: the entity is full or out of reach
         return f"moved {moved}/{want}x {item} into the entity at {(x, y)}"
