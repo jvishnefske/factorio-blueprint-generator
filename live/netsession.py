@@ -12,6 +12,7 @@ backend does is verified by read-back anyway.
 
 from __future__ import annotations
 
+import contextlib
 import time
 
 from live.netclient import JoinError, NetClient
@@ -71,10 +72,8 @@ class NetSession:
 
     def close(self) -> None:
         if self.client is not None:
-            try:
+            with contextlib.suppress(OSError, RuntimeError):  # the server may be gone already
                 self.client.leave()
-            except (OSError, RuntimeError):
-                pass  # the server may be gone already
             self.client = None
 
     # -- what the verbs need --------------------------------------------------------------
