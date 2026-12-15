@@ -107,6 +107,7 @@ class RealEnv:
             research=rig.research,
             entities_at=self._plates_at,
             tick0=rig.tick0,
+            sleep=getattr(rig, "sleep", time.sleep),
             exact_research=(rig.rcon.researched if rig.rcon is not None else None),
             tech_seconds=lambda tech: c.units[tech] * c.lab_unit_s / n_labs,
         )
