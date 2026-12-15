@@ -64,6 +64,7 @@ source = [
     "live.netproto_names",
     "live.netclient",
     "live.udpproxy",
+    "live.netverbs",
     "live.servermem",
 ]
 

@@ -504,6 +504,9 @@ ACTION_LAYOUTS: dict[int, tuple] = {
     ACTION["StartWalking"]: ("f64", "f64"),
     ACTION["BeginMiningTerrain"]: _I32x2,
     ACTION["ChangeHeadingRidingState"]: ("f64", "f64"),
+    ACTION["CursorTransfer"]: (_ITEM_LOC,),
+    ACTION["CursorSplit"]: (_ITEM_LOC,),
+    ACTION["Build"]: ("build",),
     ACTION["StackTransfer"]: (_ITEM_LOC, "u8"),
     ACTION["SendStackToTrash"]: (_ITEM_LOC, "u8"),
     ACTION["SendStacksToTrash"]: (_ITEM_LOC, "u8"),
@@ -600,7 +603,36 @@ def _write_item_loc(w: Writer, v: tuple) -> None:
     w.u8(last)
 
 
+def _read_build(r: Reader) -> tuple:
+    """ActionData::BuildParameters::save 0x20b92a0: i32 x, i32 y (tiles x 256), u8 direction,
+    u8 has_position2, [position2: u8 present, then 2 x i32 when present], u8, u8 flags.
+    Flag bit 7 announces BlueprintParameters, which the bot never sends."""
+    x, y, direction, has2 = r.i32(), r.i32(), r.u8(), r.u8()
+    pos2 = None
+    if has2 == 1 and r.u8() == 1:
+        pos2 = (r.i32(), r.i32())
+    mode, flags = r.u8(), r.u8()
+    if flags & 0x80:
+        raise ProtocolError("Build with BlueprintParameters is not supported")
+    return (x, y, direction, has2, pos2, mode, flags)
+
+
+def _write_build(w: Writer, v: tuple) -> None:
+    x, y, direction, has2, pos2, mode, flags = v
+    if flags & 0x80:
+        raise ProtocolError("Build with BlueprintParameters is not supported")
+    w.i32(x).i32(y).u8(direction).u8(has2)
+    if has2 == 1:
+        if pos2 is None:
+            w.u8(0)
+        else:
+            w.u8(1).i32(pos2[0]).i32(pos2[1])
+    w.u8(mode).u8(flags)
+
+
 def _read_field(r: Reader, kind: str):
+    if kind == "build":
+        return _read_build(r)
     if kind == _ITEM_LOC:
         return _read_item_loc(r)
     if kind == "recipe_quality":
@@ -610,7 +642,9 @@ def _read_field(r: Reader, kind: str):
 
 
 def _write_field(w: Writer, kind: str, v) -> None:
-    if kind == _ITEM_LOC:
+    if kind == "build":
+        _write_build(w, v)
+    elif kind == _ITEM_LOC:
         _write_item_loc(w, v)
     elif kind == "recipe_quality":
         w.u16(v[0])

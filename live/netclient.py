@@ -49,6 +49,13 @@ BLOCK_RETRY_S = 0.3
 #: Keep heartbeats small after a stall: the rest goes out in the next heartbeats.
 MAX_CLOSURES_PER_HEARTBEAT = 60
 MAX_SYNC_PER_HEARTBEAT = 32
+#: A stalled client is told about every tick the server ran without it, all at once when
+#: it wakes. A *skip storm* is different: skip notices that keep arriving in real time for
+#: this long mean the closure stream and the server's schedule have come apart (seen live
+#: after repeated stalls: the client confirms one skip per tick and never sends a closure
+#: again, until the server drops it). The only way out is to rejoin.
+SKIP_STORM_SECONDS = 3.0
+SKIP_STORM_MIN_NOTICES = 90
 
 
 class JoinError(RuntimeError):
@@ -118,6 +125,7 @@ class NetClient:
         self.sent_actions: list[tuple[int, P.InputAction]] = []
         self.disconnected_reason: str | None = None
         self.pending_skips = 0
+        self._skip_times: deque[float] = deque()
         self.trace: deque = deque(maxlen=400)
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
@@ -288,6 +296,7 @@ class NetClient:
             # expecting consecutive closures otherwise).
             self.stats.skipped_closures += 1
             self.pending_skips += 1
+            self._note_skip(time.monotonic())
             self._trace("skipped", s.data, s.peer)
         elif name == "ChangeLatency":
             # Latency (ticks our closures run ahead) changed. On an increase by n the
@@ -308,6 +317,22 @@ class NetClient:
             if s.peer == self.peer_id:
                 self.disconnected_reason = f"server dropped us (reason {s.data[0]})"
                 self.log(f"[net] {self.disconnected_reason}")
+
+    def _note_skip(self, now: float) -> None:
+        """Remember a skip notice; end the session if they keep coming (SKIP_STORM_*)."""
+        times = self._skip_times
+        times.append(now)
+        while times and now - times[0] > 2 * SKIP_STORM_SECONDS:
+            times.popleft()
+        if (
+            self.disconnected_reason is None
+            and len(times) >= SKIP_STORM_MIN_NOTICES
+            and now - times[0] >= SKIP_STORM_SECONDS
+        ):
+            self.disconnected_reason = (
+                f"skip storm: {len(times)} skip notices in {now - times[0]:.1f} s"
+            )
+            self.log(f"[net] {self.disconnected_reason}")
 
     def _trace(self, what: str, *data) -> None:
         self.trace.append((round(time.monotonic(), 3), what, *data))

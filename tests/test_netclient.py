@@ -375,3 +375,21 @@ def test_gap_in_server_heartbeats_is_requested_and_wraps():
     c._on_server_heartbeat(P.Heartbeat(True, 0xFFFFFFFF))
     c._on_server_heartbeat(P.Heartbeat(True, 0))
     assert c.server_seq_next == 3 and c.requests_out == [] and not c.server_pending
+
+
+def test_skip_storm_ends_the_session_but_a_stall_burst_does_not():
+    c = NetClient(("127.0.0.1", 9), "x", log=lambda *_: None)
+    c.sock.close()
+    # a stalled client is told about 700 skipped ticks all at once: not a storm
+    for _ in range(700):
+        c._note_skip(100.0)
+    assert c.disconnected_reason is None
+    # notices that keep arriving in real time for seconds are one
+    c2 = NetClient(("127.0.0.1", 9), "x", log=lambda *_: None)
+    c2.sock.close()
+    t = 200.0
+    while c2.disconnected_reason is None and t < 210.0:
+        c2._note_skip(t)
+        t += 1 / 60
+    assert c2.disconnected_reason and c2.disconnected_reason.startswith("skip storm")
+    assert 3.0 <= t - 200.0 < 3.5
