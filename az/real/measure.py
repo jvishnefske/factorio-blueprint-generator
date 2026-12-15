@@ -201,6 +201,18 @@ def extrapolate_finish(prev2: dict | None, prev: dict | None, bracket: tuple) ->
     return est if bracket[0] <= est <= bracket[1] else None
 
 
+def finish_ticks(brackets: dict) -> dict[str, float]:
+    """Run -> tick the last technology finished, counted from the first control tick, for the
+    runs whose bracket could be refined by extrapolating the technology's progress."""
+    out = {}
+    for run, info in brackets.items():
+        br = info.get("bracket") or {}
+        est = br.get("finish_tick_estimate")
+        if est is not None:
+            out[run] = float(est) - float(info["control_tick"])
+    return out
+
+
 def write_csv(path: Path, rows: list[dict]) -> None:
     if not rows:
         return
@@ -223,6 +235,14 @@ def main(argv: list[str] | None = None) -> int:
         root = confined(args.root, SCRATCH_ROOT)
         runs = sorted(p for p in root.glob("run[0-9]*") if (p / "report.json").exists())
         table = r0_table(runs)
+        bpath = root / "r0-brackets.json"
+        if bpath.exists():
+            fin = finish_ticks(json.loads(bpath.read_text()))
+            if fin:
+                table["finish"] = {
+                    "per_run_ticks": fin,
+                    **summarize_ticks("finish_since_control", list(fin.values())),
+                }
         print(json.dumps({k: v for k, v in table.items() if k != "rows"}, indent=1, default=str))
         if args.out:
             out = confined(args.out, SCRATCH_ROOT)
