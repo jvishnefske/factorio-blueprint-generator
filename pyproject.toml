@@ -98,6 +98,10 @@ source = [
     "az.selfplay",
     "az.validate",
     "az.curve",
+    "az.real.stats",
+    "az.real.ledger",
+    "az.real.rcon",
+    "az.real.pool",
     # Not listed: az.model, az.train, az.loop (they import torch, which the default CI
     # job does not install). The az-torch job in ci.yml runs them with their own floor.
 ]
