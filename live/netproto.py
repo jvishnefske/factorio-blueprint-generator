@@ -1039,6 +1039,75 @@ def decode(data: bytes) -> Datagram:
     return Datagram(h, body)
 
 
+def decode_message(h: Header, payload: bytes) -> Datagram:
+    """A whole message from its header and body bytes (also a reassembled one)."""
+    r = Reader(payload)
+    if h.type in (C2S_HEARTBEAT, S2C_HEARTBEAT):
+        body: object = Heartbeat.read(r, h.type == S2C_HEARTBEAT)
+    elif h.type in _BODIES:
+        body = _BODIES[h.type].read(r)
+    else:
+        body = r.rest()
+    if r.remaining:
+        raise ProtocolError(f"{h.type_name}: {r.remaining} trailing bytes")
+    return Datagram(h, body)
+
+
+class Reassembler:
+    """Puts the fragments of a split message back together.
+
+    A message that does not fit one datagram (a server heartbeat whose closure carries many
+    actions: seen live with 72 in one tick, 508 + 250 bytes) travels as numbered fragments
+    that share a message id; the last one has the ``last_fragment`` bit. Before this existed
+    the client dropped them silently, the heartbeat never arrived, the server kept sending
+    it again inside every later heartbeat, and the session stalled until the server dropped
+    it. Fragments of up to `keep` messages are held; older incomplete ones are forgotten."""
+
+    def __init__(self, keep: int = 64):
+        self.keep = keep
+        self._parts: dict[int, dict[int, bytes]] = {}
+        self._last: dict[int, int] = {}
+        self._first_header: dict[int, Header] = {}
+        self.completed = 0
+        self.dropped = 0
+
+    def add(self, d: Datagram) -> Datagram | None:
+        """Feed one datagram (as `decode` returns it). A whole message comes back as is, a
+        fragment comes back as the whole message once its last piece is here, else None."""
+        h = d.header
+        if not h.fragmented or not isinstance(d.body, (bytes, bytearray)):
+            return d
+        mid = h.msg_id if h.msg_id is not None else -1
+        self._parts.setdefault(mid, {})[h.fragment_id or 0] = bytes(d.body)
+        if h.last_fragment:
+            self._last[mid] = h.fragment_id or 0
+        if (h.fragment_id or 0) == 0:
+            self._first_header[mid] = h
+        out = None
+        last = self._last.get(mid)
+        if last is not None and len(self._parts[mid]) == last + 1 and mid in self._first_header:
+            parts = self._parts[mid]
+            first = self._first_header[mid]
+            payload = b"".join(parts[i] for i in range(last + 1))
+            self._forget(mid)
+            out = decode_message(
+                Header(
+                    first.type, False, False, first.random_bit, first.msg_id, None, first.confirms
+                ),
+                payload,
+            )
+            self.completed += 1
+        while len(self._parts) > self.keep:
+            self._forget(next(iter(self._parts)))
+            self.dropped += 1
+        return out
+
+    def _forget(self, mid: int) -> None:
+        self._parts.pop(mid, None)
+        self._last.pop(mid, None)
+        self._first_header.pop(mid, None)
+
+
 def encode(d: Datagram) -> bytes:
     w = Writer()
     w.raw(encode_header(d.header))

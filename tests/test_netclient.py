@@ -51,7 +51,32 @@ class StubServer:
         self.running = True
         self.in_game = False
         self.start_tick = None
+        self.fragment_tick = None
+        self.msg_id = 100
+        self.fragmented_sent = 0
         self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def send_fragmented(self, hb, pieces: int = 2):
+        """The heartbeat as the server sends one too big for a datagram (live: 72 actions in
+        one tick came as 508 + 250 bytes): fragments of one message id, the last marked."""
+        hb.closures[0].actions += [
+            P.InputAction(P.ACTION["SelectedEntityChanged"], 0, (i * 256, 0)) for i in range(72)
+        ]
+        whole = P.encode(P.Datagram(P.Header(P.S2C_HEARTBEAT), hb))
+        payload = whole[1:]  # one header byte for a heartbeat
+        cut = len(payload) // pieces
+        self.msg_id += 1
+        for i in range(pieces):
+            part = payload[i * cut :] if i == pieces - 1 else payload[i * cut : (i + 1) * cut]
+            h = P.Header(
+                P.S2C_HEARTBEAT,
+                fragmented=True,
+                last_fragment=i == pieces - 1,
+                msg_id=self.msg_id,
+                fragment_id=i,
+            )
+            self.sock.sendto(P.encode_header(h) + part, self.client)
+        self.fragmented_sent += 1
 
     def send(self, header, body):
         self.sock.sendto(P.encode(P.Datagram(header, body)), self.client)
@@ -156,7 +181,10 @@ class StubServer:
                 )
                 hb.sync_actions, self.sync_queue = self.sync_queue, []
                 hb.requests, self.request_queue = self.request_queue, []
-                self.send(P.Header(P.S2C_HEARTBEAT), hb)
+                if self.fragment_tick is not None and self.tick == self.fragment_tick:
+                    self.send_fragmented(hb)
+                else:
+                    self.send(P.Header(P.S2C_HEARTBEAT), hb)
                 self.seq += 1
                 self.tick += 1
 
@@ -423,4 +451,22 @@ def test_echo_counter_ignores_actions_the_server_writes_for_us(stub):
     hb = P.Heartbeat(True, 5, [P.TickClosure(77, [*server_made, own])])
     c._process(hb)
     assert c.stats.actions_echoed == 1 and c.stats.last_echo_tick == 77
+    c.leave()
+
+
+def test_a_heartbeat_split_over_several_datagrams_is_put_back_together(stub):
+    """Live (r18-m5, and reproduced with 72 actions in one closure): the server splits a
+    heartbeat bigger than a datagram into fragments. The client used to drop them, never
+    advanced its sequence, kept asking for the same heartbeat, and the server dropped it."""
+    c = NetClient(stub.addr, "stubbot", log=lambda *_: None)
+    c.join(timeout=10)
+    c.run_for(0.2)
+    stub.fragment_tick = stub.tick + 20
+    c.run_for(0.6)
+    assert stub.fragmented_sent == 1
+    assert c.reassembler.completed == 1
+    assert not c.server_pending and not c.requests_out
+    assert c.last_server_tick >= stub.fragment_tick + 20  # it kept up after the big one
+    seen = [a for _t, _p, n, a in c.stats.echoed_actions if n == "SelectedEntityChanged"]
+    assert len(seen) == 72
     c.leave()
