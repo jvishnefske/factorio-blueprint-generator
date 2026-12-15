@@ -22,7 +22,12 @@ import sys
 import time
 from pathlib import Path
 
-from az.real.measure import first_control_tick, first_researched, load_journal
+from az.real.measure import (
+    extrapolate_finish,
+    first_control_tick,
+    first_researched,
+    load_journal,
+)
 from az.real.rig import GameRig, RigConfig
 from factorio_bot.safepath import SCRATCH_ROOT, confined
 
@@ -131,7 +136,7 @@ def brackets_cli(args) -> int:
     work.mkdir(parents=True, exist_ok=True)
     oracle.PORT = args.oracle_port
     out = {}
-    for run in sorted(root.glob("run[0-9]*")):
+    for run in sorted(p for p in root.glob("run[0-9]*") if p.is_dir()):
         saves = sorted((run / "autosaves").glob("*.zip"))
         got = first_researched(
             saves,
@@ -139,16 +144,19 @@ def brackets_cli(args) -> int:
             lambda p: oracle.dump_progress(p, work),
         )
         jr = load_journal(run / "journal.jsonl")
+        fin = None
+        if got is not None:
+            fin = extrapolate_finish(got.get("prev2"), got.get("prev"), (got["lo"] or 0, got["hi"]))
+        bracket = None
+        if got is not None:
+            bracket = {k: got[k] for k in ("lo", "hi")}
+            bracket["prev_progress"] = (got["prev"] or {}).get("progress")
+            bracket["prev_current"] = (got["prev"] or {}).get("current")
+            bracket["finish_tick_estimate"] = fin
         out[run.name] = {
             "control_tick": first_control_tick(jr),
             "saves": len(saves),
-            "bracket": None
-            if got is None
-            else {k: got[k] for k in ("lo", "hi")}
-            | {
-                "prev_progress": (got["prev"] or {}).get("progress"),
-                "prev_current": (got["prev"] or {}).get("current"),
-            },
+            "bracket": bracket,
         }
         print(run.name, json.dumps(out[run.name]), flush=True)
     (root / "r0-brackets.json").write_text(json.dumps(out, indent=1))

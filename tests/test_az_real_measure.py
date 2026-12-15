@@ -133,3 +133,23 @@ def test_first_researched_edges():
     assert me.first_researched(["x"], {"b"}, dump_yes) is None
     first = me.first_researched(["x", "y"], {"a"}, dump_yes)
     assert first["lo"] is None and first["hi"] == 10 and first["prev"] is None
+
+
+def test_extrapolate_finish_from_two_readings():
+    a = {"ticks": 1000, "progress": 0.5, "current": "t"}
+    b = {"ticks": 1600, "progress": 0.8, "current": "t"}
+    assert me.extrapolate_finish(a, b, (1600, 3000)) == pytest.approx(2000.0)
+    assert me.extrapolate_finish(a, b, (1600, 1900)) is None  # outside the bracket
+    assert me.extrapolate_finish(None, b, (0, 9)) is None
+    assert me.extrapolate_finish(a, {**b, "current": "other"}, (0, 9999)) is None
+    assert me.extrapolate_finish(a, {**b, "progress": 0.5}, (0, 9999)) is None
+    assert me.extrapolate_finish(a, {**b, "progress": 1.0}, (0, 9999)) is None
+
+
+def test_first_researched_also_returns_the_reading_before_the_previous():
+    def dump(p):
+        n = int(p)
+        return {"researched": ["a"] if n >= 4 else [], "ticks": n * 100, "progress": n / 10}
+
+    got = me.first_researched([str(i) for i in range(6)], {"a"}, dump)
+    assert got["prev"]["ticks"] == 300 and got["prev2"]["ticks"] == 200

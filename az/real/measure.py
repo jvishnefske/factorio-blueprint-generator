@@ -174,13 +174,31 @@ def first_researched(saves: list[Path], techs: set[str], dump) -> dict | None:
     if hi == len(saves):
         return None
     prev = dump(saves[lo]) if lo >= 0 else None
+    prev2 = dump(saves[lo - 1]) if lo >= 1 else None
     hi_dump = hi_dump or dump(saves[hi])
     return {
         "lo": prev["ticks"] if prev else None,
         "hi": hi_dump["ticks"],
         "prev": prev,
+        "prev2": prev2,
         "hi_dump": hi_dump,
     }
+
+
+def extrapolate_finish(prev2: dict | None, prev: dict | None, bracket: tuple) -> float | None:
+    """The tick the running technology finished, from two earlier readings of its progress.
+
+    Both readings must be of the same technology, the later one still short of done; the
+    progress is linear in time while the labs are fed (a constant lab count), so the line
+    through them reaches 1.0 at the finish. None when it does not fall inside `bracket`."""
+    if not prev or not prev2 or prev.get("current") != prev2.get("current"):
+        return None
+    dt = prev["ticks"] - prev2["ticks"]
+    dp = prev["progress"] - prev2["progress"]
+    if dt <= 0 or dp <= 0 or prev["progress"] >= 1.0:
+        return None
+    est = prev["ticks"] + (1.0 - prev["progress"]) * dt / dp
+    return est if bracket[0] <= est <= bracket[1] else None
 
 
 def write_csv(path: Path, rows: list[dict]) -> None:
