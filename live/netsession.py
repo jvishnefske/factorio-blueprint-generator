@@ -125,17 +125,27 @@ class NetSession:
         return False
 
     def flush(self, timeout: float = 10.0) -> bool:
-        """Wait until everything queued has gone out and the server has run past it, so a
-        read of its memory shows the effect. False on timeout or a drop."""
+        """Wait until everything queued has gone out, the server has echoed every action back
+        and has run past the last of them, so a read of its memory shows the effect.
+
+        The echo matters: a closure that lands on a tick the server skipped is dropped without
+        a word (after a stall: live, a pick-up that never happened, found by the read-back),
+        and only an echo says an action was taken. False on timeout or a drop."""
         deadline = self.clock() + timeout
         c = self.client
         while c is not None and (c.pending_actions or c.scheduled):
             if self.clock() > deadline or c.disconnected_reason is not None:
                 return False
             self.sleep(0.005)
-        if c is None or not c.sent_actions:
-            return c is not None
+        if c is None:
+            return False
+        while c.stats.actions_echoed < c.stats.actions_sent:
+            if self.clock() > deadline or c.disconnected_reason is not None:
+                return False
+            self.sleep(0.005)
+        if not c.stats.actions_sent:
+            return True
         # The server sends us each tick's closure `latency` ticks before it runs it, so the
         # newest tick we have seen is that far ahead of the one its memory shows.
-        horizon = c.sent_actions[-1][0] + c.latency + EFFECT_TICKS
+        horizon = c.stats.last_echo_tick + c.latency + EFFECT_TICKS
         return self.wait_tick(horizon, max(0.1, deadline - self.clock()))

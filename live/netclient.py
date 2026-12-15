@@ -76,6 +76,11 @@ class Stats:
     crc_actions_seen: int = 0
     closures_sent: int = 0
     echoed_actions: list = field(default_factory=list)
+    #: Actions we put into closures, and how many of them the server has echoed back (an
+    #: action in a closure the server skipped or dropped is never echoed: it did not happen).
+    actions_sent: int = 0
+    actions_echoed: int = 0
+    last_echo_tick: int = 0
     states: list = field(default_factory=list)
 
 
@@ -265,6 +270,9 @@ class NetClient:
                     self.stats.crc_actions_seen += 1
                 elif a.player != P.SERVER_PLAYER:
                     self.stats.echoed_actions.append((c.tick, a.player, a.name, a.data))
+                    if a.name not in ("PlayerJoinGame", "PlayerLeaveGame"):
+                        self.stats.actions_echoed += 1
+                        self.stats.last_echo_tick = c.tick
         for s in hb.sync_actions:
             self._on_sync(s)
 
@@ -358,6 +366,7 @@ class NetClient:
                 if self.pending_actions or due:
                     tc.actions = sorted([*self.pending_actions, *due], key=lambda a: a.player)
                     self.sent_actions.extend((tc.tick, a) for a in tc.actions)
+                    self.stats.actions_sent += len(tc.actions)
                     self.pending_actions = []
                 hb.closures.append(tc)
                 self.next_closure_tick += 1
