@@ -844,3 +844,24 @@ and the two 50-plate waits could overlap with hand mining for M3; a second lab w
 the 350 s of research by about half; research confirmation still waits for an autosave
 (about two minutes) - the lab's pack count in memory is a faster "research is running"
 signal.
+
+## Video retention by disk pressure (replaces "newest 5")
+
+Owner's request: "increase video storage to delete only when the harddrive is near full."
+
+- `live/video.py`: `VIDEO_KEEP_RUNS` is gone. `VIDEO_PRUNE_ABOVE = 0.90` (used fraction of the
+  filesystem holding the video root, df's definition `used/(used+avail)`; prune only above it) and
+  `VIDEO_PRUNE_TARGET = 0.85` (delete oldest-first until at or below). Oldest = mtime, name
+  breaking a tie. Never deleted: the newest run, the run being written, and a `keep` set
+  (best/milestone runs; `--keep RUN` on the CLI). If those alone cannot reach the target the plan
+  stops short and the log says "nothing is deletable". Space freed per run is its allocated
+  blocks (`dir_bytes`), so the plan is pure (`prune_plan(runs, used, free, ...)`) and the
+  filesystem is read once (`prune(..., usage=shutil.disk_usage)`).
+- Overrides: `FBOT_VIDEO_PRUNE_ABOVE` / `FBOT_VIDEO_PRUNE_TARGET` (env), `--above` / `--target`.
+  Needs `0 < target <= above <= 1`; `--above 1` disables pruning.
+- CLI: `python -m live.video prune [--dry-run] [--keep RUN]...` (root: `FBOT_VIDEOS`, default
+  `~/Videos/factorio-speedrun`); `capture` is unchanged. `finish()` still calls `prune()` after the
+  report copy, with its own run protected.
+- **Heads-up**: if the disk is already above 90% when a run finishes, the new default starts
+  deleting then. Run `python -m live.video prune --dry-run` first to see the list; set
+  `FBOT_VIDEO_PRUNE_ABOVE=1` to switch it off until you have copied out what you want.

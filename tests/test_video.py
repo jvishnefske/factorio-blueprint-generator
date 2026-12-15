@@ -164,69 +164,185 @@ def test_frame_source_refuses_a_screen_it_cannot_encode(tmp_path):
 # -- retention --------------------------------------------------------------------
 
 
-def run(name, mtime):
-    return {"name": name, "mtime": mtime}
+def run(name, mtime, size=100):
+    return {"name": name, "mtime": mtime, "bytes": size}
 
 
-def test_prune_plan_keeps_the_newest_five_and_deletes_the_rest():
-    runs = [run(f"run-{i}", i) for i in range(1, 7)]  # six runs, run-1 the oldest
-    assert video.prune_plan(runs) == ["run-1"]
-    assert video.VIDEO_KEEP_RUNS == 5
-    assert video.prune_plan(runs[:5]) == []  # five or fewer: nothing to do
-    assert video.prune_plan([]) == []
-    ten = [run(f"run-{i:02d}", i) for i in range(10)]
-    assert video.prune_plan(ten) == [f"run-{i:02d}" for i in range(5)]
+class Usage:
+    """A fake shutil.disk_usage result (total = used + free; free = available)."""
+
+    def __init__(self, used, free):
+        self.used, self.free, self.total = used, free, used + free
 
 
-def test_prune_plan_goes_by_mtime_then_name_not_by_how_far_a_run_got():
-    # the oldest run is the only one that ever reached anything: it still goes
-    runs = [run("run-a", 1), run("run-b", 9), run("run-c", 8), run("run-d", 7)]
-    runs += [run("run-e", 6), run("run-f", 5), run("run-g", 5)]
-    assert video.prune_plan(runs) == ["run-a", "run-f"]  # a tie on mtime: the later name is newer
+def at(fraction, total=1000):
+    return Usage(round(total * fraction), total - round(total * fraction))
 
 
-def test_prune_plan_keep_protects_a_run_outside_the_newest_five():
+def plan(runs, fraction, **kw):
+    u = at(fraction)
+    return video.prune_plan(runs, u.used, u.free, **kw)
+
+
+def test_defaults_are_ninety_prune_eighty_five_target():
+    assert (video.VIDEO_PRUNE_ABOVE, video.VIDEO_PRUNE_TARGET) == (0.90, 0.85)
+
+
+def test_below_the_threshold_nothing_is_deleted():
     runs = [run(f"run-{i}", i) for i in range(1, 8)]
-    assert video.prune_plan(runs, keep={"run-1"}) == ["run-2", "run-3"]  # run-1 holds a slot
-    assert video.prune_plan(runs, keep={"run-7"}) == ["run-1", "run-2"]  # already newest: free
-    assert video.prune_plan(runs, keep={"not-there"}) == ["run-1", "run-2"]
-    # protecting more than the limit keeps them all and nothing else
-    assert video.prune_plan(runs, keep_runs=1, keep={"run-1", "run-2"}) == [
-        f"run-{i}" for i in range(3, 8)
-    ]
+    assert plan(runs, 0.50) == []
+    assert plan(runs, 0.90) == []  # exactly at the threshold is not above it
 
 
-def test_prune_removes_all_but_the_newest_five_directories(tmp_path):
-    logs = []
-    for i in range(1, 8):
-        d = tmp_path / f"run-{i}"
+def test_above_the_threshold_deletes_oldest_first_only_until_the_target():
+    runs = [run(f"run-{i}", i, 20) for i in range(1, 8)]  # 20 bytes of 1000 each = 2%
+    # 95% used, target 85%: 10% = 100 bytes = five runs, oldest first
+    assert plan(runs, 0.95) == ["run-1", "run-2", "run-3", "run-4", "run-5"]
+    # 91% used: 6% = 60 bytes to free -> three runs
+    assert plan(runs, 0.91) == ["run-1", "run-2", "run-3"]
+    # a custom target
+    assert plan(runs, 0.95, target=0.93) == ["run-1"]
+
+
+def test_the_newest_run_and_the_keep_set_survive_even_when_the_target_is_out_of_reach():
+    runs = [run(f"run-{i}", i, 20) for i in range(1, 5)]
+    assert plan(runs, 0.99) == ["run-1", "run-2", "run-3"]  # run-4 is the newest: kept
+    assert plan(runs, 0.99, keep={"run-2"}) == ["run-1", "run-3"]
+    assert plan(runs, 0.99, keep={"run-1", "run-2", "run-3", "nope"}) == []
+    assert plan([run("only", 1, 900)], 0.99) == []
+
+
+def test_order_is_mtime_then_name_not_size():
+    runs = [run("run-a", 1, 5), run("run-b", 9, 500), run("run-c", 5, 5), run("run-d", 5, 5)]
+    assert plan(runs, 0.99, target=0.97) == ["run-a", "run-c", "run-d"]
+    # an equal mtime: the later name is the newer, so run-d is protected, not run-c
+    assert plan([run("run-c", 5), run("run-d", 5)], 0.99) == ["run-c"]
+
+
+def test_empty_run_list_and_empty_filesystem():
+    assert plan([], 0.99) == []
+    assert video.prune_plan([run("a", 1)], 0, 0) == []
+    assert video.used_fraction(0, 0) == 0.0
+    assert video.used_fraction(90, 10) == 0.9
+
+
+def test_thresholds_argument_beats_environment_beats_default():
+    assert video.prune_thresholds(env={}) == (0.90, 0.85)
+    env = {"FBOT_VIDEO_PRUNE_ABOVE": "0.8", "FBOT_VIDEO_PRUNE_TARGET": "0.7"}
+    assert video.prune_thresholds(env=env) == (0.8, 0.7)
+    assert video.prune_thresholds(0.95, None, env=env) == (0.95, 0.7)
+    assert video.prune_thresholds(None, 0.5, env=env) == (0.8, 0.5)
+    assert video.prune_thresholds(env={"FBOT_VIDEO_PRUNE_ABOVE": "junk"}) == (0.90, 0.85)
+    assert video.prune_thresholds(env={"FBOT_VIDEO_PRUNE_TARGET": "x"}) == (0.90, 0.85)
+    assert video.prune_thresholds(1.0, 1.0, env={}) == (1.0, 1.0)
+
+
+@pytest.mark.parametrize("above, target", [(0.5, 0.6), (0.9, 0.0), (1.5, 0.5), (float("nan"), 0.5)])
+def test_bad_thresholds_are_rejected(above, target):
+    with pytest.raises(ValueError, match="target <= above"):
+        video.prune_thresholds(above, target, env={})
+
+
+def make_runs(root, n, size=1024 * 1024):
+    for i in range(1, n + 1):
+        d = root / f"run-{i}"
         d.mkdir()
-        (d / "run.mp4").write_bytes(b"x" * 10)
+        (d / "run.mp4").write_bytes(b"x" * size)
         os.utime(d, (1000 + i, 1000 + i))
-    (tmp_path / "stray.txt").write_text("not a run directory")
-    doomed = video.prune(tmp_path, keep={"run-1"}, log=logs.append)
-    assert doomed == ["run-2", "run-3"]
-    assert sorted(p.name for p in tmp_path.iterdir()) == [
-        "run-1", "run-4", "run-5", "run-6", "run-7", "stray.txt",
-    ]  # fmt: skip
-    assert any("run-2" in line for line in logs)
-    assert video.prune(tmp_path, log=logs.append) == []  # five left: a second pass is a no-op
-    assert video.prune(tmp_path, keep_runs=4, log=logs.append) == ["run-1"]  # the oldest goes
-    assert video.prune(tmp_path / "missing", log=logs.append) == []  # never raises
+    (root / "stray.txt").write_text("not a run directory")
+
+
+def test_dir_bytes_counts_allocated_space_and_ignores_a_vanishing_file(tmp_path, monkeypatch):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "a").write_bytes(b"x" * 10_000)
+    assert video.dir_bytes(tmp_path) >= 10_000
+    real = os.lstat
+    monkeypatch.setattr(video.os, "lstat", lambda p: (_ for _ in ()).throw(FileNotFoundError(p)))
+    assert video.dir_bytes(tmp_path) == 0
+    monkeypatch.setattr(video.os, "lstat", real)
+
+
+def test_prune_on_disk_deletes_oldest_first_until_the_target(tmp_path):
+    make_runs(tmp_path, 7)
+    each = video.dir_bytes(tmp_path / "run-1")
+    total = 100 * each
+    logs = []
+    # 93% used; target 85% = 8 runs' worth of space = more than seven runs hold
+    u = Usage(93 * each, total - 93 * each)
+    doomed = video.prune(tmp_path, keep={"run-1"}, log=logs.append, usage=lambda _p: u)
+    assert doomed == ["run-2", "run-3", "run-4", "run-5", "run-6"]  # run-7 newest, run-1 kept
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["run-1", "run-7", "stray.txt"]
+    assert any("run-2" in line and "deleted" in line for line in logs)
+    # a second pass with the same (now stale) numbers has only protected runs left
+    assert video.prune(tmp_path, keep={"run-1"}, log=logs.append, usage=lambda _p: u) == []
+    assert any("nothing is deletable" in line for line in logs)
+
+
+def test_prune_stops_as_soon_as_the_target_is_met(tmp_path):
+    make_runs(tmp_path, 7)
+    each = video.dir_bytes(tmp_path / "run-1")
+    total = 100 * each
+    u = Usage(91 * each + each // 2, total)  # 91.5% used: 6.5 runs' worth over the target
+    u.free = total - u.used
+    doomed = video.prune(tmp_path, log=lambda *_: None, usage=lambda _p: u)
+    assert doomed == ["run-1", "run-2", "run-3", "run-4", "run-5", "run-6"][:6]
+    assert (tmp_path / "run-7").exists()
+
+
+def test_prune_below_the_threshold_and_dry_run(tmp_path):
+    make_runs(tmp_path, 4)
+    each = video.dir_bytes(tmp_path / "run-1")
+    low, high = Usage(50, 50), Usage(99 * each, each)
+    assert video.prune(tmp_path, usage=lambda _p: low, log=lambda *_: None) == []
+    logs = []
+    doomed = video.prune(tmp_path, dry_run=True, usage=lambda _p: high, log=logs.append)
+    assert doomed == ["run-1", "run-2", "run-3"]
+    assert len([p for p in tmp_path.iterdir() if p.is_dir()]) == 4  # dry run deleted nothing
+    assert sum("would delete" in line for line in logs) == 3
+
+
+def test_prune_uses_the_real_disk_usage_by_default_and_never_raises(tmp_path):
+    make_runs(tmp_path, 3)
+    logs = []
+    assert video.prune(tmp_path, above=1.0, target=1.0, log=logs.append) == []  # never above 100%
+    assert len(list(tmp_path.glob("run-*"))) == 3
+    # above=target=0 is not allowed: a bad threshold is logged, nothing deleted
+    assert video.prune(tmp_path, above=0.0, target=0.0, log=logs.append) == []
+    assert any("could not prune" in line for line in logs)
+    assert video.prune(tmp_path / "missing", log=logs.append) == []
+    # a threshold of "anything is too full" really deletes on the real filesystem
+    assert video.prune(tmp_path, above=1e-9, target=1e-9, log=logs.append) == ["run-1", "run-2"]
+    assert [p.name for p in tmp_path.glob("run-*")] == ["run-3"]
 
 
 def test_prune_logs_a_directory_it_cannot_delete(tmp_path, monkeypatch):
-    for i in range(6):
-        (tmp_path / f"run-{i}").mkdir()
-        os.utime(tmp_path / f"run-{i}", (1000 + i, 1000 + i))
+    make_runs(tmp_path, 3)
     logs = []
 
     def boom(path):
         raise OSError("busy")
 
     monkeypatch.setattr(video.shutil, "rmtree", boom)
-    assert video.prune(tmp_path, log=logs.append) == []
+    each = video.dir_bytes(tmp_path / "run-1")
+    u = Usage(99 * each, each)
+    assert video.prune(tmp_path, usage=lambda _p: u, log=logs.append) == []
     assert any("could not prune" in line for line in logs)
+
+
+def test_the_prune_command_dry_run_and_real(tmp_path, monkeypatch, capsys):
+    make_runs(tmp_path, 3)
+    monkeypatch.setenv("FBOT_VIDEOS", str(tmp_path))
+    args = ["prune", "--above", "0.000001", "--target", "0.000001"]
+    assert video.main([*args, "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "would delete the recording of run-1" in out and "would delete 2 run(s)" in out
+    assert len(list(tmp_path.glob("run-*"))) == 3
+    assert video.main([*args, "--keep", "run-2"]) == 0
+    assert "deleted 1 run(s)" in capsys.readouterr().out
+    assert [p.name for p in sorted(tmp_path.glob("run-*"))] == ["run-2", "run-3"]
+    with pytest.raises(SystemExit):
+        video.main(["prune", "--above", "0.5", "--target", "0.9"])
+    assert "target <= above" in capsys.readouterr().err
 
 
 # -- the recorder object ------------------------------------------------------------
@@ -501,21 +617,37 @@ def test_stop_and_finish_leave_one_seekable_video_and_the_report(tmp_path):
     assert not any("timelapse" in line for line in logs)
 
 
-def test_finish_runs_the_rolling_retention_but_never_deletes_its_own_run(tmp_path, monkeypatch):
+def test_finish_prunes_under_disk_pressure_but_never_deletes_its_own_run(tmp_path, monkeypatch):
     monkeypatch.setattr(video, "probe", lambda p: {"ok": False, "path": str(p), "error": "stub"})
     rec, logs, _, _ = recorder(tmp_path)
     videos = tmp_path / "videos"
     for i in range(1, 8):  # seven earlier runs, all newer on disk than this one
         d = videos / f"run-2026120{i}-000000"
         d.mkdir(parents=True, exist_ok=True)
+        (d / "run.mp4").write_bytes(b"x" * 8192)
         os.utime(d, (2_000_000_000 + i, 2_000_000_000 + i))
     rec.start()
     os.utime(rec.dir, (1000, 1000))  # this run looks oldest, but it is the one being written
+    each = video.dir_bytes(videos / "run-20261201-000000")
+    monkeypatch.setattr(video.shutil, "disk_usage", lambda _p: Usage(99 * each, 1 * each))
     rec.finish(None)
     left = sorted(p.name for p in videos.iterdir())
-    assert rec.run_id in left and len(left) == video.VIDEO_KEEP_RUNS
-    assert left == [f"run-2026120{i}-000000" for i in range(4, 8)] + [rec.run_id]
-    assert sum("deleted the recording" in line for line in logs) == 3
+    assert rec.run_id in left and "run-20261207-000000" in left  # own run + the newest
+    assert left == ["run-20261207-000000", rec.run_id]
+    assert sum("deleted the recording" in line for line in logs) == 6
+
+
+def test_finish_keeps_every_run_while_the_disk_has_room(tmp_path, monkeypatch):
+    monkeypatch.setattr(video, "probe", lambda p: {"ok": False, "path": str(p), "error": "stub"})
+    rec, logs, _, _ = recorder(tmp_path)
+    videos = tmp_path / "videos"
+    for i in range(1, 12):
+        (videos / f"run-2026120{i:02d}-000000").mkdir(parents=True, exist_ok=True)
+    rec.start()
+    monkeypatch.setattr(video.shutil, "disk_usage", lambda _p: Usage(40, 60))
+    rec.finish(None)
+    assert len(list(videos.iterdir())) == 12
+    assert not any("deleted the recording" in line for line in logs)
 
 
 def test_the_capture_module_is_runnable_as_a_command(tmp_path, monkeypatch):

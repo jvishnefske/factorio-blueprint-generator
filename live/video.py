@@ -23,7 +23,9 @@ What a run leaves under ``~/Videos/factorio-speedrun/<run-id>/``:
 - ``report.json`` - a copy of the run report.
 
 That is the only *recorded* video format: one real-time encode, no second pass
-after the run. Only the newest ``VIDEO_KEEP_RUNS`` run directories are kept.
+after the run. Every run is kept until the disk holding the video root is
+nearly full (``VIDEO_PRUNE_ABOVE``); then the oldest go until it is back under
+``VIDEO_PRUNE_TARGET`` (never the run in progress, a ``keep`` run or the newest).
 
 Alongside it the same frames feed a live, view-only HLS stream (live/stream.py)
 for a phone: a second real-time tap, scratch files in the run's own directory
@@ -60,7 +62,12 @@ FONT = (
 )
 FPS = 10
 MAXRATE_KBPS = 1000  # 1 Mbit/s * 3600 s = 450 MB: an hour stays under ~500 MB
-VIDEO_KEEP_RUNS = 5  # rolling retention: this many run directories, the newest
+#: Disk-pressure retention: nothing is deleted until the filesystem holding the video
+#: root is more than this fraction used; then the oldest runs go until it is at or
+#: below VIDEO_PRUNE_TARGET. Overridable: FBOT_VIDEO_PRUNE_ABOVE / FBOT_VIDEO_PRUNE_TARGET
+#: or `python -m live.video prune --above X --target Y`.
+VIDEO_PRUNE_ABOVE = 0.90
+VIDEO_PRUNE_TARGET = 0.85
 MILESTONES = ("M1", "M2", "M3", "M5", "M6", "M7", "M8", "M4", "M9", "M10")
 #: The project's cache tree (run directories live under it by default).
 CACHE_ROOT = Path.home() / ".cache" / "factorio-bot"
@@ -280,42 +287,109 @@ def probe(path: Path | str) -> dict:
 # -- retention -----------------------------------------------------------------
 
 
-def prune_plan(
-    runs: list[dict], keep_runs: int = VIDEO_KEEP_RUNS, keep: set[str] = frozenset()
-) -> list[str]:
-    """Which run directories to delete so only the newest `keep_runs` remain.
+def prune_thresholds(
+    above: float | None = None, target: float | None = None, env: dict | None = None
+) -> tuple[float, float]:
+    """The (above, target) used-fraction pair: argument, else environment, else default.
 
-    `runs` are dicts with ``name`` and ``mtime``; newest means latest mtime, the
-    name (run-<stamp>, which sorts by time) breaking a tie. Nothing else
-    protects a run - not how far it got, not its size - except `keep` (the run
-    being written): those stay and take up some of the `keep_runs` slots, so
-    the directory holds `keep_runs` runs, or more only if `keep` alone does.
+    Raises ValueError unless ``0 < target <= above <= 1`` (``above=1`` never prunes).
     """
-    protected = {r["name"] for r in runs if r["name"] in keep}
-    slots = max(0, keep_runs - len(protected))
-    newest_first = sorted(
-        (r for r in runs if r["name"] not in protected),
-        key=lambda r: (r["mtime"], r["name"]),
-        reverse=True,
-    )
-    return sorted(r["name"] for r in newest_first[slots:])
+    env = os.environ if env is None else env
+    try:
+        a = float(above if above is not None else env.get("FBOT_VIDEO_PRUNE_ABOVE", ""))
+    except ValueError:
+        a = VIDEO_PRUNE_ABOVE if above is None else float("nan")
+    try:
+        t = float(target if target is not None else env.get("FBOT_VIDEO_PRUNE_TARGET", ""))
+    except ValueError:
+        t = VIDEO_PRUNE_TARGET if target is None else float("nan")
+    if not 0.0 < t <= a <= 1.0:
+        raise ValueError(f"need 0 < target <= above <= 1, got target={t} above={a}")
+    return a, t
+
+
+def used_fraction(used: int, free: int) -> float:
+    """df's definition: used / (used + free-to-unprivileged); 0 for an empty filesystem."""
+    return used / (used + free) if used + free > 0 else 0.0
+
+
+def prune_plan(
+    runs: list[dict],
+    used: int,
+    free: int,
+    above: float = VIDEO_PRUNE_ABOVE,
+    target: float = VIDEO_PRUNE_TARGET,
+    keep: set[str] = frozenset(),
+) -> list[str]:
+    """Which run directories to delete, oldest first, to bring the disk back under `target`.
+
+    Pure. `runs` are dicts with ``name``, ``mtime`` and ``bytes``; `used`/`free` are the
+    filesystem's byte counts. At or below `above` (used fraction) nothing is deleted.
+    Above it, runs go oldest first (mtime, the name breaking a tie) until the fraction,
+    less what is already planned, is at or below `target`. Never deleted: the newest
+    run and every name in `keep` (the run being written, best/milestone runs) - so if
+    those alone cannot get the disk under `target`, the plan stops short of it.
+    """
+    if used_fraction(used, free) <= above or not runs:
+        return []
+    ordered = sorted(runs, key=lambda r: (r["mtime"], r["name"]))
+    newest = ordered[-1]["name"]
+    doomed: list[str] = []
+    for r in ordered:
+        if used_fraction(used, free) <= target:
+            break
+        if r["name"] == newest or r["name"] in keep:
+            continue
+        doomed.append(r["name"])
+        used -= r["bytes"]
+        free += r["bytes"]
+    return doomed
+
+
+def dir_bytes(path: Path) -> int:
+    """Disk space a directory tree occupies (allocated blocks, so sparse files count right)."""
+    total = 0
+    for dirpath, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(dirpath, f)).st_blocks * 512
+            except OSError:
+                continue  # vanished while we walked: it frees nothing
+    return total
 
 
 def prune(
-    root: Path, keep_runs: int = VIDEO_KEEP_RUNS, keep: set[str] = frozenset(), log=print
+    root: Path,
+    above: float | None = None,
+    target: float | None = None,
+    keep: set[str] = frozenset(),
+    log=print,
+    dry_run: bool = False,
+    usage=None,
 ) -> list[str]:
-    """Rolling retention: delete all but the newest `keep_runs` run directories.
+    """Disk-pressure retention: delete the oldest run directories while the disk is near full.
 
-    Returns the run ids deleted; never raises (a failure is a line in the log).
+    `usage` (default ``shutil.disk_usage``) is called on `root`. With `dry_run` nothing is
+    deleted, the log says what would be. Returns the run ids deleted (or that would be);
+    never raises (a failure is a line in the log).
     """
     try:
-        runs = [{"name": p.name, "mtime": p.stat().st_mtime} for p in root.iterdir() if p.is_dir()]
-        doomed = prune_plan(runs, keep_runs, keep)
+        above, target = prune_thresholds(above, target)
+        du = (usage or shutil.disk_usage)(root)
+        used, free = du.used, du.free
+        dirs = [p for p in root.iterdir() if p.is_dir()]
+        runs = [{"name": p.name, "mtime": p.stat().st_mtime, "bytes": dir_bytes(p)} for p in dirs]
+        frac = used_fraction(used, free)
+        doomed = prune_plan(runs, used, free, above, target, keep)
+        verb = "would delete" if dry_run else "deleted"
         for name in doomed:
-            shutil.rmtree(root / name)
-            log(f"[video] keeping the newest {keep_runs} runs: deleted the recording of {name}")
+            if not dry_run:
+                shutil.rmtree(root / name)
+            log(f"[video] disk {frac:.0%} used (above {above:.0%}): {verb} the recording of {name}")
+        if not doomed and frac > above:
+            log(f"[video] disk {frac:.0%} used but nothing is deletable (newest/kept runs only)")
         return doomed
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         log(f"[video] could not prune {root}: {exc!r}")
         return []
 
@@ -835,19 +909,40 @@ class RunRecorder:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("command", choices=("capture",))
-    ap.add_argument("--fb", required=True, help="Xvfb's -fbdir screen file (Xvfb_screen0)")
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--overlay", help="text file burned into the picture, re-read every frame")
-    ap.add_argument("--fps", type=int, default=FPS)
-    ap.add_argument("--stats", help="write frame/drop counts here on exit")
-    ap.add_argument("--hls-dir", help="also write a live HLS stream (live/stream.py) here")
+    sub = ap.add_subparsers(dest="command", required=True)
+    cap = sub.add_parser("capture", help="record Xvfb's screen file (run by the recorder)")
+    cap.add_argument("--fb", required=True, help="Xvfb's -fbdir screen file (Xvfb_screen0)")
+    cap.add_argument("--out", required=True)
+    cap.add_argument("--overlay", help="text file burned into the picture, re-read every frame")
+    cap.add_argument("--fps", type=int, default=FPS)
+    cap.add_argument("--stats", help="write frame/drop counts here on exit")
+    cap.add_argument("--hls-dir", help="also write a live HLS stream (live/stream.py) here")
+    pr = sub.add_parser(
+        "prune", help="delete the oldest runs while the disk is near full (root: FBOT_VIDEOS)"
+    )
+    pr.add_argument(
+        "--above", type=float, help=f"prune above this used fraction ({VIDEO_PRUNE_ABOVE})"
+    )
+    pr.add_argument("--target", type=float, help=f"delete until at or below ({VIDEO_PRUNE_TARGET})")
+    pr.add_argument("--keep", action="append", default=[], help="a run id never deleted (repeat)")
+    pr.add_argument(
+        "--dry-run", action="store_true", help="print what would be deleted, delete nothing"
+    )
     args = ap.parse_args(argv)
     from factorio_bot.safepath import confined
 
     # Every file is resolved and kept to the checkout, the cwd (the run's own,
     # see RunRecorder.start), the video root or the project's cache tree.
     roots = (video_root(), CACHE_ROOT)
+    if args.command == "prune":
+        root = video_root()  # FBOT_VIDEOS moves it; no path argument to confine
+        try:
+            prune_thresholds(args.above, args.target)
+        except ValueError as exc:
+            ap.error(str(exc))
+        doomed = prune(root, args.above, args.target, set(args.keep), dry_run=args.dry_run)
+        print(f"[video] {'would delete' if args.dry_run else 'deleted'} {len(doomed)} run(s)")
+        return 0
     return capture(
         confined(args.fb, *roots),
         confined(args.out, *roots),
