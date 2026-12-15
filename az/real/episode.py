@@ -18,6 +18,8 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
+
 from az import guide, macro
 from az.real.rig import RigConfig, write_json
 from factorio_bot.safepath import SCRATCH_ROOT, confined
@@ -33,6 +35,7 @@ class PlanAgent:
         self.i = 0
         self.fillers = 0
         self.skipped = 0
+        self.samples: list = []
         self._wait5 = macro.action_id("wait", "", macro.WAIT_SECONDS[0])
 
     def act(self, out, env) -> int | None:
@@ -42,6 +45,7 @@ class PlanAgent:
         if out.mask[a]:
             self.i += 1
             self.fillers = 0
+            self._record(out, a)
             return a
         if self.fillers >= MAX_FILLER_WAITS:  # it will not become legal: give up on it
             self.i += 1
@@ -49,7 +53,17 @@ class PlanAgent:
             self.fillers = 0
             return self.act(out, env)
         self.fillers += 1
-        return self._wait5 if out.mask[self._wait5] else None
+        if not out.mask[self._wait5]:
+            return None
+        self._record(out, self._wait5)  # every executed move has a sample (aligned returns)
+        return self._wait5
+
+    def _record(self, out, action: int) -> None:
+        from az.real.agent import Sample
+
+        pi = np.zeros(macro.N_ACTIONS, dtype=np.float32)
+        pi[action] = 1.0
+        self.samples.append(Sample(out.features.copy(), pi, action, 0.0))
 
 
 def run_episode(env, agent, *, log=print, shard_dir: Path | None = None, name: str = "ep") -> dict:
