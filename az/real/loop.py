@@ -187,18 +187,20 @@ class Loop:
         ]
         self.play(collect)
         residual = self.refit_residual(f"it{it:03d}")
-        feats, pi, val = replay.load_window(self.shards)
-        cand_path, metrics = learn.train_net(
-            feats,
-            pi,
-            val,
-            self.ckpt,
-            f"it{it:03d}-cand",
-            start=Path(inc),
-            cfg=train.TrainConfig(steps=c.steps, seed=c.seed + it),
-            device=c.device,
-        )
-        self.log(f"[loop] candidate trained: {metrics}")
+        cand_path = self.ckpt / f"it{it:03d}-cand.npz"
+        if not cand_path.exists():  # a restart keeps the candidate its evaluation episodes saw
+            feats, pi, val = replay.load_window(self.shards)
+            cand_path, metrics = learn.train_net(
+                feats,
+                pi,
+                val,
+                self.ckpt,
+                f"it{it:03d}-cand",
+                start=Path(inc),
+                cfg=train.TrainConfig(steps=c.steps, seed=c.seed + it),
+                device=c.device,
+            )
+            self.log(f"[loop] candidate trained: {metrics}")
         pairs = jobs.pair_ids(it, c.eval_pairs)
         res_path = self.state["residual"]
         by_id = {}
@@ -211,7 +213,9 @@ class Loop:
             by_id[iid] = self._spec(iid, "search", net=inc, tags=tags + (("role", "inc"),), **base)
         self.play([by_id[k] for k in jobs.interleave(pairs)])
         outcome = jobs.paired_outcomes(self._finals(), pairs)
-        assert outcome is not None, "evaluation episodes missing from the ledger"
+        if outcome is None:  # stopped (or killed) before every evaluation episode finished
+            self.log(f"[loop] iteration {it}: evaluation incomplete; a restart continues it")
+            return {}
         cand_t, inc_t = outcome
         decision = jobs.promotion(cand_t, inc_t, alpha=c.alpha, min_gain_s=c.min_gain_s)
         if decision["promote"]:
@@ -252,7 +256,8 @@ class Loop:
         for it in range(self.state["iteration"] + 1, self.cfg.iterations + 1):
             if self._out_of_time() or (self.root / "STOP").exists():
                 break
-            self.iterate(it)
+            if not self.iterate(it):
+                break
 
 
 def main(argv: list[str] | None = None) -> int:
