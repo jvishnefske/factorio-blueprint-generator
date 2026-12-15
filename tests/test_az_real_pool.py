@@ -229,3 +229,14 @@ def test_popen_spawn_runs_a_real_process(tmp_path):
     p = pool.popen_spawn(["sh", "-c", "echo hi"], tmp_path, tmp_path / "logs" / "w.log")
     assert p.wait(timeout=10) == 0
     assert (tmp_path / "logs" / "w.log").read_text() == "hi\n"
+
+
+def test_workers_run_with_one_blas_thread(tmp_path):
+    p = pool.popen_spawn(
+        ["sh", "-c", "echo $OMP_NUM_THREADS $OPENBLAS_NUM_THREADS $MKL_NUM_THREADS $X"],
+        tmp_path,
+        tmp_path / "e.log",
+        env={"X": "y"},
+    )
+    assert p.wait(timeout=10) == 0
+    assert (tmp_path / "e.log").read_text() == "1 1 1 y\n"

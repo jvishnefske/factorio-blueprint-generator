@@ -134,8 +134,19 @@ class Running:
     closing_since: float | None = None
 
 
+#: One BLAS thread per worker: with the default (all cores) an idle-spinning thread pool in a
+#: worker that just ran a search starves its protocol client's heartbeats and the server
+#: drops it in a skip storm (measured at game speed 4; docs/AZ-REAL.md).
+SINGLE_THREAD_ENV = {
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+}
+
+
 def popen_spawn(argv: list[str], cwd: Path, log: Path, env: dict | None = None):
-    """Start `argv` in its own session with stdout/stderr in `log`."""
+    """Start `argv` in its own session with stdout/stderr in `log` (BLAS pinned to 1 thread)."""
+    env = {**os.environ, **SINGLE_THREAD_ENV, **(env or {})}
     log.parent.mkdir(parents=True, exist_ok=True)
     fh = log.open("ab")
     try:
