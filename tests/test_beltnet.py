@@ -416,8 +416,11 @@ def test_m5_taps_are_the_only_bus_links_and_are_recorded_as_gaps():
     assert ("smelting-copper-plate-red", "copper-plate") in routed
     assert ("drills-iron-ore", "iron-ore") in routed
     assert ("drills-copper-ore", "copper-ore") in routed
+    assert ("smelting-iron-plate-hand", "iron-plate") in routed
+    assert ("smelting-copper-plate-hand", "copper-plate") in routed
     coal = [r["to"] for r in comp.routes if r["item"] == "coal"]
-    assert sum(1 for to in coal if to.startswith("smelting-")) == 2
+    # Two red columns and two hand columns (iron and copper each).
+    assert sum(1 for to in coal if to.startswith("smelting-")) == 4
     assert all(to.startswith(("smelting-", "power-row-")) for to in coal)
 
 
@@ -467,6 +470,81 @@ def test_m5_red_science_runs_on_belts_from_the_drills(m5):
     assert plate_users
     for asm in plate_users:
         assert fed_from(asm, furnaces), (asm.recipe, asm.x, asm.y)
+
+
+def test_m5_every_plate_the_hands_take_comes_off_a_belt_drills_and_furnaces_feed(m5):
+    """C4 m5-2819 (run-20261214-165427): the run took its crafting plates out
+    of the monitor chest, a `connected` chest the simulator fills from the
+    shared pool and nothing fills live; it waited 1800 s on 0 iron plates.
+    Every M5 plate take now reads a plain chest an inserter fills off a belt
+    that belted furnaces feed, and those furnaces draw off belted drills."""
+    world = built_world(m5, milestone="M5")
+    assert world.belt_problems() == []
+    net = world._belts
+    by_id = {id(e): e for e in world.entities}
+
+    def feeding(kind):
+        return [
+            link.tile
+            for i, links in net.feeds.items()
+            if by_id[i].name == kind and by_id[i].belted
+            for link in links
+            if link.tile
+        ]
+
+    drills, furnaces = feeding("electric-mining-drill"), feeding("stone-furnace")
+    takes = [
+        s
+        for s in m5.steps
+        if s.kind == "take"
+        and s.milestone == "M5"
+        and s.params["item"] in ("iron-plate", "copper-plate")
+    ]
+    chests = {(s.params["x"], s.params["y"]) for s in takes}
+    containers = [
+        c for c in chests if "chest" in (world.entity_at(*c) or sw.SimEntity("", 0, 0)).name
+    ]
+    assert len(containers) == 2, chests
+    for x, y in containers:
+        chest = world.entity_at(x, y)
+        assert chest.belted and not chest.connected, (chest.name, x, y)
+        (into,) = net.draws[id(chest)]
+        assert any(net.reaches(t, into.tile) for t in furnaces), (x, y)
+    for furnace in world.entities:
+        if furnace.name != "stone-furnace" or not furnace.belted:
+            continue
+        links = net.draws.get(id(furnace), [])
+        assert any(any(net.reaches(t, link.tile) for t in drills) for link in links)
+
+
+def test_a_wire_chain_keeps_off_the_tile_a_lane_comes_in_by():
+    """A pole chained to a coal column stood on the tile in front of the
+    copper column's ore port, so the ore belt could not reach it."""
+    from live import compiler as co
+
+    comp = co.Compiler(terrain=sw.SimMap(), gd=GD, config=co.Config())
+    comp._milestone = "M5"
+    comp.wired_poles = [(0.5, 0.5)]
+    comp.stock = {co.CELL_POLE: 10, "wood": 50, "copper-cable": 50, "copper-plate": 50}
+    free = co.Compiler(terrain=sw.SimMap(), gd=GD, config=co.Config())
+    free._milestone = "M5"
+    free.wired_poles = [(0.5, 0.5)]
+    free.stock = {co.CELL_POLE: 10, "wood": 50, "copper-cable": 50, "copper-plate": 50}
+    free._wire_chain([(30.5, 0.5)])
+    used = {
+        (int(s.params["x"] // 1), int(s.params["y"] // 1))
+        for s in free.steps
+        if s.id.endswith("wire-pole")
+    }
+    assert used
+    comp.port_fronts = set(used)
+    comp._wire_chain([(30.5, 0.5)])
+    placed = {
+        (int(s.params["x"] // 1), int(s.params["y"] // 1))
+        for s in comp.steps
+        if s.id.endswith("wire-pole")
+    }
+    assert placed and not placed & used
 
 
 def test_a_drill_column_drops_every_drill_onto_one_collector():
@@ -691,3 +769,25 @@ def test_a_route_into_one_port_leaves_the_other_ports_approach_free():
     tiles = beltroute.belt_tiles(pieces)
     assert (0, -1) in tiles and (2, -1) not in tiles
     comp.route_into((6, -3), dst, "iron-ore", "drills-iron-ore")  # still arrives
+
+
+def test_a_map_with_no_room_for_the_hand_columns_compiles_without_them_as_a_gap():
+    """On the model map the hand columns' drills take ore a later column
+    needs (M5 compiles with them, M10 does not): the compile starts over without
+    the hand columns, keeps methods a caller patched on, and says so."""
+    from live import compiler as co
+
+    comp = co.Compiler(terrain=sw.SimMap.nauvis_like(), gd=GD)
+    calls = []
+    original = comp.build_module
+
+    def build_module(mod, near=None, belted=False):
+        calls.append(mod.name)
+        return original(mod, near=near, belted=belted)
+
+    comp.build_module = build_module
+    mission = comp.compile(through="M10")
+    assert not comp.plate_chests and not comp.cfg.hand_columns
+    assert any(g.startswith("no room for the hand columns") for g in comp.layout_gaps)
+    assert any(g.startswith("no room for the hand columns") for g in mission.meta["layout_gaps"])
+    assert calls and not any(name.endswith("-hand") for name in calls[calls.index("red-science") :])
