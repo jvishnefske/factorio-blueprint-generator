@@ -10,6 +10,40 @@ a promotion gate.
 
 PLACEHOLDER-RESULTS
 
+## 3. The real environment (G2): `az/real/env.py`
+
+`RealEnv.reset()` boots a fresh seed-424242 headless server (pristine unless a speed is
+asked for), joins the LAN bot and returns the 172 features; `step(action)` plays one of the
+108 macro actions through the compiler's own primitives (`az/executor.py`, with
+`az/real/world.RealWorld` standing in for SimWorld) on the real server and returns the real
+next state, the real elapsed game seconds, `ok`/`failure` and the engine's recovery count.
+
+**State mapping** (`az/real/obs.py`). After every real action the surrogate's predicted
+state is *corrected*: these fields are overwritten with what the server's memory shows, the
+rest keep the surrogate's propagated value.
+
+| feature(s) | source on the real server | note |
+|---|---|---|
+| 0 time | game tick of the bot's session / 60 | exact |
+| 1-8 location | nearest planned anchor to the character within 9 tiles | the surrogate's "where I last was" is a site, the server only has coordinates |
+| 9-24 inventory | `ServerState.read_inventory()` (character memory) | exact |
+| 25-27 steam / electronics / pack unlocks | the surrogate's trigger rules (50 iron plates made, 10 copper, lab crafted), OR-ed with autosave readings | the game grants them instantly; the autosave reader sees them up to one reading late |
+| 28-31 automation / e-drill researched, queued | autosave reader (`live/netresearch.py`), exact via RCON in the flagged fast mode | **lag**: pristine readings are 20 s of wall time apart at best |
+| 32-35 labs, power, boiler fuel, packs in labs | entities found at the executor's own placement positions (fuel slot, pack slot) | boiler/drill/furnace fuel is whole items; the item being burnt is not readable |
+| 37-50 pairs / smelters (count, fuel, ore, plates) | entity contents at the executor's recorded positions | fuel seconds reconciled into the band `[n, n+1) * s_per_item` |
+| 36, 55 research progress | **not readable** between autosaves: the surrogate's integration is kept | |
+| 52, 53 plates made | not readable (production statistics live in the force): surrogate count corrected by plates seen | |
+| 51 moves | counted by the env | |
+| 64-171 legality mask | the surrogate's mask on the corrected state, minus actions the real server refused since the inventory/research last changed | see below |
+
+**Legality.** There is no server-side "is this action legal" oracle. The mask is the
+surrogate's preconditions evaluated on the *real* inventory and machine contents (so "hold 10
+coal", "a furnace with 6 plates to take" are the server's facts); research unlocks are the
+only lagging input. The fallback is try-observe-mask-learn: a step whose primitive does not
+verify ends the episode with a failure reason, and the refused action stays masked until the
+inventory or the researched set changes (`RealEnv.refused`).
+
+
 ## How to run each stage
 
 ```sh
