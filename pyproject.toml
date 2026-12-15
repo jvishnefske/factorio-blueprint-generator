@@ -65,6 +65,9 @@ source = [
     "live.netclient",
     "live.udpproxy",
     "live.servermem",
+    # The AZ harness: numpy-only inference, search and (below) the macro-world.
+    "live.azinfer",
+    "az.mcts",
 ]
 
 [tool.coverage.report]
