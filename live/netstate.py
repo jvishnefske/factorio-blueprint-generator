@@ -353,7 +353,7 @@ class ServerState(State):
         return out
 
     def slot_extra_id(self, slot: int) -> int:
-        """The id of a slot's extra-data object (durability: a science pack, a tool), 0 if it has none.
+        """The id of a slot's extra-data object (a science pack's durability), 0 if it has none.
 
         A ClientItemStackLocation names a stack of that kind by this id (live: a pick-up of
         automation science packs with 0 did nothing; with the id it put the stack on the
