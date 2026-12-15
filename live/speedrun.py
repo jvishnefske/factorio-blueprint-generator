@@ -12,7 +12,8 @@
 
     # The run is recorded (on by default, --no-video to turn off) to
     # ~/Videos/factorio-speedrun/<run-id>/: run.mp4, run.srt
-    # and a copy of report.json (live/video.py); only the newest 5 runs are kept.
+    # and a copy of report.json (live/video.py); runs are kept until the disk
+    # is >90% used, then the oldest go.
     # It is also streamed live (HLS, view-only, http://192.168.1.148:8097/ -
     # live/stream.py, served to a phone through the cluster's ingress);
     # --no-stream turns that off, --no-video turns both off.

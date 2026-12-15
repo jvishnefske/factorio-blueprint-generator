@@ -134,7 +134,9 @@ under ~500 MB per hour, with the run id, game tick, milestone and current step
 burned in), `run.srt` (the same status lines) and a copy of `report.json`. `run.mp4` is
 the only video: one real-time encode, no second pass. The recorder is a separate
 process that can neither slow nor stop the run (`live/video.py`); retention is
-rolling: only the newest 5 run directories are kept.
+by disk pressure: every run is kept until the disk holding the videos is over 90% used,
+then the oldest go until it is at 85% (never the newest or the run in progress;
+`python -m live.video prune --dry-run` shows what it would delete).
 
 ### Watching a run live, from a phone
 
