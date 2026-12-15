@@ -475,3 +475,27 @@ def test_a_world_read_that_keeps_failing_is_raised_after_three_tries(backend, wo
 
 def test_walk_reports_where_it_ended_up(backend, world):
     assert "at (4.00, 0.00)" in backend.do_walk(step("walk", x=4.0, y=0.0))
+
+
+def test_a_self_orienting_building_tries_directions_until_the_item_is_used(backend, world):
+    real = world._on_Build
+    tried = []
+
+    def picky(data):
+        tried.append(data[0][2])
+        if data[0][2] == 12:  # only this way faces the water
+            real(data)
+
+    world._on_Build = picky
+    world.inv["offshore-pump"] = 1
+    ITEMS["offshore-pump"] = 6
+    backend.do_place(step("place", entity="offshore-pump", x=3.0, y=0.0, direction=12))
+    assert tried == [12]
+    assert world.entities[0].name == "offshore-pump" and world.cursor is None
+    # planned 8, the water only takes 12: it is placed, found facing the wrong way, taken back
+    world.entities.clear()
+    world.inv["offshore-pump"] = 1
+    tried.clear()
+    with pytest.raises(BackendError, match="taken back"):
+        backend.do_place(step("place", entity="offshore-pump", x=3.0, y=0.0, direction=8))
+    assert tried == [8, 0, 4, 12]

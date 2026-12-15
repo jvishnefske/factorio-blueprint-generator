@@ -238,8 +238,20 @@ class NetBackend:
         }
         self._pick_up(item)
         try:
-            self.verbs.build(x, y, 0 if entity in SELF_ORIENTING else direction)
-            self._flush()
+            # The GUI orients an offshore pump by itself as the pointer nears the shore; a
+            # Build action must name a direction the water allows (live: the mission's 12
+            # placed the pump, 0 was refused and left the pump in hand). So a self-orienting
+            # building tries the planned direction first, then the others, until the
+            # server takes the item.
+            tries = [direction]
+            if entity in SELF_ORIENTING:
+                tries += [d for d in (0, 4, 8, 12) if d != direction]
+            for attempt in tries:
+                self.verbs.build(x, y, attempt)
+                self._flush()
+                held = self.state.cursor_stack()
+                if held is None or held[0] != item or held[1] == 0:
+                    break  # the item was used up: it is down
         finally:
             self._clear_hand()
         self._take_back_misplaced(entity, (x, y), direction, already)
