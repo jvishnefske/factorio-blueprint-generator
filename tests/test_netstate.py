@@ -422,6 +422,17 @@ def test_inventory_slots_cursor_and_slot_of(world):
     assert [r[:2] for r in st.read_inventory_raw()][0] == (ITEMS["wood"], 3)
 
 
+def test_slot_extra_id_follows_the_extra_data_pointer(world):
+    st = world.state()
+    arr = struct.unpack("<Q", world.img.read(world.char + 0x3C0 + 8, 8))[0]
+    assert st.slot_extra_id(1) == 0  # no extra-data object
+    extra = 0x7000_0000
+    world.img.u64(arr + 1 * 24 + 8, extra)
+    world.img.u64(extra + 0x20, 4)
+    assert st.slot_extra_id(1) == 4
+    assert st.slot_extra_id(10_000) == 0  # past the inventory
+
+
 def test_empty_inventory_array(world):
     world.img.u64(world.char + 0x3C0 + 8, 0)
     st = world.state()

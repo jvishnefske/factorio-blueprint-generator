@@ -182,7 +182,7 @@ class NetBackend:
         slot = self.state.slot_of(item)
         if slot is None:
             raise BackendError(f"no {item} in the inventory")
-        self.verbs.pick_up(item, slot)
+        self.verbs.pick_up(item, slot, self.state.slot_extra_id(slot))
         self._flush()
         held = self.state.cursor_stack()
         if held is None or held[0] != item:
