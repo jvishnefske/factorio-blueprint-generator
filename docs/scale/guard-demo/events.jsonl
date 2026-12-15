@@ -1,0 +1,32 @@
+{"t": 1797377700.928, "event": "begin", "steps": [1, 2, 4, 8, 12], "policy": {"add_floor_kb": 55574528, "close_floor_kb": 53477376, "resume_margin_kb": 1048576, "swap_growth_kb": 65536, "est_new_pss_kb": 629146, "max_instances": 1000, "max_starting": 1, "victim": "newest", "close_interval_s": 5.0, "add_interval_s": 2.0, "kill_after_s": 10.0, "pss_cap_kb": null, "retry_after_trip": false}}
+{"t": 1797377700.929, "event": "start", "id": "h000", "leader": 242251, "live": 1}
+{"t": 1797377702.935, "event": "ready", "id": "h000", "start_s": 2.0}
+{"t": 1797377723.162, "event": "step", "n": 1, "target": 1, "note": "steady", "avail_kb": 58786556}
+{"t": 1797377723.669, "event": "start", "id": "h001", "leader": 242745, "live": 2}
+{"t": 1797377725.68, "event": "ready", "id": "h001", "start_s": 2.02}
+{"t": 1797377745.887, "event": "step", "n": 2, "target": 2, "note": "steady", "avail_kb": 58385508}
+{"t": 1797377746.396, "event": "start", "id": "h002", "leader": 243037, "live": 3}
+{"t": 1797377748.415, "event": "ready", "id": "h002", "start_s": 2.03}
+{"t": 1797377748.415, "event": "start", "id": "h003", "leader": 243502, "live": 4}
+{"t": 1797377750.438, "event": "ready", "id": "h003", "start_s": 2.02}
+{"t": 1797377770.764, "event": "step", "n": 4, "target": 4, "note": "steady", "avail_kb": 57404056}
+{"t": 1797377771.304, "event": "start", "id": "h004", "leader": 244764, "live": 5}
+{"t": 1797377773.495, "event": "ready", "id": "h004", "start_s": 2.19}
+{"t": 1797377773.495, "event": "start", "id": "h005", "leader": 245051, "live": 6}
+{"t": 1797377775.679, "event": "ready", "id": "h005", "start_s": 2.18}
+{"t": 1797377782.231, "event": "guard-trip", "avail_kb": 53353768, "swap_used_kb": 0, "live": 6}
+{"t": 1797377782.231, "event": "close", "id": "h005", "reason": "guard-ram", "pss_kb": 426920, "sigterm": true, "live": 5}
+{"t": 1797377785.804, "event": "closed", "id": "h005", "reason": "guard-ram", "close_s": 3.56, "killed": false, "code": 0, "pss_kb": 426920, "avail_before_kb": 53353768, "avail_after_kb": 53792476, "returned_kb": 438708}
+{"t": 1797377806.175, "event": "step", "n": 5, "target": 8, "note": "post-guard", "avail_kb": 53833164}
+{"t": 1797377806.678, "event": "stop", "via": "request"}
+{"t": 1797377806.678, "event": "close", "id": "h004", "reason": "stop-file", "pss_kb": 450453, "sigterm": true, "live": 4}
+{"t": 1797377806.679, "event": "close", "id": "h003", "reason": "stop-file", "pss_kb": 433489, "sigterm": true, "live": 3}
+{"t": 1797377806.679, "event": "close", "id": "h002", "reason": "stop-file", "pss_kb": 449533, "sigterm": true, "live": 2}
+{"t": 1797377806.679, "event": "close", "id": "h001", "reason": "stop-file", "pss_kb": 435273, "sigterm": true, "live": 1}
+{"t": 1797377806.679, "event": "close", "id": "h000", "reason": "stop-file", "pss_kb": 432973, "sigterm": true, "live": 0}
+{"t": 1797377807.18, "event": "closed", "id": "h000", "reason": "stop-file", "close_s": 0.5, "killed": false, "code": 0, "pss_kb": 432973, "avail_before_kb": 53513116, "avail_after_kb": 53805260, "returned_kb": 292144}
+{"t": 1797377807.695, "event": "closed", "id": "h001", "reason": "stop-file", "close_s": 1.02, "killed": false, "code": 0, "pss_kb": 435273, "avail_before_kb": 53513116, "avail_after_kb": 54752324, "returned_kb": 1239208}
+{"t": 1797377807.699, "event": "closed", "id": "h003", "reason": "stop-file", "close_s": 1.02, "killed": false, "code": 0, "pss_kb": 433489, "avail_before_kb": 53513116, "avail_after_kb": 54752324, "returned_kb": 1239208}
+{"t": 1797377808.202, "event": "closed", "id": "h004", "reason": "stop-file", "close_s": 1.53, "killed": false, "code": 0, "pss_kb": 450453, "avail_before_kb": 53513116, "avail_after_kb": 55599796, "returned_kb": 2086680}
+{"t": 1797377808.704, "event": "closed", "id": "h002", "reason": "stop-file", "close_s": 2.03, "killed": false, "code": 0, "pss_kb": 449533, "avail_before_kb": 53513116, "avail_after_kb": 55653972, "returned_kb": 2140856}
+{"t": 1797377809.205, "event": "end", "done": "guard", "tripped": true, "steps_completed": 3, "baseline_avail_kb": 59068416}

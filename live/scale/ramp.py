@@ -231,7 +231,9 @@ def main(argv: list[str] | None = None) -> int:
     argv_for = prepare_mode(args, out, extra_pids=closers, base_extra=extra)
     launcher = SubprocessLauncher(argv_for, out / "logs", env=bot_env())
     rec = Recorder(args.mode, out, lambda: current_extra(extra))
-    hog = Hog(stop_kb=round(args.close_floor_gb * GB_KB * 0.9)) if args.hog_gb else None
+    hog = (
+        Hog(stop_kb=round(args.close_floor_gb * GB_KB * 0.9), chunk_mb=128) if args.hog_gb else None
+    )
     events = EventLog(out / "events.jsonl")
     orch = Orchestrator(
         launcher,
@@ -286,9 +288,9 @@ def hog_tick(rec: Recorder, hog: Hog, args: argparse.Namespace) -> Callable[[Orc
         rec.on_tick(orch)
         started = bool(rec.rows) and rec.rows[-1]["n"] >= args.hog_at
         if started and not orch.state.tripped and not orch.done:
-            sys_ = procstat.read_sys()
             if hog.held_kb < args.hog_gb * GB_KB:
-                hog.grow(sys_.mem_available_kb, target_kb)
+                # the orchestrator's own view of memory: system MemAvailable and the cgroup budget
+                hog.grow(orch._mem().avail_kb, target_kb)
 
     return tick
 

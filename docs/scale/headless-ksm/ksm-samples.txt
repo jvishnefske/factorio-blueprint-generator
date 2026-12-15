@@ -1,0 +1,34 @@
+pre run 1
+pre pages_shared 0
+pre pages_sharing 0
+pre pages_unshared 0
+1797376862 shared=0 sharing=0 unshared=0 volatile=0 avail=59300452
+1797376872 shared=55 sharing=439 unshared=83223 volatile=1740 avail=58621096
+1797376882 shared=56 sharing=440 unshared=13869 volatile=71093 avail=58718464
+1797376892 shared=55 sharing=439 unshared=13859 volatile=71105 avail=58800380
+1797376902 shared=55 sharing=440 unshared=35354 volatile=49609 avail=58821284
+1797376912 shared=55 sharing=438 unshared=77335 volatile=6974 avail=58755976
+1797376922 shared=56 sharing=441 unshared=5974 volatile=78987 avail=58712436
+1797376932 shared=55 sharing=440 unshared=39259 volatile=45704 avail=58794160
+1797376942 shared=55 sharing=440 unshared=69173 volatile=15790 avail=58794268
+1797376952 shared=55 sharing=437 unshared=0 volatile=84966 avail=58766884
+1797376962 shared=65 sharing=676 unshared=60308 volatile=185766 avail=57437432
+1797376972 shared=2172 sharing=5940 unshared=159882 volatile=163615 avail=57390024
+1797376982 shared=2270 sharing=7288 unshared=232878 volatile=89173 avail=57471520
+1797376992 shared=2262 sharing=7283 unshared=75167 volatile=246897 avail=57566864
+1797377002 shared=2286 sharing=7365 unshared=136201 volatile=185757 avail=57523112
+1797377012 shared=2242 sharing=7276 unshared=79953 volatile=242138 avail=57562544
+1797377022 shared=2254 sharing=7241 unshared=34 volatile=322080 avail=57558776
+1797377032 shared=2233 sharing=7213 unshared=28 volatile=322135 avail=57503692
+1797377042 shared=2208 sharing=7194 unshared=2703 volatile=319504 avail=57500956
+1797377052 shared=2199 sharing=7167 unshared=14552 volatile=307691 avail=57528492
+1797377062 shared=2214 sharing=9102 unshared=150595 volatile=354887 avail=55652904
+1797377072 shared=2376 sharing=12846 unshared=272355 volatile=371640 avail=55739012
+1797377082 shared=2452 sharing=16185 unshared=386371 volatile=254540 avail=56099856
+1797377092 shared=2557 sharing=16309 unshared=196241 volatile=444385 avail=56227532
+1797377102 shared=2552 sharing=16253 unshared=79675 volatile=561068 avail=56177264
+1797377112 shared=2528 sharing=16119 unshared=215655 volatile=425246 avail=55822160
+1797377122 shared=2600 sharing=16025 unshared=73784 volatile=567139 avail=55785416
+1797377132 shared=2569 sharing=15919 unshared=76601 volatile=564458 avail=55831132
+1797377142 shared=2540 sharing=15919 unshared=102273 volatile=538816 avail=55497580
+1797377152 shared=2523 sharing=15837 unshared=15666 volatile=625522 avail=55809656
