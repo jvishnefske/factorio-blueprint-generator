@@ -26,6 +26,7 @@ Furthest milestone reached by a real LAN run: see the table; reports are kept un
 |---|---|---|---|---|---|
 | r1 | M1 | 24/24 steps | 8517 | 0 | yes |
 | r15 (fresh map, seed 424242) | M3 | 221/221 steps, M1+M2+M3 | 8426 / 44502 / 177867 | 0 | yes |
+| r16 (from the M3 checkpoint of r15) | M5 | **not reached**: 591/3130 steps verified, stopped at m5-0592-wait by the operator (disk below the 8 GB floor, not a failure) | - | 1 (m5-0397, a tree already felled) | yes |
 
 The GUI bot's best ticks for comparison: 10449 / 50163 / 165931 (it ran at the same game speed).
 
@@ -33,6 +34,12 @@ Verbs proven on a real server (each read back in server memory): walk (tick-exac
 ore, a placed building), craft, hold an item, place with direction, insert (whole stack and an
 exact count), take, rotate, research (started and confirmed from the autosave), plus the
 set-recipe and launch verbs are written but not yet exercised. See the table in `live/LAN.md`.
+
+Next blocker: none seen yet. M5 is 2500 steps of mostly game-time waits (about 5 verified steps a
+minute at game speed 1, so roughly 8 hours); the GUI bot's furthest step was m5-0456 and it
+stopped at m5-0381-wait, which this run passed. Resume with
+`python -m live.lan run --through M5 --from-checkpoint <checkpoints>/M3-r15 --workdir <new dir>`
+when the disk has room (it keeps about 40 MB per run, the host's free space is what ran out).
 
 What cost the time, so it is not rediscovered:
 - the client's heartbeat thread shares the GIL with the bot; heavy Python work stalls it, the
