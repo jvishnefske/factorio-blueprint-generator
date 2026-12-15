@@ -13,7 +13,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from az import macro, sites, world
+from az import macro, sites
+from az import world as world_mod
 from factorio_bot import gamedata
 from live import compiler as co
 from live import mission as m
@@ -55,24 +56,38 @@ def _noop(*_args) -> None:
 class Executor:
     """One SimWorld run; call :meth:`run_action` per macro action (or :meth:`run`)."""
 
-    def __init__(self, plan: sites.SitePlan, start: dict[str, int] | None = None, calibration=None):
+    def __init__(
+        self,
+        plan: sites.SitePlan,
+        start: dict[str, int] | None = None,
+        calibration=None,
+        *,
+        world=None,
+        engine: Engine | None = None,
+    ):
+        """SimWorld by default; pass `world` and `engine` to drive another backend (the real
+        game, az/real/world.py): `world` needs the attributes this class reads (``time``,
+        ``inventory``, ``researched``, ``research_done_at``, ``entity_at``, ``advance``)."""
         self.plan = plan
-        start = dict(start or world.START)
+        start = dict(start or world_mod.START)
         self.gd = gamedata.load()
-        self.world = SimWorld(
-            gd=self.gd,
-            sim_map=world.real_map(True),
-            inventory=dict(start),
-            log=_noop,
-            calibration=calibration,
-        )
+        if world is None:
+            self.world = SimWorld(
+                gd=self.gd,
+                sim_map=world_mod.real_map(True),
+                inventory=dict(start),
+                log=_noop,
+                calibration=calibration,
+            )
+        else:
+            self.world = world
         self.comp = co.Compiler(
-            terrain=world.real_map(True),
+            terrain=world_mod.real_map(True),
             gd=self.gd,
             config=co.Config(start_inventory=dict(start)),
         )
         self.comp.sites.reserve_tiles(plan.reserved)
-        self.engine = Engine(
+        self.engine = engine or Engine(
             self.world,
             log=_noop,
             clock=lambda: self.world.time,
