@@ -22,9 +22,9 @@ sys.path.insert(0, str(ROOT))
 from live.driver import GameSession  # noqa: E402
 from live.memscan import CountSensor, PoseSensor, walk_to  # noqa: E402
 
-SCRATCH = Path(
-    "/tmp/claude-1000/-home-j-src-factorio-bot/4b62e43a-bae9-4f98-a94b-61ed67077acf/scratchpad"
-)
+#: The selftest's scratch tree inside the checkout (git-ignored live/runs/);
+#: put the run1.zip save under live/saves/ there.
+SCRATCH = ROOT / "live" / "runs" / "scratch"
 SAVE_SRC = SCRATCH / "live" / "saves" / "run1.zip"
 WORKDIR = SCRATCH / "live-scan"
 DISPLAY = ":98"

@@ -8,15 +8,36 @@ PY
 from __future__ import annotations
 
 import json
+import os
 import socket
+import stat
 import struct
 import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+def lab_socket(sock_path: str) -> str:
+    """The lab's UNIX socket, resolved: inside the checkout or the cwd, and a socket.
+
+    Only a local lab socket is ever dialled - no host:port, no other file.
+    """
+    from factorio_bot.safepath import confine
+
+    full = confine(sock_path)
+    if not stat.S_ISSOCK(os.stat(full).st_mode):
+        raise ValueError(f"{sock_path!r} is not a UNIX socket (is live/lab.py running?)")
+    return full
 
 
 def run(sock_path: str, code: str, timeout: float = 600.0) -> dict:
+    target = lab_socket(sock_path)
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     conn.settimeout(timeout)
-    conn.connect(sock_path)
+    conn.connect(target)
     conn.sendall(struct.pack("<I", len(code.encode())) + code.encode())
     hdr = b""
     while len(hdr) < 4:

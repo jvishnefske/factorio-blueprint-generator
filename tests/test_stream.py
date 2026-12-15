@@ -563,8 +563,10 @@ def test_the_capture_command_line_accepts_hls_dir(tmp_path, monkeypatch):
         return 0
 
     monkeypatch.setattr(video, "capture", fake_capture)
-    assert video.main(["capture", "--fb", "f", "--out", "o.mp4", "--hls-dir", str(tmp_path)]) == 0
-    assert seen["hls_dir"] == tmp_path
+    monkeypatch.chdir(tmp_path)  # capture paths must lie in the checkout or the cwd
+    hls = tmp_path / "hls"
+    assert video.main(["capture", "--fb", "f", "--out", "o.mp4", "--hls-dir", str(hls)]) == 0
+    assert seen["hls_dir"] == hls.resolve()
     video.main(["capture", "--fb", "f", "--out", "o.mp4"])
     assert seen["hls_dir"] is None
 

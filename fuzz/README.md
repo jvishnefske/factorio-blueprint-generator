@@ -16,8 +16,8 @@ payload, which the harness wraps as `"0" + base64(zlib(...))` so mutations reach
 ## Run locally
 
 ```sh
-make fuzz                        # every target, FUZZ_SECONDS=60 each (uv run --with atheris)
-uv run --with atheris==3.1.0 python fuzz/fuzz_elfsym.py <crash-file>   # reproduce
+make fuzz                        # every target, FUZZ_SECONDS=60 each (uv run --group fuzz)
+uv run --group fuzz python fuzz/fuzz_elfsym.py <crash-file>          # reproduce
 ```
 
 `fuzz/work/<target>/` collects new inputs (git-ignored); `fuzz/corpus/<target>/` holds the checked-in seeds

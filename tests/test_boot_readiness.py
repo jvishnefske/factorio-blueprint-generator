@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
+import os
 import socket
 import struct
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from live import driver, rig  # noqa: E402
+from live import driver, rig, xdisplay  # noqa: E402
 from live.awaiting import WAIT_LOG  # noqa: E402
 
 
@@ -70,7 +70,7 @@ def test_xvfb_ready_early_returns_before_old_constant(tmp_path, monkeypatch):
     clock = FakeClock()
     _patch_driver_start(monkeypatch, clock, FakeProc(), FakeProc())
     sess = driver.GameSession(workdir=tmp_path, display=":197")
-    monkeypatch.setattr(driver, "_x_socket_path", lambda d: str(tmp_path / "no-such-sock"))
+    monkeypatch.setattr(driver, "_x_listening", lambda d: False)  # nobody on :197 yet
     monkeypatch.setattr(
         sess,
         "_x_ready",
@@ -89,7 +89,7 @@ def test_xvfb_never_ready_sleeps_exact_old_constant(tmp_path, monkeypatch):
     clock = FakeClock()
     _patch_driver_start(monkeypatch, clock, FakeProc(), FakeProc())
     sess = driver.GameSession(workdir=tmp_path, display=":197")
-    monkeypatch.setattr(driver, "_x_socket_path", lambda d: str(tmp_path / "no-such-sock"))
+    monkeypatch.setattr(driver, "_x_listening", lambda d: False)  # nobody on :197 yet
     monkeypatch.setattr(sess, "_x_ready", lambda: False)
     monkeypatch.setattr(sess, "_xdotool", lambda *a, **k: "12345\n")
 
@@ -104,7 +104,7 @@ def test_xvfb_dead_process_raises_immediately(tmp_path, monkeypatch):
     xvfb = FakeProc(exit_at=0.04, clock=clock, code=1)
     _patch_driver_start(monkeypatch, clock, xvfb, FakeProc())
     sess = driver.GameSession(workdir=tmp_path, display=":197")
-    monkeypatch.setattr(driver, "_x_socket_path", lambda d: str(tmp_path / "no-such-sock"))
+    monkeypatch.setattr(driver, "_x_listening", lambda d: False)  # nobody on :197 yet
     monkeypatch.setattr(sess, "_x_ready", lambda: False)
 
     with pytest.raises(RuntimeError, match="Xvfb could not bind"):
@@ -112,14 +112,13 @@ def test_xvfb_dead_process_raises_immediately(tmp_path, monkeypatch):
     assert clock.now < 0.2  # failed right away, did not wait out 1.5 s
 
 
-def test_xvfb_preexisting_stale_socket_is_not_mistaken_for_ready(tmp_path, monkeypatch):
-    stale = tmp_path / "X197"
-    stale.write_text("stale")
+def test_xvfb_preexisting_server_is_not_mistaken_for_ready(tmp_path, monkeypatch):
     clock = FakeClock()
     xvfb = FakeProc(exit_at=0.1, clock=clock, code=1)
     _patch_driver_start(monkeypatch, clock, xvfb, FakeProc())
     sess = driver.GameSession(workdir=tmp_path, display=":197")
-    monkeypatch.setattr(driver, "_x_socket_path", lambda d: str(stale))
+    # Another X server already listens on :197 before ours starts.
+    monkeypatch.setattr(driver, "_x_listening", lambda d: True)
     # Even if _x_ready() would return True against the stale server, it must not be trusted.
     monkeypatch.setattr(sess, "_x_ready", lambda: True)
 
@@ -128,26 +127,47 @@ def test_xvfb_preexisting_stale_socket_is_not_mistaken_for_ready(tmp_path, monke
     assert clock.now == pytest.approx(0.1)
 
 
-def test_x_socket_helpers_connect_to_real_unix_socket(monkeypatch):
-    assert driver._x_socket_path(":95") == "/tmp/.X11-unix/X95"
-    assert driver._x_socket_path(":99.0") == "/tmp/.X11-unix/X99"
-    assert driver._x_socket_path("invalid") is None
-    assert driver._x_server_accepting("invalid") is False
+NET_UNIX = """\
+Num       RefCount Protocol Flags    Type St Inode Path
+0000000000000000: 00000002 00000000 00010000 0001 01 20211 /tmp/.X11-unix/X95
+0000000000000000: 00000002 00000000 00010000 0001 01 20210 @/tmp/.X11-unix/X96
+0000000000000000: 00000003 00000000 00000000 0001 03 20213 /tmp/.X11-unix/X97
+0000000000000000: 00000002 00000000 00010000 0001 01 20214 /run/user/1000/bus
+0000000000000000: 00000003 00000000 00000000 0001 03 20215
+garbage line
+0000000000000000: 00000002 00000000 zzzzzzzz 0001 01 20216 /tmp/.X11-unix/X98
+"""
 
-    # AF_UNIX sun_path has a 108-byte limit on Linux; use a short temp dir in /tmp.
-    with tempfile.TemporaryDirectory(dir="/tmp", prefix="fbot-xsock-") as d:
-        sock_file = Path(d) / "X198"
-        monkeypatch.setattr(driver, "_x_socket_path", lambda disp: str(sock_file))
-        with pytest.raises(OSError):
-            driver._x_server_accepting(":198")
 
-        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            srv.bind(str(sock_file))
-            srv.listen(1)
-            assert driver._x_server_accepting(":198") is True
-        finally:
-            srv.close()
+def test_listening_displays_reads_the_kernel_socket_table():
+    # :95 (socket file) and :96 (abstract) listen; :97 is a connected client
+    # socket, not a server; the rest are not X sockets or not parseable.
+    assert xdisplay.listening_displays(NET_UNIX) == {95, 96}
+    assert xdisplay.listening_displays("") == set()
+    assert xdisplay.display_number(":99.0") == 99
+    assert xdisplay.display_number("invalid") is None
+
+
+def test_free_display_skips_every_listening_server():
+    assert rig.free_display(95, 100, in_use={95, 96}) == ":97"
+    with pytest.raises(RuntimeError, match="no free X display"):
+        rig.free_display(95, 97, in_use={95, 96})
+
+
+def test_x_listening_sees_a_real_listening_socket(monkeypatch):
+    assert driver._x_listening("invalid") is False
+    # An abstract-namespace socket named like an X server's shows up in the
+    # real /proc/net/unix while it listens, and is gone once closed.
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        srv.bind(f"\0fbot-test-{os.getpid()}/.X11-unix/X198")
+        assert 198 not in xdisplay.displays_in_use()
+        srv.listen(1)
+        assert driver._x_listening(":198") is True
+        assert rig.free_display(198, 200) != ":198"
+    finally:
+        srv.close()
+    assert driver._x_listening(":198.0") is False
 
 
 # -- 2. driver.wait_loaded margin ---------------------------------------------

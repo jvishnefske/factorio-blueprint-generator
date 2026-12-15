@@ -34,6 +34,7 @@ from live import fastmode
 from live.awaiting import WAIT_LOG, timed_sleep, wait_until
 from live.gameclock import GameClock
 from live.sensors import CharacterPose, SensorSuite, acquire_tick, rate_band, tick_rate
+from live.xdisplay import displays_in_use
 
 POST_BOOT_SETTLE_S = 8.0
 STEADY_SAMPLE_S = 0.5
@@ -95,10 +96,16 @@ def wait_tick_steady(
     return res
 
 
-def free_display(start: int = 95, end: int = 140) -> str:
-    """The first X display number nobody is using (no socket, no lock file)."""
+def free_display(start: int = 95, end: int = 140, in_use: set[int] | None = None) -> str:
+    """The first X display number no X server listens on.
+
+    Read from the kernel's socket table (live/xdisplay.displays_in_use), not
+    from files in the shared /tmp: a listening server is what makes a number
+    taken, and a socket file a dead server left behind is not one.
+    """
+    taken = displays_in_use() if in_use is None else in_use
     for n in range(start, end):
-        if not Path(f"/tmp/.X11-unix/X{n}").exists() and not Path(f"/tmp/.X{n}-lock").exists():
+        if n not in taken:
             return f":{n}"
     raise RuntimeError(f"no free X display between :{start} and :{end}")
 

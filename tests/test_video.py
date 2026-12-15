@@ -276,7 +276,7 @@ def test_recorder_starts_a_separate_capture_process(tmp_path):
     rec, logs, _, made = recorder(tmp_path)
     assert rec.start()
     cmd = made[0]
-    assert cmd[:4] == [sys.executable, "-m", "live.video", "capture"]
+    assert cmd[:5] == [sys.executable, "-P", "-m", "live.video", "capture"]
     assert cmd[cmd.index("--out") + 1] == str(tmp_path / "videos" / rec.run_id / "run.mp4")
     assert rec.alive() and any("recording to" in line for line in logs)
 
@@ -383,9 +383,10 @@ def test_capture_encodes_a_real_playable_video_from_a_screen_file(tmp_path):
     overlay = tmp_path / "overlay.txt"
     overlay.write_text("run-test  tick 1  M1  step\n")
     proc = subprocess.Popen(
-        [sys.executable, "-m", "live.video", "capture", "--fb", str(fb), "--out", str(out),
+        [sys.executable, "-P", "-m", "live.video", "capture", "--fb", str(fb), "--out", str(out),
          "--overlay", str(overlay), "--fps", "10", "--stats", str(tmp_path / "stats.json")],
-        cwd=str(video.ROOT),
+        cwd=str(tmp_path),  # the capture's cwd is an allowed root, as the run's is
+        env=video.capture_env(),
     )  # fmt: skip
     try:
         deadline = time.monotonic() + 20
@@ -520,11 +521,13 @@ def test_finish_runs_the_rolling_retention_but_never_deletes_its_own_run(tmp_pat
 def test_the_capture_module_is_runnable_as_a_command(tmp_path, monkeypatch):
     seen = {}
     monkeypatch.setattr(video, "capture", lambda *a, **kw: seen.update(args=a, kw=kw) or 0)
+    monkeypatch.chdir(tmp_path)  # relative paths resolve against the cwd, an allowed root
     code = video.main(
         ["capture", "--fb", "fb", "--out", "o.mp4", "--overlay", "t.txt", "--fps", "12"]
     )
     assert code == 0
-    assert seen["args"] == (Path("fb"), Path("o.mp4"), Path("t.txt"))
+    here = tmp_path.resolve()
+    assert seen["args"] == (here / "fb", here / "o.mp4", here / "t.txt")
     assert seen["kw"] == {"fps": 12, "stats": None, "hls_dir": None}
 
 

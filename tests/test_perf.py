@@ -301,7 +301,8 @@ def test_plot_git_order_milestones_dirty_hollow_stops_and_second_panel(tmp_path:
     assert out_png.read_bytes().startswith(b"\x89PNG")
 
 
-def test_main_cli_end_to_end_and_empty_plot(tmp_path: Path) -> None:
+def test_main_cli_end_to_end_and_empty_plot(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)  # CLI paths must lie in the checkout or the cwd
     repo = tmp_path / "repo"
     _init_repo(repo)
     c1 = _commit(repo, "x.txt", "1", _local_iso(2026, 6, 15, 10, 0, 0))

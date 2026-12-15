@@ -9,7 +9,6 @@ entitles us to debug it (/proc/<pid>/mem reading) under Yama ptrace scope 1.
 
 from __future__ import annotations
 
-import socket
 import subprocess
 import time
 from pathlib import Path
@@ -32,6 +31,11 @@ try:
 except ImportError:
     from awaiting import WAIT_LOG, timed_sleep, wait_until
 
+try:
+    from live.xdisplay import display_number, displays_in_use
+except ImportError:
+    from xdisplay import display_number, displays_in_use
+
 #: Post-``Loading script.dat`` markers emitted when script loading finishes.
 #: Empirical audit of 47 real GUI ``game.log`` files: ``Checksum for script``
 #: appears in 46/46 loaded runs (1–7 ms after ``Loading script.dat``), whereas
@@ -46,26 +50,10 @@ LOADED_MARGIN_FLOOR_S = 4.0
 XVFB_READY_TIMEOUT_S = 1.5
 
 
-def _x_socket_path(display: str) -> str | None:
-    """UNIX socket path for a local X display (e.g. ':95' -> '/tmp/.X11-unix/X95')."""
-    spec = display.lstrip(":").split(".", 1)[0]
-    if not spec.isdigit():
-        return None
-    # NOSONAR S5443: /tmp/.X11-unix is the fixed directory the X protocol and Xvfb
-    # use for display sockets (not ours to choose, TMPDIR does not move it). This
-    # only connects to / stats a socket the X server made; it creates and writes nothing.
-    return f"/tmp/.X11-unix/X{spec}"  # NOSONAR
-
-
-def _x_server_accepting(display: str) -> bool:
-    """True when the local X server for `display` accepts a UNIX socket connection."""
-    path = _x_socket_path(display)
-    if path is None:
-        return False
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.settimeout(0.2)
-        sock.connect(path)
-    return True
+def _x_listening(display: str) -> bool:
+    """True while some X server listens on `display`'s socket (kernel socket table)."""
+    number = display_number(display)
+    return number is not None and number in displays_in_use()
 
 
 __all__ = ["FACTORIO", "FACTORIO_DATA", "GameSession", "tool"]
@@ -211,7 +199,7 @@ class GameSession:
         return cfg
 
     def _x_ready(self) -> bool:
-        return _x_server_accepting(self.display)
+        return _x_listening(self.display)
 
     def _game_exited(self) -> bool:
         return self.game is not None and self.game.poll() is not None
@@ -222,8 +210,8 @@ class GameSession:
         if self.fbdir:
             self.fbdir.mkdir(parents=True, exist_ok=True)
             xvfb_cmd += ["-fbdir", str(self.fbdir)]
-        sock_path = _x_socket_path(self.display)
-        preexisting_socket = sock_path is not None and Path(sock_path).exists()
+        # A server already listening there is not ours: never mistake it for ready.
+        preexisting_server = _x_listening(self.display)
         t_xvfb = time.monotonic()
         self.xvfb = subprocess.Popen(
             xvfb_cmd,
@@ -234,7 +222,7 @@ class GameSession:
         def xvfb_ready() -> str | bool:
             if self.xvfb.poll() is not None:
                 return "exited"
-            if preexisting_socket:
+            if preexisting_server:
                 return False
             return self._x_ready()
 

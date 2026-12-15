@@ -312,7 +312,6 @@ def calibrate_px_per_tile(
     d = np.asarray(deltas_tiles, dtype=np.float64).reshape(-1)
     if s.shape != d.shape or s.size == 0:
         raise ValueError(f"need matching non-empty sample lists, got {s.size} vs {d.size}")
-    denom = float(d @ d)
-    if denom == 0.0:
+    if not np.any(d):  # exact: every delta is zero, so k is unconstrained
         raise ValueError("deltas_tiles are all zero; cannot calibrate")
-    return -float(s @ d) / denom
+    return -float(s @ d) / float(d @ d)

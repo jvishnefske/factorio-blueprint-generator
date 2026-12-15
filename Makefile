@@ -15,7 +15,7 @@ FUZZ_SECONDS ?= 60
 fuzz:
 	for t in elfsym maps blueprint energy extract; do \
 		mkdir -p fuzz/work/$$t && \
-		uv run --with atheris==3.1.0 python fuzz/fuzz_$$t.py -max_total_time=$(FUZZ_SECONDS) fuzz/work/$$t fuzz/corpus/$$t || exit 1; \
+		uv run --locked --group fuzz python fuzz/fuzz_$$t.py -max_total_time=$(FUZZ_SECONDS) fuzz/work/$$t fuzz/corpus/$$t || exit 1; \
 	done
 
 clean:

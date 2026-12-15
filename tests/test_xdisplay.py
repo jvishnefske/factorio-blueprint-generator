@@ -217,6 +217,7 @@ def test_xclip_text_file(cli, tmp_path):
     f = tmp_path / "bp.txt"
     f.write_text("0eNfile\n")
     stdin(cli, "", tty=True)
+    cli.chdir(tmp_path)  # the text file must lie in the checkout or the cwd
     assert xclip.main(["--text-file", str(f)]) == 0
     assert FakeOwner.made == [(":96", "0eNfile")]
 

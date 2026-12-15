@@ -25,7 +25,13 @@ THROWAWAY = b"protobot"
 
 
 def main(argv: list[str]) -> int:
-    src, dst = argv[1], argv[2]
+    from factorio_bot.safepath import SCRATCH_ROOT, confine
+    from live.netserver import default_root
+
+    # The session capture may come from the protocol scratch tree; the fixture
+    # is written into the checkout or the cwd.
+    src = confine(argv[1], SCRATCH_ROOT, default_root())
+    dst = confine(argv[2])
     kept = []
     blocks = requests = 0
     for d in read_capture(src):

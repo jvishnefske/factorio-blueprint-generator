@@ -127,7 +127,9 @@ def emulate(elf_path: str, func: str, count: int) -> dict[int, str | None]:
 
 
 def main(argv: list[str]) -> int:
-    elf, func = argv[1], argv[2]
+    from factorio_bot.safepath import NIX_STORE, confine
+
+    elf, func = confine(argv[1], NIX_STORE), argv[2]  # the game binary: repo, cwd or Nix store
     count = int(argv[3]) if len(argv) > 3 else 64
     for k, v in emulate(elf, func, count).items():
         if v is not None:

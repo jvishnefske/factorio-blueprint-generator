@@ -669,6 +669,7 @@ def test_the_cli_recomputes_from_run_dirs(tmp_path, monkeypatch):
     write_run(runs, "run-a", db, mission)
     write_run(runs, "run-d", db, mission)
     monkeypatch.setattr(cb, "SPLIT", {"run-a": "train", "run-d": "heldout"})
+    monkeypatch.chdir(tmp_path)  # CLI paths must lie in the checkout or the cwd
     constants = tmp_path / "c.json"
     argv = [
         "--runs",

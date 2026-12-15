@@ -13,15 +13,19 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Install
-        run: |
-          python -m pip install --quiet pytest==9.2.0 pytest-cov==7.0.0 ruff==0.15.14
-          python -m pip install --quiet -e ".[lp,rx,plot]"
+        # Exactly the versions and hashes in uv.lock, prebuilt wheels only;
+        # --locked fails the job if the lock is out of date with pyproject.toml.
+        # The checkout is imported as is (pytest's pythonpath), never built.
+        run: >-
+          uv sync --locked --python 3.13 --no-build --no-install-project
+          --extra lp --extra rx --extra plot --group dev
       - name: Format check
-        run: ruff format --check .
+        run: uv run --no-sync ruff format --check .
       - name: Lint
-        run: ruff check .
+        run: uv run --no-sync ruff check .
       - name: Tests with coverage floor
-        run: pytest -m "not game and not slow" --cov --cov-fail-under=93 -q
+        run: uv run --no-sync pytest -m "not game and not slow" --cov --cov-fail-under=93 -q
       - name: Whole-mission simulator runs
-        run: pytest -m slow -q
+        run: uv run --no-sync pytest -m slow -q

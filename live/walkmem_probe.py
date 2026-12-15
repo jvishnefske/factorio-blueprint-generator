@@ -66,14 +66,17 @@ def bench(fn, n: int, warmup: int = 20) -> dict:
 
 
 def main() -> None:
-    out_dir = Path(sys.argv[1] if len(sys.argv) > 1 else "live/runs/walkmem").resolve()
+    from factorio_bot.safepath import confined
+
+    # Both paths resolved and kept to the checkout or the cwd.
+    out_dir = confined(sys.argv[1] if len(sys.argv) > 1 else ROOT / "live" / "runs" / "walkmem")
     out_dir.mkdir(parents=True, exist_ok=True)
     results: dict = {}
     rundir = Path(tempfile.mkdtemp(prefix="walkmem-probe-"))
     save = create_save(rundir)
 
     # ---- ground truth first (headless, no GUI yet): tile names per position
-    tiles_cache = Path(sys.argv[2]) if len(sys.argv) > 2 else out_dir / "tiles-truth.json"
+    tiles_cache = confined(sys.argv[2]) if len(sys.argv) > 2 else out_dir / "tiles-truth.json"
     if tiles_cache.exists():
         truth = json.loads(tiles_cache.read_text())
         print(f"[probe] tile truth from cache {tiles_cache}")

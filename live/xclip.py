@@ -244,6 +244,13 @@ class ClipboardOwner:
         self.close()
 
 
+def _text_file(path: str) -> str:
+    """The text of a file inside the checkout or the cwd."""
+    from factorio_bot.safepath import confined
+
+    return confined(path).read_text()
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="own the X CLIPBOARD with a fixed string")
     ap.add_argument(
@@ -255,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
     if args.text_file:
-        text = sys.stdin.read() if args.text_file == "-" else Path(args.text_file).read_text()
+        text = sys.stdin.read() if args.text_file == "-" else _text_file(args.text_file)
     elif args.text is not None:
         text = args.text
     elif not sys.stdin.isatty():

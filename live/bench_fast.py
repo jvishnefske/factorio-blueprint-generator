@@ -287,12 +287,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--record", action="store_true", help="also run every speed while recording")
     args = ap.parse_args(argv)
 
+    from factorio_bot.safepath import confined
     from live.fastmode import FastMode
     from live.lab import create_save
     from live.rig import LiveRig
     from live.video import RunRecorder
 
-    bench = Path(args.bench_dir)
+    bench = confined(args.bench_dir)
     bench.mkdir(parents=True, exist_ok=True)
     save = create_save(bench)  # fresh seed-424242 map, inside the bench dir
     live_save = bench / "game-save.zip"

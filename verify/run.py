@@ -221,8 +221,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--keep", action="store_true", help="retain the workdir after the run")
     args = parser.parse_args(argv)
+    from factorio_bot.safepath import confined
 
-    spec = json.loads(Path(args.spec).read_text())
+    # Both resolved and kept to the checkout or the cwd: the workdir is wiped.
+    args.spec = confined(args.spec)
+    args.workdir = confined(args.workdir)
+    spec = json.loads(args.spec.read_text())
     try:
         result = run_verification(
             spec,

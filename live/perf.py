@@ -19,6 +19,10 @@ from pathlib import Path
 from typing import Any
 
 REPO = Path(__file__).resolve().parent.parent
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+#: The scratch tree live runs are recorded under (the default `runs` is in it).
+SCRATCH_ROOT = Path.home() / ".hermes" / "cache" / "scratch"
 MILESTONES: tuple[str, ...] = ("M1", "M2", "M3", "M5", "M6", "M7", "M8", "M4", "M9", "M10")
 FIELDS: list[str] = [
     "run", "commit", "dirty", "commit_inferred", "seed", "through", "fast",
@@ -32,8 +36,10 @@ _FAST_ON = {"true", "yes", "on", "only"}
 
 
 def _git(*args: str, repo: Path | None = None) -> str:
+    # The checkout is the child's working directory, never an argv element:
+    # git's argv holds only the fixed subcommands of this module.
     out = subprocess.run(
-        ["git", "-C", str(repo or REPO), *args], capture_output=True, text=True, check=False
+        ["git", *args], cwd=repo or REPO, capture_output=True, text=True, check=False
     )
     return out.stdout.strip() if out.returncode == 0 else ""
 
@@ -382,7 +388,7 @@ def _parser() -> argparse.ArgumentParser:
         "runs",
         nargs="?",
         type=Path,
-        default=Path.home() / ".hermes/cache/scratch/fbot/runs",
+        default=SCRATCH_ROOT / "fbot" / "runs",
         help="directory containing run-*/report.json",
     )
     ap.add_argument("out", nargs="?", type=Path, default=Path("perf"), help="output prefix")
@@ -408,6 +414,12 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(sys.argv[1:] if argv is None else argv)
+    from factorio_bot.safepath import confined
+
+    # Paths stay in the checkout, the cwd or the scratch tree the runs live in.
+    args.runs = confined(args.runs, SCRATCH_ROOT)
+    args.out = confined(args.out)
+    args.repo = confined(args.repo) if args.repo is not None else None
     rows = collect(args.runs, backfill=args.backfill, repo=args.repo)
     rows = filter_rows(rows, seed=args.seed, through=args.through, fast=args.fast)
     write_csv(rows, args.out.with_suffix(".csv"))

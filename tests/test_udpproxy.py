@@ -62,7 +62,8 @@ def test_proxy_relays_and_records(tmp_path):
     assert recs[0].client_port == recs[1].client_port == cport
 
 
-def test_main_runs_for_duration(tmp_path, capsys):
+def test_main_runs_for_duration(tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # the capture must go in the checkout or the cwd
     out = tmp_path / "m.fcap"
     assert (
         U.main(["--listen", "0", "--server", "127.0.0.1:9", "--out", str(out), "--duration", "0.2"])
