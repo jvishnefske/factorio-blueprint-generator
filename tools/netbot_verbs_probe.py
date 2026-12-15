@@ -20,6 +20,7 @@ import sys
 import time
 from pathlib import Path
 
+from factorio_bot.safepath import SCRATCH_ROOT, confined
 from live import netproto as P
 from live.netclient import NetClient
 from live.netserver import PristineServer
@@ -353,6 +354,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--port", type=int, default=34314)
     ap.add_argument("--out", type=Path, default=ROOT / "probe-report.json")
     args = ap.parse_args(argv)
+    args.out = confined(args.out, SCRATCH_ROOT)
     pr = Probe(args.port)
     try:
         pr.run()

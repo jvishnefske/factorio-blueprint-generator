@@ -24,6 +24,7 @@ import sys
 import time
 from pathlib import Path
 
+from factorio_bot.safepath import SCRATCH_ROOT, confined
 from live.livenav import LiveNav
 
 ROOT_ENV = "FBOT_LAN_ROOT"
@@ -172,7 +173,11 @@ def run(args) -> int:
     signal.signal(signal.SIGINT, _interrupt)
     root = lan_root()
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    workdir = Path(args.workdir).resolve() if args.workdir else root / "runs" / f"run-{stamp}"
+    workdir = (
+        confined(args.workdir, SCRATCH_ROOT, root)
+        if args.workdir
+        else root / "runs" / f"run-{stamp}"
+    )
     if workdir.exists() and args.fresh:
         shutil.rmtree(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
@@ -209,7 +214,7 @@ def run(args) -> int:
         settings=settings,
         bind=bind,
         run_dir=workdir / "game",
-        save=Path(args.save) if args.save else None,
+        save=confined(args.save, SCRATCH_ROOT, root) if args.save else None,
     )
     session = NetSession((bind, args.port), "netbot", log=say)
     state = None
@@ -265,7 +270,9 @@ def run(args) -> int:
         engine = Engine(backend, journal=workdir / "journal.jsonl", log=say)
         checkpointer = Checkpointer(
             workdir,
-            Path(args.checkpoints) if args.checkpoints else root / "checkpoints",
+            confined(args.checkpoints, SCRATCH_ROOT, root)
+            if args.checkpoints
+            else root / "checkpoints",
             info={"fast": None, "pristine": True, "client": "protocol-only", "lan": True},
             log=say,
         )
@@ -371,7 +378,7 @@ def seed_from_checkpoint(args, workdir: Path, say) -> dict:
     from live.simworld import SimMap
     from live.speedrun import compile_config, compile_furthest
 
-    src = Path(args.from_checkpoint)
+    src = confined(args.from_checkpoint, SCRATCH_ROOT, lan_root())
     meta = ck.load_checkpoint(src)
     cfg = meta.get("config")
     if not cfg:
