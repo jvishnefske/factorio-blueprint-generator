@@ -51,7 +51,10 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
       counted in memory (m5-1097/1128/1096), m5-1105 verified live, PR #33, live 1550/5941;
       next: m5-1551-recipe (picker clicks its first result: burner-inserter for inserter);
       iter 12: m5-1551 picker slot + m5-1653 picker spelling fixed and verified live, PR #35, live 2818/5941;
-      next: m5-2819-wait, the bus chest is a sim-only connected pool nothing feeds live (C3c work)]
+      next: m5-2819-wait, the bus chest is a sim-only connected pool nothing feeds live (C3c work);
+      iter 13: m5-2819 fixed offline (hand plate columns, PR #37), real finite M5 sim 7794 steps 0 fail; live
+      from the 222 checkpoint reached 455/8500 then m5-0456 stone-furnace stuck on cursor (autosave same second);
+      next: m5-0456 cursor, then carry on to ~m5-2401 (first hand chest) from M3-run-20261214-181058]
       memory reads of assembler contents) and record which are real.
 - [ ] C5 M6 (green science, growing mining/smelting) the same way, from the M5 checkpoint.
 - [ ] C6 M7 (oil) and M8 (blue science) as far as the time allows: pipes/fluids layout is the next router.
@@ -104,6 +107,27 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
             checkpoint at --fast, flagged non-pristine;
         (e) the reports record `neural: PATH, actions N, builds N, deletes N`; the run never counts a milestone the
             neural policy reached unless the live report lists it.
+- [ ] C0 UNBLOCK THE MERGE QUEUE (owner-visible blocker, do this BEFORE any new feature work in the next iteration; nothing has merged
+      into main since #30). Facts (2026-12-14 18:00): the tip PRs #33 / #35 / #37 (branch campaign/c4-hand-columns, 50 commits) already
+      CONTAIN every commit of the older stacked PRs #23, #26, #27, #31, #32 (their merge-base is main), which is why those show DIRTY; they
+      are redundant. The tip fails ONE required thing: SonarCloud Code Analysis gate `new_security_rating` (3, needs 1), caused by
+      `pythonsecurity:S8707` (path traversal via argv) in tools/craft_search.py:91 (main() reads Path(argv[1]) and Path(argv[2])). The
+      slow `test` job is also pending for hours.
+      DO: (1) Fix S8707 for real: argparse with typed paths, resolve(strict=True), require is_file() and the expected suffix
+      (.json dump, .cfg/.lang locale), refuse anything else with a clear message, test it (a path with .. segments, a directory, a
+      missing file, a wrong suffix); a NOSONAR is NOT acceptable here. (2) Clear the other new findings on the tip, the mechanical ones
+      first: python:S9073 (43: split `assert a and b` into separate asserts), python:S5778, S8997, S7504, S8518, S9454; python:S3776
+      (9 new, compiler.py 2239 and 1045, beltnet.py:116 complexity 102, beltroute.py:68 complexity 92: split into named helpers
+      with the existing tests as the safety net). Query: https://sonarcloud.io/api/issues/search?componentKeys=jvishnefske_factorio-blueprint-generator&pullRequest=37&issueStatuses=OPEN,CONFIRMED&ps=200
+      and re-query after the push (the PR analysis reruns); do not claim the gate green without reading
+      /api/qualitygates/project_status?projectKey=jvishnefske_factorio-blueprint-generator&pullRequest=37.
+      (3) Rebase/merge main into the tip so it is mergeable, make sure the fast CI jobs pass, and look at why the `test` job takes hours
+      (the slow suite: the model-map M5 sim test reaches its 4 h limit at 14442 s even before this iteration's changes): mark the
+      whole-mission sim tests slow-only in the PR job and run them in a separate non-required job, or split them, WITHOUT
+      lowering what is checked in the fast gate. (4) Once the tip merges, close #23 #26 #27 #31 #32 with a comment (their
+      commits are in main) and drop their branches' labels. Leave #34 (reactive waits) and #36 (alt-mode) alone: they are
+      independent and green apart from the pending test job. #28 (orchestrator) is a separate PR that needs its own conflict fix
+      (pyproject.toml) and a failing `test`/Sonar look: do it after the tip.
       Rule fallback (the compiler's mission) takes over if the policy stalls (C8 step 2 detector fires) and the neural
       episode is rolled back. The bot's default path stays numpy-only; torch is for offline training tools only.
 - [ ] C12 CHEAP TRANSFERS: SPEND LESS TIME PER INSERT (owner: "the bot should know how to control right click to place half of a
@@ -459,3 +483,22 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
   test_m5_automates_red_science (model M5) fails its 4 h bound at 14442 s, identical on the parent commit.
   UNVERIFIED: local slow M10 sim (stopped to keep the host quiet; CI runs it); picker picks other than
   inserter/long-handed/small-electric-pole live (model M10 has light-oil-cracking (1,0), sulfur (0,1)).
+- 2026-12-14 iter 13, C4 (not done; m5-2819 fixed offline, live only partly). PR
+  https://github.com/jvishnefske/factorio-blueprint-generator/pull/37 (branch campaign/c4-hand-columns = `campaign`,
+  stacked on #35). Commits 8df01f9 (compiler: hand plate columns), b3705f3 (PROGRESS). Cause: every M5 plate take
+  (46 iron/1704 plates, 12 copper/266) read the `connected` monitor chest that only the sim fills. Fix: M5 builds a
+  belted smelting column per plate for the hands (hand_feeders, 1 plate/s, own belted ore+coal drills) ending in a
+  chest (chest_sink); plate_source sends ensure_item/obtain there; belted smelters no longer mark smelter_built;
+  _wire_chain keeps poles off belted port fronts (a coal pole walled the copper ore lane); a map with no room
+  (model map at M10) recompiles without them as a layout gap. Real map finite M5 sim: 7794 steps, 21987 game s,
+  0 failures (infinite: 7186, 0); no M5 take reads a connected chest (was 58). 3 new tests fail on the old code.
+  Fast suite 1555 passed, cov 95%, ruff clean (local-only fails: test_perf no matplotlib, test_events/test_tickstream
+  no reactivex). Real finite M10 does not compile, same on the parent (coal column), pre-existing.
+  LIVE, x10 NOT pristine: the change moves M5 from m5-0406 (coal/power sized for the columns), so only
+  M3-run-20261213-223312 (222 kept) resumes it. run-20261214-181058: 455/8500 verified, 0 recoveries up to
+  m5-0455, then m5-0456-insert (5 stone-furnace into the cell assembler) failed "could not put stone-furnace back:
+  it is still on the cursor" at 18:29:58, the second _autosave3 was written; every retry of m5-0457 failed the
+  same, stopped by hand 18:31. New checkpoint M3-run-20261214-181058 (453 kept, cut from _autosave2 18:29:33).
+  NEXT BLOCKER: m5-0456 cursor stuck (look at run.mp4 ~19:00 and the inventory: full pocket or autosave freeze?),
+  then carry the run to ~m5-2401 (first hand chest) and m5-2493 (first hand take) to verify the columns live.
+  UNVERIFIED: hand columns live (not reached); slow suite locally (CI runs it).
