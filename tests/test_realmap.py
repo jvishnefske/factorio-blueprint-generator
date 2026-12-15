@@ -414,7 +414,8 @@ def test_inserter_crafts_name_the_second_search_result_and_m3_has_no_slots():
     mission = compile_real("M5", finite=True)
     crafts = [s for s in mission.steps if s.kind == "craft"]
     inserters = [s for s in crafts if (s.params.get("recipe") or s.params["item"]) == "inserter"]
-    assert inserters and all(s.params.get("slot") == [1, 0] for s in inserters)
+    assert inserters
+    assert all(s.params.get("slot") == [1, 0] for s in inserters)
     assert not [s.id for s in crafts if s.milestone in ("M1", "M2", "M3") and "slot" in s.params]
 
 
@@ -425,7 +426,8 @@ def test_inserter_recipes_name_the_second_picker_result():
     mission = compile_real("M5", finite=True)
     recipes = [s for s in mission.steps if s.kind == "set_recipe"]
     inserters = [s for s in recipes if s.params["recipe"] == "inserter"]
-    assert inserters and all(s.params.get("slot") == [1, 0] for s in inserters)
+    assert inserters
+    assert all(s.params.get("slot") == [1, 0] for s in inserters)
     early = [s.id for s in recipes if s.milestone in ("M1", "M2", "M3") and "slot" in s.params]
     assert not early
 

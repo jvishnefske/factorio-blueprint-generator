@@ -1770,7 +1770,8 @@ def test_reapproach_does_not_stand_on_a_belt():
     # A splitter turned east covers two tiles across the line.
     split = EntityView(ptr=9, cls="Splitter", name="splitter", x=104.5, y=-20.0, direction=4)
     state.entities = [split]
-    assert live._on_belt((104.5, -20.6)) and not live._on_belt((104.5, -18.4))
+    assert live._on_belt((104.5, -20.6))
+    assert not live._on_belt((104.5, -18.4))
 
 
 def test_reapproach_keeps_clear_of_big_things_and_leaves_other_steps_alone():

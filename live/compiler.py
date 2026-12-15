@@ -2806,12 +2806,20 @@ class Compiler:
         end = 4 * count
         for i in range(count):
             bx = 4 * i
-            ents.append(Entity("lab", bx + 1.5, 3.5))
-            ents.append(Entity("inserter", bx + 1.5, 1.5, 0))  # picks (bx+1, 0)
-            ents.append(Entity(CELL_POLE, bx + 3.5, 1.5))
+            ents.extend(
+                [
+                    Entity("lab", bx + 1.5, 3.5),
+                    Entity("inserter", bx + 1.5, 1.5, 0),  # picks (bx+1, 0)
+                    Entity(CELL_POLE, bx + 3.5, 1.5),
+                ]
+            )
             if tapped:
-                ents.append(Entity(CELL_POLE, bx + 3.5, 5.5))
-                ents.append(Entity("inserter", bx + 1.5, 5.5, 8))  # picks (bx+1, 6)
+                ents.extend(
+                    [
+                        Entity(CELL_POLE, bx + 3.5, 5.5),
+                        Entity("inserter", bx + 1.5, 5.5, 8),  # picks (bx+1, 6)
+                    ]
+                )
             if len(tapped) > 1:
                 ents.append(Entity("long-handed-inserter", bx + 2.5, 5.5, 8))  # (bx+2, 7)
         ents += [Entity("transport-belt", x + 0.5, 0.5, 4) for x in range(end)]

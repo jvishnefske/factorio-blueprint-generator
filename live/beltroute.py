@@ -205,11 +205,11 @@ def route_belt(
         raise RouteError(f"belt route: best route from {start} to {goal} crosses itself")
 
     pieces: list[Entity] = []
-    for i, (t, _, hopped) in enumerate(path):
+    for i, (t, prev_dir, hopped) in enumerate(path):
         if i + 1 < len(path):
             d = _dir_between(t, path[i + 1][0])
         else:
-            d = end_dir if end_dir is not None else path[i][1]
+            d = end_dir if end_dir is not None else prev_dir
         entrance = i + 1 < len(path) and path[i + 1][2]
         if entrance:
             pieces.append(Entity(underground, t[0] + 0.5, t[1] + 0.5, d, extra={"type": "input"}))
