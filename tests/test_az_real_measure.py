@@ -153,3 +153,33 @@ def test_first_researched_also_returns_the_reading_before_the_previous():
 
     got = me.first_researched([str(i) for i in range(6)], {"a"}, dump)
     assert got["prev"]["ticks"] == 300 and got["prev2"]["ticks"] == 200
+
+
+def test_finish_ticks_counts_from_control_and_skips_unrefined_runs():
+    got = me.finish_ticks(
+        {
+            "run1": {"control_tick": 100, "bracket": {"finish_tick_estimate": 1100.0}},
+            "run2": {"control_tick": 100, "bracket": {"finish_tick_estimate": None}},
+            "run3": {"control_tick": 100, "bracket": None},
+        }
+    )
+    assert got == {"run1": 1000.0}
+
+
+def test_cli_adds_the_refined_finish_when_brackets_exist(tmp_path, capsys, monkeypatch):
+    root = tmp_path / "r0b"
+    root.mkdir()
+    make_run(root, "run1", [10, 20], m3=900)
+    make_run(root, "run2", [10, 21], m3=910)
+    (root / "r0-brackets.json").write_text(
+        json.dumps(
+            {
+                "run1": {"control_tick": 5, "bracket": {"finish_tick_estimate": 605.0}},
+                "run2": {"control_tick": 5, "bracket": {"finish_tick_estimate": 665.0}},
+            }
+        )
+    )
+    monkeypatch.setattr("factorio_bot.safepath.SCRATCH_ROOT", str(tmp_path))
+    assert me.main(["r0", str(root)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["finish"]["mean_ticks"] == 630.0 and out["finish"]["n"] == 2
