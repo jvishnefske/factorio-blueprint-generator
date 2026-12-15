@@ -123,11 +123,14 @@ class PristineServer:
         seed: int = SEED,
         settings: dict | None = None,
         bind: str = "127.0.0.1",
+        run_dir: Path | None = None,
+        save: Path | None = None,
     ):
         self.bind = bind
+        self.start_save = save  # a save to boot instead of the seed's fresh template
         self.root = (root or default_root()).resolve()
         self.name = name or datetime.now().strftime("srv-%Y%m%d-%H%M%S-%f")
-        self.dir = self.root / "runs" / self.name
+        self.dir = Path(run_dir).resolve() if run_dir else self.root / "runs" / self.name
         self.port = port or free_udp_port()
         self.seed = seed
         self.settings = settings or server_settings()
@@ -140,7 +143,7 @@ class PristineServer:
         return self.proc.pid
 
     def start(self, timeout: float = 180.0) -> PristineServer:
-        template = ensure_template(self.root, self.seed)
+        template = self.start_save or ensure_template(self.root, self.seed)
         (self.dir / "saves").mkdir(parents=True, exist_ok=False)
         save = self.dir / "saves" / "server.zip"
         shutil.copyfile(template, save)
