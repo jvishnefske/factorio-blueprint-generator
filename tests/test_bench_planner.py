@@ -53,17 +53,17 @@ def test_rows_and_table():
 
 
 def test_the_sim_command_carries_planner_and_ore(tmp_path):
-    cmd = bench.sim_command("lp", "M5", tmp_path / "r.json", "iron-ore=600")
+    cmd = bench.sim_command("lp", "M5", "iron-ore=600")
     assert cmd[cmd.index("--planner") + 1] == "lp"
     assert cmd[cmd.index("--ore") + 1] == "iron-ore=600"
-    assert "--ore" not in bench.sim_command("default", "M5", tmp_path / "r.json", None)
+    assert "--ore" not in bench.sim_command("default", "M5", None)
 
 
 def test_main_runs_both_planners(monkeypatch, tmp_path):
     class Proc:
-        def __init__(self, cmd, stdout, stderr):
+        def __init__(self, cmd, cwd, stdout, stderr):
             self.cmd, self.returncode = cmd, 0
-            path = Path(cmd[cmd.index("--report") + 1])
+            path = Path(cwd) / cmd[cmd.index("--report") + 1]
             if "lp" not in cmd:
                 path.write_text(json.dumps(report()))
             else:
@@ -93,5 +93,5 @@ def test_parse_ore_and_finite_terrain():
 
 
 def test_the_sim_command_can_ask_for_calibrated_timings(tmp_path):
-    assert "--calibrated" in bench.sim_command("lp", "M5", tmp_path / "r.json", None, True)
-    assert "--calibrated" not in bench.sim_command("lp", "M5", tmp_path / "r.json", None)
+    assert "--calibrated" in bench.sim_command("lp", "M5", None, True)
+    assert "--calibrated" not in bench.sim_command("lp", "M5", None)

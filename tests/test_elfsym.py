@@ -261,3 +261,12 @@ def test_load_base_skips_lines_that_are_not_mappings() -> None:
     maps = "0x10-0x20 r-xp 0 0 0 /opt/factorio/bin/factorio\n" + MAPS
     assert load_base(maps, "/opt/factorio/bin/factorio") == 0x400000
     assert load_base("zz-yy r 0 0 0 /x/factorio\n", "/x/factorio") is None
+
+
+def test_the_cli_refuses_a_path_outside_the_allowed_roots(tmp_path, monkeypatch, capsys):
+    from factorio_bot.safepath import UnsafePathError
+    from live.elfsym import _main
+
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(UnsafePathError):
+        _main(["../elsewhere.so", "x"])
