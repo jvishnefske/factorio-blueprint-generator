@@ -25,6 +25,15 @@ from az.real.rig import RigConfig, write_json
 from factorio_bot.safepath import SCRATCH_ROOT, confined
 
 MAX_FILLER_WAITS = 12
+#: A whole episode is played again when the protocol link, not the game, failed.
+MAX_ATTEMPTS = 3
+INFRA_MARKERS = ("JoinError", "ticks never arrived", "disconnected while", "skip storm")
+
+
+def is_infra_failure(failure: str | None) -> bool:
+    """Did the episode fail on the bot's connection (a rejoin that never worked, a walk whose
+    ticks never came) rather than on anything the plan did?"""
+    return bool(failure) and any(m in str(failure) for m in INFRA_MARKERS)
 
 
 class PlanAgent:
@@ -174,39 +183,48 @@ def main(argv: list[str] | None = None, rig_factory=None) -> int:
         with logfile.open("a") as fh:
             fh.write(line + "\n")
 
-    cfg = EnvConfig(
-        RigConfig(
-            workdir=workdir,
-            port=args.port,
-            oracle_port=args.oracle_port,
-            root=root,
-            seed=args.seed,
-            speed=args.speed,
-            rcon_port=args.rcon_port,
-            log=log,
-        )
-    )
     site_plan = sites.plan_sites(world_mod.real_map(True))
-    env = RealEnv(cfg, site_plan, rig_factory=rig_factory or GameRig)
-    if actions is not None:
-        agent = PlanAgent(actions)
-    else:
+    shard_dir = confined(args.shard_dir, SCRATCH_ROOT) if args.shard_dir else None
+
+    def make_agent():
+        if actions is not None:
+            return PlanAgent(actions)
         from az.real.agent import SearchAgent, SearchSettings
         from az.real.surrogate import Residual
         from live.azinfer import Net
 
         net = Net.from_npz(confined(args.net, SCRATCH_ROOT))
         residual = Residual.load(confined(args.residual, SCRATCH_ROOT)) if args.residual else None
-        agent = SearchAgent(
+        return SearchAgent(
             site_plan,
             net.evaluator,
             residual or Residual(),
             SearchSettings(sims=args.sims, noise=args.noise, temp_moves=15 if args.noise else 0),
             seed=args.seed_agent,
         )
-    shard_dir = confined(args.shard_dir, SCRATCH_ROOT) if args.shard_dir else None
+
+    infra: list[str] = []
+    result = None
     try:
-        result = run_episode(env, agent, log=log, shard_dir=shard_dir, name=args.name)
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            cfg = EnvConfig(
+                RigConfig(
+                    workdir=workdir if attempt == 1 else workdir / f"retry{attempt}",
+                    port=args.port,
+                    oracle_port=args.oracle_port,
+                    root=root,
+                    seed=args.seed,
+                    speed=args.speed,
+                    rcon_port=args.rcon_port,
+                    log=log,
+                )
+            )
+            env = RealEnv(cfg, site_plan, rig_factory=rig_factory or GameRig)
+            result = run_episode(env, make_agent(), log=log, shard_dir=shard_dir, name=args.name)
+            if result["ok"] or not is_infra_failure(result["failure"]):
+                break
+            infra.append(str(result["failure"]))
+            log(f"[episode] transport failure, playing again: {result['failure']}")
     except KeyboardInterrupt:
         log("[episode] interrupted")
         return 130
@@ -214,6 +232,8 @@ def main(argv: list[str] | None = None, rig_factory=None) -> int:
         log(f"[episode] failed: {type(exc).__name__}: {exc}")
         write_json(workdir / "error.json", {"error": f"{type(exc).__name__}: {exc}"})
         return 1
+    result["attempts"] = len(infra) + 1
+    result["infra_failures"] = infra
     write_json(workdir / "result.json", result)
     log(f"[episode] done ok={result['ok']} goal={result['goal_time_s']} wall={result['wall_s']}")
     return 0 if result["ok"] else 1
