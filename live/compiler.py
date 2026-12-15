@@ -37,7 +37,7 @@ with their recipes set but without pipes, and the module is recorded in
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from factorio_bot import gamedata, layout, lp, solver, techstate
 from factorio_bot.blueprint import Entity, assemble, encode
@@ -533,6 +533,11 @@ class Config:
     belt_logistics: bool = True
     #: Assembling machines the cell may grow to (built four to a pole).
     cell_machines: int = 8
+    #: C4 m5-2819: the plates the run's hands take come from belted smelting
+    #: columns of their own that end in a chest (Compiler.hand_feeders), not
+    #: from the monitor chest, which only the simulator fills. A map with no
+    #: room for their drill columns compiles without them (a layout gap).
+    hand_columns: bool = True
 
 
 #: Researched with hand-made science at the end of M3 (what M5 needs first).
@@ -565,6 +570,7 @@ class Compiler:
     ):
         self.gd = gd or gamedata.load()
         source = terrain or SimMap.nauvis_like()
+        self._source = source
         # The compiler owns a copy: clearing a block or chopping a tree is a
         # projection of what the run will have done by that point, and the
         # caller's map must not change underneath it.
@@ -590,6 +596,12 @@ class Compiler:
         self._milestone = "M0"
         self._bus_chest: tuple[float, float] | None = None
         self._bus_chest_step: m.Step | None = None
+        # Logistics v1 (C4, m5-2819): plate -> the chest a belted smelting
+        # column of its own fills, where the run's hands take that plate.
+        self.plate_chests: dict[str, tuple[float, float]] = {}
+        # The tile in front of each belted module's input port: where that
+        # lane's belt has to come in, so no pole may stand there.
+        self.port_fronts: set[tuple[int, int]] = set()
         # (drill, furnace, plate) pairs from M2: they mine and smelt on their
         # own, so later milestones only have to fuel them and take the output.
         self.pairs: list[tuple[tuple[float, float], tuple[float, float], str]] = []
@@ -1660,7 +1672,7 @@ class Compiler:
         long it drifts. A wait-then-take against the chest is checked at
         runtime, so a drifted projection cannot strand a craft.
         """
-        if self._bus_chest is not None and self.smelter_built.get(item):
+        if self.plate_source(item) is not None:
             # Not "top up to count" but "fetch count": the projection is never
             # trusted for plates, because the take is verified at runtime and
             # a spare plate in the pocket costs nothing.
@@ -1780,8 +1792,7 @@ class Compiler:
                 pairs = any(p[2] == plate for p in self.pairs)
                 if (
                     pairs
-                    and self._bus_chest is not None
-                    and self.smelter_built.get(plate)
+                    and self.plate_source(plate) is not None
                     and not self.pairs_have_ore(plate, want)
                 ):
                     # The bootstrap pairs' ore is spent (the map says how much
@@ -2284,6 +2295,8 @@ class Compiler:
                     continue
                 if n in self.built or n in avoid or n in self.terrain.water:
                     continue
+                if n in self.port_fronts:  # a lane's belt comes in here
+                    continue
                 came[n] = t
                 h = gap((n[0] + 0.5, n[1] + 0.5), target) / reach
                 heapq.heappush(frontier, (g + 1 + h, g + 1, n))
@@ -2333,11 +2346,11 @@ class Compiler:
         """
         tech = techstate.TechState(gd=self.gd, researched=frozenset(self.researched))
         plan = handcraft(self.gd, tech, {item: count}, stock=self._budget(frozenset({item})))
-        on_the_bus = self._bus_chest is not None and self.smelter_built.get(item)
-        if not plan.missing and not on_the_bus:
+        source = self.plate_source(item)
+        if not plan.missing and source is None:
             self.supply({item: count}, ignore_stock=frozenset({item}))
             return
-        chest = self.bus_chest()
+        chest = source or self.bus_chest()
         self.notes.append(f"{item} x{count} comes from the factory")
         # The monitor chest shows one stack of each item, so a big order is
         # taken in stack-sized rounds.
@@ -2692,12 +2705,18 @@ class Compiler:
         self.acquire(self.module_items(mod))
         self.modules.append(mod)
         self.extra_watts += self.module_watts(mod)
-        if mod.smelt_recipe:
+        if mod.smelt_recipe and not belted:
+            # A belted column's plates ride its own belt, not the bus.
             self.smelter_built[mod.smelt_recipe] = self.smelter_rate.get(mod.smelt_recipe, 1.0)
         # Stamping a blueprint only helps once there are bots to build the
         # ghosts: before the first roboport, a stamped module stays a field of
         # ghosts forever (seen offline). Hand-placing always works.
         if belted:
+            sx, sy = STEP_OF[mod.port_dir]
+            self.port_fronts |= {
+                (hx + mod.origin[0] - sx, hy + mod.origin[1] - sy)
+                for hx, hy in mod.in_ports.values()
+            }
             self._place_module(mod, belted=True)
         elif (
             self.cfg.use_blueprints
@@ -3488,6 +3507,20 @@ class Compiler:
             f"(now {self.power_capacity / 1e6:.1f} MW), {drills} coal drills"
         )
 
+    def plate_source(self, item: str) -> tuple[float, float] | None:
+        """Where the run's hands take `item` from the factory, if anywhere.
+
+        A plate with a belted hand column (`hand_column`) comes out of that
+        column's chest, which the game really fills. Otherwise a plate the
+        bus smeltery makes comes out of the monitor chest (the shared-pool
+        model: live, nothing fills it - m5-2819 waited 1800 s on 0 plates).
+        """
+        if item in self.plate_chests:
+            return self.plate_chests[item]
+        if self._bus_chest is not None and self.smelter_built.get(item):
+            return self._bus_chest
+        return None
+
     def bus_chest(self) -> tuple[float, float]:
         """A connected chest: the factory's observable window (and our stock)."""
         if self._bus_chest is None:
@@ -3658,7 +3691,9 @@ class Compiler:
             labs = self.lab_row(self.cfg.labs, pack, sorted(later))
         else:
             labs = self.module_from_lines("labs", [(None, "lab", self.cfg.labs)])
-        load = [red, labs, *smelters, *feeders.values()]
+        hands = self.hand_feeders() if belted and self.cfg.hand_columns else {}
+        feed_watts += self.feed_watts(hands)
+        load = [red, labs, *smelters, *feeders.values(), *hands.values()]
         watts = self.power_for(load, extra_watts=1.0e6 + feed_watts)
 
         self.mining_module(FUEL, 1.0 + watts / 4.0e6, drill="burner-mining-drill")
@@ -3666,6 +3701,8 @@ class Compiler:
         # the first, hand-fuelled boiler alone drains it, and the assembler
         # cell (the hand-craft limit) hangs off the same network.
         self.power_module(self.power_for(load, extra_watts=1.0e6 + feed_watts))
+        for plate, column in sorted(hands.items()):
+            self.build_hand_column(plate, column)
         self.supply_ore(smelters)
         for mod in smelters:
             self.build_module(mod, near=(chest[0] + 10, chest[1] - 30))
@@ -3742,6 +3779,69 @@ class Compiler:
         self.route_link(feeder, red, plate)
         for item, count in sorted(self.feed_drills(feeder).items()):
             self.belted_feed(item, count, feeder, item, rate=feeder.inputs[item])
+
+    def hand_feeders(self) -> dict[str, Module]:
+        """A belted smelting column per hand plate, sized for the hands alone.
+
+        The run's own crafting takes plates out of the factory (ensure_item).
+        The bus smeltery's monitor chest is the shared-pool model, and live
+        nothing fills it: m5-2819 waited 1800 s for 24 iron plates in a chest
+        that held the 100 coal put in by hand. These columns are fed by their
+        own belted drills and end in a chest (`chest_sink`), so the plates the
+        run takes are ones the game made. A plate whose column gets no belt
+        ports stays on the bus (a layout gap).
+        """
+        out: dict[str, Module] = {}
+        for plate in ("iron-plate", "copper-plate"):
+            mod = self.plate_module(plate, self.HAND_ALLOWANCE, suffix="-hand")
+            ore = self.gd.recipes[plate].ingredients[0].name
+            if mod.out_port is None or not {ore, FUEL} <= set(mod.in_ports):
+                self.layout_gaps.append(f"{mod.name}: no belt ports, {plate} stays on the bus")
+                continue
+            out[plate] = mod
+        return out
+
+    def chest_sink(self, item: str) -> Module:
+        """One belt tile flowing east into an inserter and a chest.
+
+        The end of a hand column's plate lane: the chest is what the run takes
+        from, and once it is full the lane backs up and the column idles.
+        """
+        ents = [
+            Entity("transport-belt", 0.5, 0.5, 4),
+            Entity("inserter", 1.5, 0.5, 12),  # picks (0, 0), drops into (2, 0)
+            Entity(self.cfg.monitor_chest, 2.5, 0.5),
+            Entity(CELL_POLE, 1.5, 1.5),
+        ]
+        return Module(
+            name=f"sink-{item}",
+            entities=ents,
+            layout_complete=True,
+            note=f"{item} lane into a chest",
+            in_ports={item: (0, 0)},
+            port_dir=4,
+            sink=(2, 0),
+        )
+
+    def build_hand_column(self, plate: str, feeder: Module) -> tuple[float, float]:
+        """Build `feeder` and its sink near the base, belt drills on its ore
+        and coal into it, and make its chest the plate's source for the hands."""
+        sink = self.chest_sink(plate)
+        base = self._bus_chest or self.pos
+        sources = [self._nearest_tile(item, base) for item in sorted(self.feed_drills(feeder))]
+        self.build_module(feeder, near=_median([base, *sources]), belted=True)
+        # The input lanes first: the plate belt is one tile out of the column,
+        # and routed first it can run across the tile an input lane needs.
+        for item, count in sorted(self.feed_drills(feeder).items()):
+            self.belted_feed(item, count, feeder, item, rate=feeder.inputs[item])
+        ox, oy = feeder.origin
+        tail = (feeder.out_port[0] + ox, feeder.out_port[1] + oy)
+        self.build_module(sink, near=(tail[0] + 3, tail[1] + 3), belted=True)
+        self.route_link(feeder, sink, plate)
+        chest = (sink.sink[0] + sink.origin[0] + 0.5, sink.sink[1] + sink.origin[1] + 0.5)
+        self.plate_chests[plate] = chest
+        self.notes.append(f"{plate} for the hands: {feeder.name} into the chest at {chest}")
+        return chest
 
     def _nearest_tile(self, resource: str, to: tuple[float, float]) -> tuple[int, int]:
         patch = self.terrain.patch(resource)
@@ -4121,6 +4221,28 @@ class Compiler:
         if through not in order:
             raise CompileError(f"unknown milestone {through!r}; known: {order}")
         wanted = order[: order.index(through) + 1]
+        try:
+            return self._compile(through, wanted)
+        except CompileError as exc:
+            if not self.plate_chests:
+                raise
+            # The hand columns' drill columns took ore a later column needed
+            # (the model map's one small coal patch). Compile again without
+            # them: the hands then take plates off the monitor chest, which
+            # only the simulator fills, so it is recorded as a gap.
+            # Start over on this same object, keeping any method a caller
+            # patched onto it (buildorder.mark_milestones wraps build_module).
+            patched = {k: v for k, v in vars(self).items() if hasattr(Compiler, k)}
+            Compiler.__init__(
+                self, terrain=self._source, gd=self.gd, config=replace(self.cfg, hand_columns=False)
+            )
+            vars(self).update(patched)
+            mission = self.compile(through)
+            self.layout_gaps.append(f"no room for the hand columns ({exc}): plates off the bus")
+            mission.meta["layout_gaps"] = sorted(set(self.layout_gaps))
+            return mission
+
+    def _compile(self, through: str, wanted: list[str]) -> m.Mission:
         plan = self.factory_plan()
         self.notes.append(
             f"research plan: {len(plan.order)} techs, {plan.labs} labs, "

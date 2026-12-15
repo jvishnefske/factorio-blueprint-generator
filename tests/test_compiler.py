@@ -789,11 +789,13 @@ def test_smeltery_is_sized_for_the_whole_plan_not_per_pack():
     comp = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD)
     mission = comp.compile(through="M6")
     # The bus smeltery: red science's own belted column (smelting-*-red,
-    # campaign C3b) feeds only red science, never the shared pool.
+    # campaign C3b) feeds only red science, and the hands' column
+    # (smelting-*-hand, C4 m5-2819) only the chest the run takes from;
+    # neither feeds the shared pool.
     iron = [
         m
         for m in mission.meta["modules"]
-        if m["name"].startswith("smelting-iron-plate") and not m["name"].endswith("-red")
+        if m["name"].startswith("smelting-iron-plate") and not m["name"].endswith(("-red", "-hand"))
     ]
     assert len(iron) == 1, "more than one iron smeltery was built"
     red = [m["name"] for m in mission.meta["modules"] if m["name"].endswith("-red")]
