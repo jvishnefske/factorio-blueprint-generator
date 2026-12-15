@@ -11,6 +11,7 @@ from live import netproto as P
 from live.engine import BackendError, Engine
 from live.mission import Condition, Mission, Step
 from live.netexec import NetBackend
+from live.netsession import SessionLost
 from live.netverbs import Verbs
 from live.state import EntityView
 
@@ -177,6 +178,10 @@ class FakeSession:
 
     def flush(self, timeout=10.0):
         return self.w.flush(timeout)
+
+    @property
+    def disconnected_reason(self):
+        return self.w.disconnected_reason
 
 
 @pytest.fixture
@@ -350,10 +355,53 @@ def test_observe_builds_a_world_view_with_the_session_tick(backend, world):
     assert view.entity_at(3.0, 0.0, name="stone-furnace") is not None
 
 
-def test_a_failed_flush_is_a_backend_error(backend, world):
+def test_a_failed_flush_is_a_backend_error_unless_the_link_is_dead(backend, world):
     world.flush = lambda timeout=10.0: False
     with pytest.raises(BackendError, match="did not run past"):
         backend.do_rotate(step("rotate", x=0.0, y=0.0))
+    world.disconnected_reason = "no server tick for 10 s"
+    with pytest.raises(SessionLost, match="no server tick"):
+        backend.do_rotate(step("rotate", x=0.0, y=0.0))
+
+
+def test_a_dead_link_is_retried_after_a_rejoin_not_failed(backend, world):
+    """The engine retries what raises something other than BackendError, and calls recover
+    between attempts, which is where the session joins again (live: r18-m5 retried a walk on a
+    dead link 12 times because nothing noticed it was dead)."""
+    rejoined = []
+
+    def ensure():
+        if world.disconnected_reason:
+            rejoined.append(world.disconnected_reason)
+            world.disconnected_reason = None
+        return bool(rejoined)
+
+    world.ensure = ensure
+    real_flush = world.flush
+    died = {"once": False}
+
+    def flush(timeout=10.0):
+        if not died["once"]:  # the link dies in the middle of the first attempt
+            died["once"] = True
+            world.disconnected_reason = "no server tick for 10 s"
+        return False if world.disconnected_reason else real_flush(timeout)
+
+    world.flush = flush
+    mission = Mission(
+        name="dead-link",
+        steps=[
+            Step(
+                id="a-rotate",
+                kind="rotate",
+                params={"x": 3.0, "y": 0.0, "steps": 1},
+                expect=[Condition("near", {"x": 0.0, "y": 0.0})],
+            )
+        ],
+    )
+    report = Engine(backend, log=lambda *_: None, sleep=lambda _s: None).run(mission)
+    assert report.ok, report.summary()
+    assert rejoined == ["no server tick for 10 s"]
+    assert report.results[0].attempts == 2
 
 
 def test_engine_runs_a_mission_through_the_backend(backend, world):

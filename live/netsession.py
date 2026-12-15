@@ -23,6 +23,11 @@ from live.netclient import JoinError, NetClient
 EFFECT_TICKS = 8
 
 
+class SessionLost(JoinError):
+    """The link to the server is dead (dropped, or the server's tick stopped). A step that
+    fails with this is retried after the engine's recover hook joins again."""
+
+
 class NetSession:
     def __init__(
         self,
