@@ -54,6 +54,12 @@ MAX_SYNC_PER_HEARTBEAT = 32
 #: this long mean the closure stream and the server's schedule have come apart (seen live
 #: after repeated stalls: the client confirms one skip per tick and never sends a closure
 #: again, until the server drops it). The only way out is to rejoin.
+#: A server that runs sends one heartbeat with a new tick every 1/60 s. This long without the
+#: newest tick moving, while we keep sending, is a dead session: the server dropped us (its
+#: PeerDisconnect never reached us), the link is gone, or our sequence stalled (a heartbeat
+#: the server no longer holds; live r17/r18-m5). The longest legitimate silence is a blocking
+#: autosave, well under this.
+DEAD_SECONDS = 10.0
 SKIP_STORM_SECONDS = 3.0
 SKIP_STORM_MIN_NOTICES = 90
 
@@ -95,7 +101,10 @@ class NetClient:
         username: str = "netbot",
         log=print,
         download_map: bool = True,
+        dead_after: float = DEAD_SECONDS,
     ):
+        self.dead_after = dead_after
+        self._progress_at: float | None = None  # when last_server_tick last moved
         self.server = server
         self.username = username.encode()
         self.download_map = download_map
@@ -269,9 +278,10 @@ class NetClient:
                 self.stats.resent_on_request += 1
                 self._trace("resend", q)
         for c in hb.closures:
-            self.last_server_tick = (
-                c.tick if self.last_server_tick is None else max(self.last_server_tick, c.tick)
-            )
+            newest = c.tick if self.last_server_tick is None else max(self.last_server_tick, c.tick)
+            if newest != self.last_server_tick:
+                self._progress_at = time.monotonic()
+            self.last_server_tick = newest
             for a in c.actions:
                 if a.type in (P.ACTION["CheckCRCHeuristic"], P.ACTION["CheckCRC"]):
                     self.stats.crc_actions_seen += 1
@@ -479,6 +489,24 @@ class NetClient:
             if time.monotonic() >= end:
                 break
         self._send_heartbeat()
+        self.check_alive()
+
+    def check_alive(self, now: float | None = None) -> bool:
+        """End the session (set `disconnected_reason`) when the server's tick has stood still
+        for `dead_after` seconds. True while the session looks alive."""
+        if self.disconnected_reason is not None:
+            return False
+        if self._progress_at is None:
+            return True
+        now = time.monotonic() if now is None else now
+        if now - self._progress_at > self.dead_after:
+            stuck = now - self._progress_at
+            self.disconnected_reason = (
+                f"no server tick for {stuck:.0f} s (stuck at {self.last_server_tick})"
+            )
+            self.log(f"[net] {self.disconnected_reason}")
+            return False
+        return True
 
     def run_for(self, seconds: float) -> None:
         end = time.monotonic() + seconds

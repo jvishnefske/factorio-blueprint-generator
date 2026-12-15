@@ -20,6 +20,7 @@ from dataclasses import dataclass
 
 from live import netproto as P
 from live.nav import astar
+from live.netsession import SessionLost
 from live.octile import smooth
 
 #: Tiles the character moves per tick at full speed (38/256, measured live).
@@ -130,9 +131,9 @@ class NetMover:
         deadline = self.clock() + (t - c.last_server_tick) / 60 + 15.0
         while c.last_server_tick < t + SETTLE_TICKS:
             if c.disconnected_reason is not None:
-                raise RuntimeError(f"disconnected while walking: {c.disconnected_reason}")
+                raise SessionLost(f"disconnected while walking: {c.disconnected_reason}")
             if self.clock() > deadline:
-                raise RuntimeError("the walk's ticks never arrived")
+                raise SessionLost("the walk's ticks never arrived")
             self.sleep(0.01)
         self.sleep(0.03)  # the position in memory is the server's, a tick or two ahead of ours
         return sum(leg.ticks for leg in legs)

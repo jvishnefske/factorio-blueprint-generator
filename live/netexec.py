@@ -24,6 +24,7 @@ from live.actions import (
 )
 from live.engine import BackendError
 from live.mission import EntitySpec, Step, WorldView
+from live.netsession import SessionLost
 
 #: Tiles. Placing and item transfers reach 10 in the game; stay well inside it.
 BUILD_REACH = 8.0
@@ -148,6 +149,9 @@ class NetBackend:
 
     def _flush(self) -> None:
         if not self.session.flush():
+            reason = self.session.disconnected_reason
+            if reason is not None:  # a dead link is not this step's fault: retry after a rejoin
+                raise SessionLost(f"the session is gone ({reason})")
             raise BackendError("the server did not run past the actions we sent")
 
     def _clear_hand(self) -> None:

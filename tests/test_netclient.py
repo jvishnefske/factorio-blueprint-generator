@@ -52,6 +52,7 @@ class StubServer:
         self.in_game = False
         self.start_tick = None
         self.fragment_tick = None
+        self.frozen = False
         self.msg_id = 100
         self.fragmented_sent = 0
         self.thread = threading.Thread(target=self.run, daemon=True)
@@ -161,7 +162,12 @@ class StubServer:
                 self.on(P.decode(data))
             except TimeoutError:
                 pass
-            if self.client and time.monotonic() - last > 0.004 and self.seq_started():
+            if (
+                self.client
+                and not self.frozen
+                and time.monotonic() - last > 0.004
+                and self.seq_started()
+            ):
                 last = time.monotonic()
                 hb = P.Heartbeat(
                     True,
@@ -470,3 +476,23 @@ def test_a_heartbeat_split_over_several_datagrams_is_put_back_together(stub):
     seen = [a for _t, _p, n, a in c.stats.echoed_actions if n == "SelectedEntityChanged"]
     assert len(seen) == 72
     c.leave()
+
+
+def test_a_server_whose_tick_stops_is_a_dead_session(stub):
+    """Live (r18-m5): the server had dropped the client and its heartbeats stopped carrying
+    new ticks; nothing noticed, and the bot waited on a link that was gone."""
+    c = NetClient(stub.addr, "stubbot", log=lambda *_: None, dead_after=0.4)
+    c.join(timeout=10)
+    c.run_for(0.2)
+    assert c.disconnected_reason is None and c.check_alive()
+    stub.frozen = True  # the server stops advancing its tick (and its heartbeats)
+    c.run_for(1.0)
+    assert c.disconnected_reason and c.disconnected_reason.startswith("no server tick")
+    assert not c.check_alive()
+    c.leave()
+
+
+def test_check_alive_waits_for_the_game_to_start():
+    c = NetClient(("127.0.0.1", 9), "x", log=lambda *_: None, dead_after=0.0)
+    c.sock.close()
+    assert c.check_alive(now=1e9)  # no tick seen yet: still joining, not dead
