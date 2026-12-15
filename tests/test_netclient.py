@@ -393,3 +393,20 @@ def test_skip_storm_ends_the_session_but_a_stall_burst_does_not():
         t += 1 / 60
     assert c2.disconnected_reason and c2.disconnected_reason.startswith("skip storm")
     assert 3.0 <= t - 200.0 < 3.5
+
+
+def test_scheduled_actions_ride_the_closure_of_their_tick(stub):
+    c = NetClient(stub.addr, "stubbot", log=lambda *_: None)
+    c.join(timeout=10)
+    c.run_for(0.2)
+    t0 = c.next_closure_tick + 6
+    c.schedule(t0, P.ACTION["StartWalking"], (1.0, 0.0))
+    c.schedule(t0 + 10, P.ACTION["StopWalking"])
+    with pytest.raises(ValueError, match="bad data"):
+        c.schedule(t0, P.ACTION["StartWalking"], (1.0,))
+    c.run_for(0.5)
+    c.leave()
+    sent = {cl.tick: [a.name for a in cl.actions] for hb in stub.c2s for cl in hb.closures}
+    assert sent[t0] == ["StartWalking"]
+    assert sent[t0 + 10] == ["StopWalking"]
+    assert sum(1 for names in sent.values() if names) == 2

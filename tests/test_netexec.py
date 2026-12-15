@@ -1,0 +1,477 @@
+"""NetBackend against a small fake world: the step logic, with no game and no network.
+
+The fake applies the input actions the way the real server was seen to (tests in
+test_netverbs pin the bytes; LAN.md lists what each did live)."""
+
+import math
+
+import pytest
+
+from live import netproto as P
+from live.engine import BackendError, Engine
+from live.mission import Condition, Mission, Step
+from live.netexec import NetBackend
+from live.netverbs import Verbs
+from live.state import EntityView
+
+ITEMS = {"wood": 1, "wooden-chest": 2, "iron-ore": 3, "stone-furnace": 4, "coal": 5}
+RECIPES = {"wooden-chest": 1}
+
+
+class FakeWorld:
+    """Character, inventory, cursor and a few entities; also the client, session, state, mover."""
+
+    def __init__(self):
+        self.pos = (0.0, 0.0)
+        self.inv = {"wood": 10, "stone-furnace": 1, "coal": 7}
+        self.cursor = None  # (item, count)
+        self.entities: list[EntityView] = []
+        self.selected = None
+        self.tick = 100
+        self.sent = []
+        self.drop_ok = True
+        self.disconnected_reason = None
+        self.crafts_pending = 0
+        self.walks: list[tuple[float, float]] = []
+        self.ensures = 0
+        self.yield_per_tile = 5
+
+    # client -------------------------------------------------------------------------
+    def act(self, action_type, data=()):
+        name = P.INPUT_ACTION_TYPES[action_type]
+        self.sent.append((name, tuple(data)))
+        getattr(self, f"_on_{name}", lambda d: None)(data)
+
+    def _on_CursorTransfer(self, data):
+        item_id = data[0][0]
+        item = next(k for k, v in ITEMS.items() if v == item_id)
+        if self.inv.get(item):
+            self.cursor = (item, self.inv.pop(item))
+
+    def _on_ClearCursor(self, data):
+        if self.cursor:
+            self.inv[self.cursor[0]] = self.inv.get(self.cursor[0], 0) + self.cursor[1]
+        self.cursor = None
+
+    def _on_SelectedEntityChanged(self, data):
+        self.selected = (data[0] / 256, data[1] / 256)
+
+    def _entity_at(self, pos):
+        for e in self.entities:
+            if abs(e.x - pos[0]) < 0.6 and abs(e.y - pos[1]) < 0.6:
+                return e
+
+    def _on_Build(self, data):
+        x, y, direction = data[0][0] / 256, data[0][1] / 256, data[0][2]
+        if self.cursor:
+            item, n = self.cursor
+            self.cursor = (item, n - 1) if n > 1 else None
+            self.entities.append(EntityView(0, "Furnace", item, x, y, direction, None, {}, {}))
+
+    def _on_FastEntityTransfer(self, data):
+        e = self._entity_at(self.selected)
+        if e is None:
+            return
+        if data[0] == 1 and self.cursor:
+            item, n = self.cursor
+            e.contents[item] = e.contents.get(item, 0) + n
+            self.cursor = None
+        elif data[0] == 0:
+            for k, v in list(e.contents.items()):
+                self.inv[k] = self.inv.get(k, 0) + v
+            e.contents.clear()
+
+    def _on_DropItem(self, data):
+        e = self._entity_at((data[0] / 256, data[1] / 256))
+        if e and self.cursor and self.drop_ok:
+            item, n = self.cursor
+            e.contents[item] = e.contents.get(item, 0) + 1
+            self.cursor = (item, n - 1) if n > 1 else None
+
+    def _on_Craft(self, data):
+        self.inv["wooden-chest"] = self.inv.get("wooden-chest", 0) + data[1]
+        self.inv["wood"] -= 2 * data[1]
+
+    def _on_BeginMining(self, data):
+        e = self._entity_at(self.selected)
+        if e is None:
+            return
+        if e.cls == "ResourceEntity":
+            self.inv[e.name] = self.inv.get(e.name, 0) + self.yield_per_tile
+            return
+        self.entities.remove(e)
+        self.inv[e.name] = self.inv.get(e.name, 0) + 1
+
+    # session ---------------------------------------------------------------------------
+    @property
+    def tick_now(self):
+        return self.tick
+
+    def ensure(self):
+        self.ensures += 1
+        return False
+
+    def flush(self, timeout=10.0):
+        self.tick += 5
+        return True
+
+    # session.tick property is used by the backend: expose as attribute via subclass below
+
+    # state -------------------------------------------------------------------------------
+    def character_position(self):
+        return self.pos
+
+    def read_inventory(self):
+        return dict(self.inv)
+
+    def slot_of(self, item):
+        return 0 if self.inv.get(item) else None
+
+    def cursor_stack(self):
+        return self.cursor
+
+    def entities_near(self, x, y, radius, contents=False):
+        return [e for e in self.entities if math.hypot(e.x - x, e.y - y) <= radius]
+
+    def snapshot(self, radius=24.0, center=None, contents=False):
+        class Snap:
+            pass
+
+        s = Snap()
+        s.x, s.y = self.pos
+        s.tick = self.tick
+        s.inventory = dict(self.inv)
+        s.entities = self.entities_near(*self.pos, radius)
+        return s
+
+    # mover -------------------------------------------------------------------------------
+    def goto(self, x, y, tol=1.0):
+        self.walks.append((x, y))
+        self.pos = (x, y)
+
+        class R:
+            ticks = 7
+
+        return R()
+
+
+class FakeSession:
+    def __init__(self, world):
+        self.w = world
+
+    @property
+    def tick(self):
+        return self.w.tick
+
+    def ensure(self):
+        return self.w.ensure()
+
+    def flush(self, timeout=10.0):
+        return self.w.flush(timeout)
+
+
+@pytest.fixture
+def world():
+    return FakeWorld()
+
+
+@pytest.fixture
+def backend(world):
+    verbs = Verbs(world, ITEMS, RECIPES, {"automation": 9})
+    clock = {"t": 0.0}
+
+    def sleep(dt):
+        clock["t"] += dt
+
+    b = NetBackend(
+        FakeSession(world),
+        verbs,
+        world,
+        world,
+        log=lambda *_: None,
+        sleep=sleep,
+        clock=lambda: clock["t"],
+    )
+    return b
+
+
+def step(kind, **params):
+    return Step(
+        id=f"t-{kind}",
+        kind=kind,
+        params=params,
+        expect=[Condition("has_item", {"item": "wood", "at_least": 0})],
+    )
+
+
+def test_craft_waits_for_the_inventory_to_rise(backend, world):
+    detail = backend.do_craft(step("craft", item="wooden-chest", count=2))
+    assert "crafted 2x wooden-chest" in detail
+    assert world.sent[0][0] == "ClearCursor" and ("Craft", (1, 2)) in world.sent
+
+
+def test_craft_reports_a_queue_that_delivers_nothing(backend, world):
+    world._on_Craft = lambda data: None
+    detail = backend.do_craft(
+        step(
+            "craft",
+            item="wooden-chest",
+            count=1,
+        )
+    )
+    assert "only 0/1 arrived" in detail
+
+
+def test_place_picks_up_builds_and_clears_the_hand(backend, world):
+    detail = backend.do_place(step("place", entity="stone-furnace", x=3.0, y=0.0, direction=4))
+    assert "stone-furnace" in detail
+    [e] = world.entities
+    assert (e.x, e.y, e.direction) == (3.0, 0.0, 4)
+    assert world.cursor is None and "stone-furnace" not in world.inv
+    names = [n for n, _ in world.sent]
+    assert names.index("CursorTransfer") < names.index("Build") < len(names) - 1
+
+
+def test_place_far_away_walks_closer_first(backend, world):
+    backend.do_place(step("place", entity="stone-furnace", x=30.0, y=0.0))
+    assert world.walks and world.walks[0][0] > 15
+
+
+def test_place_that_lands_off_target_is_taken_back_and_reported(backend, world):
+    real = world._on_Build
+
+    def crooked(data):
+        real(((data[0][0] + 256, data[0][1], data[0][2], 0, None, 0, 0),))
+
+    world._on_Build = crooked
+    with pytest.raises(BackendError, match="taken back"):
+        backend.do_place(step("place", entity="stone-furnace", x=3.0, y=0.0))
+    assert world.entities == [] and world.inv.get("stone-furnace") == 1
+
+
+def test_pick_up_that_does_not_reach_the_cursor_is_an_error(backend, world):
+    world._on_CursorTransfer = lambda data: None
+    with pytest.raises(BackendError, match="did not reach the cursor"):
+        backend.do_place(step("place", entity="stone-furnace", x=3.0, y=0.0))
+    with pytest.raises(BackendError, match="no coal"):
+        world.inv.pop("coal")
+        backend._pick_up("coal")
+
+
+def test_insert_the_whole_stack_and_an_exact_count(backend, world):
+    backend.do_place(step("place", entity="stone-furnace", x=3.0, y=0.0))
+    detail = backend.do_insert(step("insert", x=3.0, y=0.0, item="coal", count=7))
+    assert "moved 7/7x coal" in detail and world.entities[0].contents == {"coal": 7}
+    world.inv["coal"] = 9
+    detail = backend.do_insert(step("insert", x=3.0, y=0.0, item="coal", count=4))
+    assert "moved 4/4x coal" in detail
+    assert world.entities[0].contents["coal"] == 11 and world.inv["coal"] == 5
+    assert [n for n, _ in world.sent].count("DropItem") == 4
+
+
+def test_insert_stops_when_nothing_goes_in(backend, world):
+    backend.do_place(step("place", entity="stone-furnace", x=3.0, y=0.0))
+    world.drop_ok = False
+    detail = backend.do_insert(step("insert", x=3.0, y=0.0, item="coal", count=3))
+    assert "moved 0/3x coal" in detail
+    with pytest.raises(BackendError, match="no iron-ore"):
+        backend.do_insert(step("insert", x=3.0, y=0.0, item="iron-ore", count=1))
+
+
+def test_insert_fill_to_tops_up_only_what_is_missing(backend, world):
+    backend.do_place(step("place", entity="stone-furnace", x=3.0, y=0.0))
+    world.entities[0].contents["coal"] = 3
+    world.entities[0].fuel = {"coal": 3}
+    detail = backend.do_insert(step("insert", x=3.0, y=0.0, item="coal", fill_to=5))
+    assert "moved 2/2x coal" in detail
+    assert "already holds" in backend.do_insert(
+        step("insert", x=3.0, y=0.0, item="coal", fill_to=5)
+    )
+
+
+def test_take_empties_the_entity(backend, world):
+    backend.do_place(step("place", entity="stone-furnace", x=3.0, y=0.0))
+    world.entities[0].contents["iron-plate"] = 8
+    backend.do_take(step("take", x=3.0, y=0.0, item="iron-plate", count=8))
+    assert world.inv["iron-plate"] == 8
+
+
+def test_mine_removes_the_entity_and_mining_nothing_is_fine(backend, world):
+    backend.do_place(step("place", entity="stone-furnace", x=3.0, y=0.0))
+    assert "mined out 1" in backend.do_mine(step("mine", x=3.0, y=0.0, tol=0.45))
+    assert world.inv["stone-furnace"] == 1
+    assert "nothing to mine" in backend.do_mine(step("mine", x=3.0, y=0.0, tol=0.45))
+
+
+def test_mine_that_never_finishes_says_so(backend, world):
+    backend.do_place(step("place", entity="stone-furnace", x=3.0, y=0.0))
+    world._on_BeginMining = lambda data: None
+    assert "still something" in backend.do_mine(step("mine", x=3.0, y=0.0, mine_timeout=1.0))
+
+
+def test_rotate_and_set_recipe_and_research_send_their_actions(backend, world):
+    backend.do_place(step("place", entity="stone-furnace", x=3.0, y=0.0))
+    backend.do_rotate(step("rotate", x=3.0, y=0.0, steps=2))
+    backend.do_set_recipe(step("set_recipe", x=3.0, y=0.0, recipe="wooden-chest"))
+    detail = backend.do_research(step("research", tech="automation"))
+    assert "unverifiable" in detail
+    names = [n for n, _ in world.sent]
+    assert names.count("RotateEntity") == 2
+    assert {"OpenGui", "SetupAssemblingMachine", "CloseGui", "StartResearch"} <= set(names)
+
+
+def test_stamp_and_launch_are_not_pretended(backend):
+    for kind in ("stamp", "launch"):
+        with pytest.raises(BackendError, match="not implemented"):
+            getattr(backend, f"do_{kind}")(step(kind))
+    assert backend.do_checkpoint(step("checkpoint", name="m1")) == "checkpoint m1"
+
+
+def test_recover_stops_everything_and_reconnects(backend, world):
+    detail = backend.recover(step("mine"), 2)
+    names = [n for n, _ in world.sent]
+    assert names == ["StopMining", "StopWalking", "CloseGui", "ClearCursor"]
+    assert "attempt 2" in detail and world.ensures >= 1
+
+
+def test_observe_builds_a_world_view_with_the_session_tick(backend, world):
+    backend.do_place(step("place", entity="stone-furnace", x=3.0, y=0.0))
+    view = backend.observe()
+    assert view.tick == world.tick and view.inventory["wood"] == 10
+    assert view.entity_at(3.0, 0.0, name="stone-furnace") is not None
+
+
+def test_a_failed_flush_is_a_backend_error(backend, world):
+    world.flush = lambda timeout=10.0: False
+    with pytest.raises(BackendError, match="did not run past"):
+        backend.do_rotate(step("rotate", x=0.0, y=0.0))
+
+
+def test_engine_runs_a_mission_through_the_backend(backend, world):
+    mission = Mission(
+        name="mini",
+        steps=[
+            Step(
+                id="a-place",
+                kind="place",
+                params={"entity": "stone-furnace", "x": 3.0, "y": 0.0, "direction": 0},
+                expect=[Condition("entity_at", {"name": "stone-furnace", "x": 3.0, "y": 0.0})],
+            ),
+            Step(
+                id="b-insert",
+                kind="insert",
+                params={"x": 3.0, "y": 0.0, "item": "coal", "count": 7},
+                expect=[Condition("item_delta", {"item": "coal", "delta": -7})],
+            ),
+        ],
+    )
+    report = Engine(backend, log=lambda *_: None, sleep=lambda _s: None).run(mission)
+    assert report.ok, report.summary()
+
+
+def ore(world, xs, ys=(0.5,), name="iron-ore"):
+    for x in xs:
+        for y in ys:
+            world.entities.append(EntityView(0, "ResourceEntity", name, x, y))
+
+
+def test_mine_resource_takes_tiles_until_the_count_is_met(backend, world):
+    ore(world, [1.5, 2.5, 3.5])
+    detail = backend.do_mine_resource(
+        step("mine_resource", resource="iron-ore", count=8, x=1.5, y=0.5)
+    )
+    assert "mined 10x iron-ore from 2 tile(s)" in detail
+
+
+def test_mine_resource_walks_to_ore_that_is_out_of_reach(backend, world):
+    ore(world, [20.5])
+    backend.do_mine_resource(step("mine_resource", resource="iron-ore", count=3, x=20.5, y=0.5))
+    assert world.walks and world.walks[0] == (20.5, 0.5)
+
+
+def test_mine_resource_moves_on_when_the_tiles_in_reach_are_empty(backend, world):
+    world.yield_per_tile = 0
+    ore(world, [1.5])
+    ore(world, [30.5, 31.5, 29.5], ys=(-0.5, 0.5, 1.5))  # a thick patch further away
+    detail = backend.do_mine_resource(
+        step("mine_resource", resource="iron-ore", count=3, x=1.5, y=0.5, timeout=30.0)
+    )
+    assert "mined 0/3x iron-ore" in detail
+    assert len(world.walks) >= 2  # out to the patch, and back home
+
+
+def test_mine_resource_needs_a_tile_and_gives_up_without_ore(backend, world):
+    with pytest.raises(BackendError, match="needs the tile"):
+        backend.do_mine_resource(
+            Step(id="m", kind="mine_resource", params={"resource": "coal", "count": 1})
+        )
+    detail = backend.do_mine_resource(
+        step("mine_resource", resource="coal", count=1, x=0.5, y=0.5, timeout=5.0)
+    )
+    assert "mined 0/1x coal" in detail
+
+
+class FakeResearch:
+    def __init__(self, got, queue=()):
+        self.got = got
+        self.progress = {"queue": list(queue), "rockets_launched": 2, "production": {"x": 1.0}}
+        self.progress_time = 1e18
+        self.refreshes = 0
+
+    def __call__(self):
+        return self.got
+
+    def refresh(self):
+        self.refreshes += 1
+        return self.got
+
+
+@pytest.mark.parametrize(
+    ("got", "queue", "text"),
+    [
+        ((frozenset(), "automation"), (), "confirmed (researching)"),
+        ((frozenset({"automation"}), None), (), "confirmed (researched)"),
+        ((frozenset(), "logistics"), ("automation",), "queued behind"),
+        ((frozenset(), "logistics"), (), "other: the labs are on 'logistics'"),
+    ],
+)
+def test_research_is_confirmed_from_the_autosave_reader(backend, world, got, queue, text):
+    backend.research = FakeResearch(got, queue)
+    assert text in backend.do_research(step("research", tech="automation"))
+    view = backend.observe()
+    assert (
+        view.researched == got[0]
+        and view.rockets_launched == 2
+        and view.research_queue == tuple(queue)
+    )
+
+
+def test_research_that_no_autosave_confirms_times_out(backend, world):
+    r = FakeResearch((frozenset(), None))
+    r.progress_time = 0.0
+    backend.research = r
+    assert "no autosave confirmed" in backend.do_research(
+        step("research", tech="automation", confirm_timeout=30.0)
+    )
+    r.got = None
+    assert backend.observe().researched is None
+
+
+def test_a_world_read_that_keeps_failing_is_raised_after_three_tries(backend, world):
+    calls = {"n": 0}
+
+    def torn(**kw):
+        calls["n"] += 1
+        raise OSError("torn read")
+
+    world.snapshot = torn
+    with pytest.raises(OSError):
+        backend.observe()
+    assert calls["n"] == 3
+    world.entities_near = lambda *a, **k: (_ for _ in ()).throw(ValueError("torn"))
+    with pytest.raises(ValueError):
+        backend._entities_near(0, 0, 1)
+
+
+def test_walk_reports_where_it_ended_up(backend, world):
+    assert "at (4.00, 0.00)" in backend.do_walk(step("walk", x=4.0, y=0.0))

@@ -1,0 +1,505 @@
+"""The mission engine's backend that plays over the network: no window, no keys, no mouse.
+
+Same contract as live/actions.LiveBackend (``observe()`` plus one ``do_<kind>`` per step
+kind, read back by the engine), different hands: every step is a few native input actions
+(live/netverbs.py) sent through a session (live/netsession.py), and the world is read from
+the headless server's memory (live/netstate.py). The step vocabulary, the expectations and
+the engine are untouched.
+
+What each step does, and what was seen on a real server, is in live/LAN.md.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+
+from live.actions import (
+    SELF_ORIENTING,
+    _entity_size,
+    _identity,
+    _placing_item,
+    _result_amount,
+    under_building,
+)
+from live.engine import BackendError
+from live.mission import EntitySpec, Step, WorldView
+
+#: Tiles. Placing and item transfers reach 10 in the game; stay well inside it.
+BUILD_REACH = 8.0
+TRANSFER_REACH = 6.0
+#: Hand mining reaches 2.7 tiles (resources and trees); 2.0 leaves room for the walk's error.
+MINE_REACH = 2.0
+#: Seconds a read-back loop sleeps between looks (a read costs a few milliseconds).
+POLL = 0.1
+CRAFT_STALL = 45.0
+MINE_STALL = 6.0
+MINE_RELOCATIONS = 3
+INSERT_ROUNDS = 4
+RESEARCH_CONFIRM = 400.0
+OBSERVE_TRIES = 3
+
+
+class NetBackend:
+    def __init__(
+        self,
+        session,
+        verbs,
+        state,
+        mover,
+        research=None,
+        radius: float = 24.0,
+        log=print,
+        sleep=time.sleep,
+        clock=time.monotonic,
+        wall=time.time,
+    ):
+        self.session = session
+        self.verbs = verbs
+        self.state = state
+        self.mover = mover
+        self.research = research
+        self.radius = radius
+        self.log = log
+        self.sleep = sleep
+        self.clock = clock
+        self.wall = wall
+        self.launch_presses = 0
+
+    # -- observation ---------------------------------------------------------------
+
+    def pose(self) -> tuple[float, float]:
+        return self.state.character_position()
+
+    def _snapshot(self):
+        for attempt in range(1, OBSERVE_TRIES + 1):
+            try:
+                return self.state.snapshot(radius=self.radius, contents=True)
+            except (OverflowError, ValueError, OSError) as exc:
+                if attempt == OBSERVE_TRIES:
+                    raise
+                self.log(f"[netexec] the world read failed ({exc!r}); reading it again")
+                self.sleep(0.2)
+        raise AssertionError("unreachable")
+
+    def observe(self) -> WorldView:
+        snap = self._snapshot()
+        researched = current = rockets = production = None
+        queue: list[str] = []
+        if self.research is not None:
+            got = self.research()
+            if got is not None:
+                researched, current = got
+            progress = getattr(self.research, "progress", None)
+            if progress is not None:
+                rockets = progress.get("rockets_launched")
+                production = progress.get("production")
+                queue = list(progress.get("queue") or [])
+        tick = self.session.tick
+        return WorldView(
+            x=snap.x,
+            y=snap.y,
+            tick=tick if tick is not None else snap.tick,
+            inventory=dict(snap.inventory),
+            entities=[
+                EntitySpec(
+                    name=e.name,
+                    x=e.x,
+                    y=e.y,
+                    direction=e.direction,
+                    recipe=e.recipe,
+                    contents=e.contents,
+                    fuel=e.fuel,
+                )
+                for e in snap.entities
+            ],
+            researched=researched,
+            researching=current,
+            research_queue=tuple(queue),
+            rockets_launched=rockets,
+            production=production,
+        )
+
+    def inventory(self) -> dict[str, int]:
+        return self.state.read_inventory()
+
+    # -- plumbing the engine calls ---------------------------------------------------------
+
+    def prepare(self, step: Step) -> None:
+        self.session.ensure()
+
+    def settle(self, step: Step) -> None:
+        self.session.flush()
+
+    def recover(self, step: Step, attempt: int) -> str:
+        """Between two attempts: be connected, hold nothing, mine nothing, stand still."""
+        self.session.ensure()
+        self.verbs.stop_mining()
+        self.verbs.stop_walking()
+        self.verbs.close_gui()
+        self.verbs.clear_cursor()
+        self.session.flush()
+        return f"attempt {attempt}: cleared the hand and stopped"
+
+    # -- helpers -----------------------------------------------------------------------------
+
+    def _flush(self) -> None:
+        if not self.session.flush():
+            raise BackendError("the server did not run past the actions we sent")
+
+    def _clear_hand(self) -> None:
+        self.verbs.clear_cursor()
+        self._flush()
+
+    def _near(self, x: float, y: float, reach: float) -> None:
+        """Walk until (x, y) is within `reach` tiles, stopping short on the way there."""
+        px, py = self.pose()
+        d = math.hypot(x - px, y - py)
+        if d <= reach:
+            return
+        f = max(0.0, (d - reach * 0.6) / d)
+        self.log(f"[netexec] ({x:.1f}, {y:.1f}) is {d:.1f} tiles away; walking closer")
+        self.mover.goto(px + (x - px) * f, py + (y - py) * f, tol=0.4)
+
+    def _count(self, item: str) -> int:
+        return self.state.read_inventory().get(item, 0)
+
+    def _entities_near(self, x: float, y: float, radius: float):
+        for attempt in range(1, OBSERVE_TRIES + 1):
+            try:
+                return self.state.entities_near(x, y, radius)
+            except (OverflowError, ValueError, OSError):
+                if attempt == OBSERVE_TRIES:
+                    raise
+                self.sleep(0.2)
+        return []
+
+    def _pick_up(self, item: str) -> None:
+        """Get the stack of `item` onto the cursor and prove it by memory."""
+        slot = self.state.slot_of(item)
+        if slot is None:
+            raise BackendError(f"no {item} in the inventory")
+        self.verbs.pick_up(item, slot)
+        self._flush()
+        held = self.state.cursor_stack()
+        if held is None or held[0] != item:
+            raise BackendError(f"{item} did not reach the cursor (cursor: {held})")
+
+    # -- steps --------------------------------------------------------------------------------
+
+    def do_walk(self, step: Step) -> str:
+        x, y = float(step.params["x"]), float(step.params["y"])
+        tol = float(step.params.get("tol", 1.0))
+        report = self.mover.goto(x, y, tol=tol)
+        here = self.pose()
+        return f"at ({here[0]:.2f}, {here[1]:.2f}) after {getattr(report, 'ticks', '?')} ticks"
+
+    def do_craft(self, step: Step) -> str:
+        item = step.params["item"]
+        count = int(step.params["count"])
+        recipe = step.params.get("recipe") or item
+        crafts = max(1, -(-count // _result_amount(recipe, item)))
+        self._clear_hand()  # a held stack is not in the inventory the recipe draws on
+        before = self._count(item)
+        self.verbs.craft(recipe, crafts)
+        self._flush()
+        return self._await_crafted(item, before, count, crafts, float(step.timeout or 600.0))
+
+    def _await_crafted(self, item: str, before: int, count: int, crafts: int, timeout: float):
+        """Wait for the hand-crafting queue to deliver, watching the inventory."""
+        deadline = self.clock() + timeout
+        last, last_change = before, self.clock()
+        while self.clock() < deadline:
+            now = self._count(item)
+            if now - before >= count:
+                return f"crafted {now - before}x {item} ({crafts} crafts)"
+            if now != last:
+                last, last_change = now, self.clock()
+            elif self.clock() - last_change > CRAFT_STALL:
+                break  # nothing has come out for a long time: the queue is stuck or empty
+            self.sleep(POLL)
+        got = self._count(item) - before
+        return f"queued {crafts} crafts of {item} but only {got}/{count} arrived"
+
+    def do_place(self, step: Step) -> str:
+        entity = step.params["entity"]
+        x, y = float(step.params["x"]), float(step.params["y"])
+        direction = int(step.params.get("direction", 0))
+        item = step.params.get("item") or _placing_item(entity)
+        self._clear_hand()
+        self._near(x, y, BUILD_REACH)
+        already = {
+            (e.x, e.y)
+            for e in self._entities_near(x, y, max(_entity_size(entity)) / 2 + 2.0)
+            if e.name == entity
+        }
+        self._pick_up(item)
+        try:
+            self.verbs.build(x, y, 0 if entity in SELF_ORIENTING else direction)
+            self._flush()
+        finally:
+            self._clear_hand()
+        self._take_back_misplaced(entity, (x, y), direction, already)
+        return f"built {entity} at ({x}, {y}) facing {direction}"
+
+    def _take_back_misplaced(self, entity, center, direction, already) -> None:
+        """Mine back a building this placement put on the wrong spot or facing."""
+        judge_facing = direction != 0 or entity in SELF_ORIENTING
+        reach = max(_entity_size(entity)) / 2 + 2.0
+        wrong = []
+        for e in self._entities_near(center[0], center[1], reach):
+            if e.name != entity or (e.x, e.y) in already:
+                continue
+            off = abs(e.x - center[0]) > 0.3 or abs(e.y - center[1]) > 0.3
+            turned = judge_facing and e.direction is not None and e.direction != direction
+            if off or turned:
+                wrong.append(e)
+        if not wrong:
+            return
+        found = ", ".join(f"({e.x}, {e.y}) facing {e.direction}" for e in wrong)
+        for e in wrong:
+            self._mine_entity(e.x, e.y, 30.0, only=e.name)
+        raise BackendError(
+            f"{entity} landed at {found}, not at {center} facing {direction}: taken back"
+        )
+
+    def do_rotate(self, step: Step) -> str:
+        x, y = float(step.params["x"]), float(step.params["y"])
+        steps = int(step.params.get("steps", 1))
+        self._clear_hand()
+        self._near(x, y, TRANSFER_REACH)
+        for _ in range(steps):
+            self.verbs.select(x, y)
+            self.verbs.rotate()
+            self._flush()
+        return f"rotated at ({x}, {y}) x{steps}"
+
+    def _mine_entity(self, x: float, y: float, timeout: float, only: str | None = None) -> bool:
+        """Select one entity and mine until it is gone; True when it is."""
+        before = {
+            _identity(e)
+            for e in self._entities_near(x, y, 0.45)
+            if e.cls != "Character" and (only is None or e.name == only)
+        }
+        if not before:
+            return True
+        self._near(x, y, MINE_REACH)
+        self.verbs.select(x, y)
+        self.verbs.begin_mining()
+        try:
+            deadline = self.clock() + timeout
+            while self.clock() < deadline:
+                self.sleep(POLL)
+                now = {_identity(e) for e in self._entities_near(x, y, 0.45)}
+                if not (now & before):
+                    return True
+        finally:
+            self.verbs.stop_mining()
+            self._flush()
+        return False
+
+    def do_mine(self, step: Step) -> str:
+        x, y = float(step.params["x"]), float(step.params["y"])
+        tol = float(step.params.get("tol", 0.6))
+        timeout = float(step.params.get("mine_timeout", step.timeout or 60.0))
+        self._clear_hand()  # mining with a building in hand costs ~16 s per entity
+        targets = [e for e in self._entities_near(x, y, tol) if e.cls != "Character"]
+        if not targets:
+            return f"nothing to mine at ({x}, {y})"
+        gone = [self._mine_entity(e.x, e.y, timeout, only=e.name) for e in targets]
+        if all(gone):
+            return f"mined out {len(targets)} entities at ({x}, {y})"
+        return f"still something at ({x}, {y}) after {timeout:.0f}s"
+
+    def do_mine_resource(self, step: Step) -> str:
+        resource = step.params["resource"]
+        count = int(step.params["count"])
+        if "x" not in step.params:
+            raise BackendError("mine_resource needs the tile to mine (x, y)")
+        center = (float(step.params["x"]), float(step.params.get("y", 0.0)))
+        before = self._count(resource)
+        deadline = self.clock() + float(step.timeout or 120.0)
+        self._clear_hand()
+        home = self.pose()
+        if math.hypot(center[0] - home[0], center[1] - home[1]) > MINE_REACH + 0.5:
+            self.log(f"[netexec] {resource} at {center} is out of reach of {home}; walking there")
+            self.mover.goto(center[0], center[1], tol=1.0)
+            home = self.pose()
+        tried = moves = 0
+        try:
+            while True:
+                for tile in self._resource_tiles(resource, center):
+                    if self.clock() >= deadline:
+                        break
+                    tried += 1
+                    if self._mine_tile(tile, resource, before, count, deadline):
+                        got = self._count(resource) - before
+                        return f"mined {got}x {resource} from {tried} tile(s)"
+                if self.clock() >= deadline or moves >= MINE_RELOCATIONS:
+                    break
+                spot = self._richer_spot(resource)
+                if spot is None:
+                    break
+                moves += 1
+                self.log(f"[netexec] no {resource} left in reach; moving to {spot}")
+                self.mover.goto(spot[0], spot[1], tol=1.0)
+                center = spot
+        finally:
+            if moves:
+                self.mover.goto(home[0], home[1], tol=1.0)
+        got = self._count(resource) - before
+        return f"mined {got}/{count}x {resource} from {tried} tile(s)"
+
+    def _mine_tile(self, tile, resource: str, before: int, count: int, deadline: float) -> bool:
+        self.verbs.select(*tile)
+        self.verbs.begin_mining()
+        try:
+            last = self._count(resource)
+            last_change = self.clock()
+            while self.clock() < deadline:
+                self.sleep(POLL)
+                now = self._count(resource)
+                if now - before >= count:
+                    return True
+                if now != last:
+                    last, last_change = now, self.clock()
+                elif self.clock() - last_change > MINE_STALL:
+                    return False  # this tile is empty (or was never reachable)
+        finally:
+            self.verbs.stop_mining()
+            self._flush()
+        return False
+
+    def _resource_tiles(self, resource, center):
+        here = self.pose()
+        seen = self._entities_near(here[0], here[1], MINE_REACH + 3.0)
+        tiles = sorted(
+            {
+                (e.x, e.y)
+                for e in seen
+                if e.name == resource
+                and math.hypot(e.x - here[0], e.y - here[1]) <= MINE_REACH
+                and not under_building(e.x, e.y, seen)
+            },
+            key=lambda t: (t[0] - center[0]) ** 2 + (t[1] - center[1]) ** 2,
+        )
+        return tiles or [center]
+
+    def _richer_spot(self, resource: str, radius: float = 40.0):
+        here = self.pose()
+        tiles = {
+            (e.x, e.y) for e in self._entities_near(here[0], here[1], radius) if e.name == resource
+        }
+        inside = [
+            t
+            for t in tiles
+            if all(
+                (t[0] + dx, t[1] + dy) in tiles
+                for dx in (-1.0, 0.0, 1.0)
+                for dy in (-1.0, 0.0, 1.0)
+            )
+        ]
+        pool = inside or sorted(tiles)
+        if not pool:
+            return None
+        return min(pool, key=lambda t: (t[0] - here[0]) ** 2 + (t[1] - here[1]) ** 2)
+
+    def do_insert(self, step: Step) -> str:
+        """Put `count` of an item into an entity (that many, or the whole stack)."""
+        item = step.params["item"]
+        x, y = float(step.params["x"]), float(step.params["y"])
+        self._clear_hand()
+        have = self._count(item)
+        want = int(step.params.get("count") or have)
+        if step.params.get("fill_to") is not None:
+            fill_to = int(step.params["fill_to"])
+            held = self.observe().holds(x, y, item)
+            if held is None:
+                raise BackendError(f"cannot read the {item} held at {(x, y)}")
+            if held >= fill_to:
+                return f"the entity at {(x, y)} already holds {item}={held}>={fill_to}"
+            want = min(want, fill_to - held) if step.params.get("count") else fill_to - held
+        if have < 1:
+            raise BackendError(f"no {item} in the inventory")
+        self._near(x, y, TRANSFER_REACH)
+        moved = 0
+        for _ in range(INSERT_ROUNDS):
+            left = want - moved
+            if left <= 0:
+                break
+            self._pick_up(item)
+            held = (self.state.cursor_stack() or (item, 0))[1]
+            try:
+                self.verbs.select(x, y)
+                if left >= held:
+                    self.verbs.insert_cursor()  # the whole stack in one action
+                else:
+                    for _i in range(left):
+                        self.verbs.drop_one(x, y)  # exactly `left` items, one action each
+                self._flush()
+            finally:
+                self._clear_hand()
+            moved = have - self._count(item)
+            if moved <= 0:
+                break  # nothing went in: the entity is full or out of reach
+        return f"moved {moved}/{want}x {item} into the entity at {(x, y)}"
+
+    def do_take(self, step: Step) -> str:
+        """Empty hand: everything the entity outputs goes to the player (not just `count`)."""
+        x, y = float(step.params["x"]), float(step.params["y"])
+        self._clear_hand()
+        self._near(x, y, TRANSFER_REACH)
+        self.verbs.select(x, y)
+        self.verbs.take_all()
+        self._flush()
+        return f"took the output of the entity at {(x, y)} ({step.params.get('item')})"
+
+    def do_set_recipe(self, step: Step) -> str:
+        x, y = float(step.params["x"]), float(step.params["y"])
+        recipe = str(step.params["recipe"])
+        self._clear_hand()
+        self._near(x, y, TRANSFER_REACH)
+        self.verbs.select(x, y)
+        self.verbs.open_selected()
+        self._flush()
+        self.verbs.set_recipe(recipe)
+        self._flush()
+        self.verbs.close_gui()
+        self._flush()
+        return f"set {recipe} on the machine at {(x, y)}"
+
+    def do_research(self, step: Step) -> str:
+        tech = str(step.params["tech"])
+        timeout = float(step.params.get("confirm_timeout", RESEARCH_CONFIRM))
+        self._clear_hand()
+        started = self.wall()
+        self.verbs.research(tech)
+        self._flush()
+        return self._await_research(tech, started, timeout)
+
+    def _await_research(self, tech: str, started: float, timeout: float) -> str:
+        refresh = getattr(self.research, "refresh", None)
+        if refresh is None:
+            return "queued (no research reader attached: unverifiable)"
+        deadline = self.clock() + timeout
+        while self.clock() < deadline:
+            got = refresh()
+            if got is not None and getattr(self.research, "progress_time", 0.0) > started:
+                done, current = got
+                if current == tech or tech in done:
+                    return f"confirmed ({'researching' if current == tech else 'researched'})"
+                queue = (getattr(self.research, "progress", None) or {}).get("queue") or []
+                if tech in queue:
+                    return f"confirmed (queued behind {current!r})"
+                return f"other: the labs are on {current!r}"
+            self.sleep(10.0)
+        return f"queued, but no autosave confirmed it within {timeout:.0f}s"
+
+    def do_stamp(self, step: Step) -> str:
+        raise BackendError("blueprint stamping over the wire is not implemented")
+
+    def do_launch(self, step: Step) -> str:
+        raise BackendError("launching a rocket over the wire is not implemented")
+
+    def do_checkpoint(self, step: Step) -> str:
+        return f"checkpoint {step.params['name']}"
