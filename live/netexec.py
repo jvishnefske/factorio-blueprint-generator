@@ -460,7 +460,7 @@ class NetBackend:
             raise BackendError(f"no {item} in the inventory ({self.state.read_inventory()})")
         self._near(x, y, TRANSFER_REACH)
         moved = 0
-        for _ in range(INSERT_ROUNDS):
+        for _round in range(INSERT_ROUNDS):
             left = want - moved
             if left <= 0:
                 break
@@ -477,6 +477,9 @@ class NetBackend:
             finally:
                 self._clear_hand()
             moved = have - self._stable_count(item)
+            self.log(
+                f"[netexec] insert {item}: round {_round + 1}, held {held}, moved {moved}/{want}"
+            )
             if moved <= 0:
                 break  # nothing went in: the entity is full or out of reach
         return f"moved {moved}/{want}x {item} into the entity at {(x, y)}"
