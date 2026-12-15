@@ -52,8 +52,11 @@ class PlanAgent:
         return self._wait5 if out.mask[self._wait5] else None
 
 
-def run_episode(env, agent, *, log=print) -> dict:
-    """Reset, let `agent` act until done or it stops, close the env; the result record."""
+def run_episode(env, agent, *, log=print, shard_dir: Path | None = None, name: str = "ep") -> dict:
+    """Reset, let `agent` act until done or it stops, close the env; the result record.
+
+    With `shard_dir` and an agent that records ``samples`` (az/real/agent.SearchAgent), the
+    samples are written there as a replay shard whose value targets are the REAL returns."""
     wall0 = time.time()
     out = env.reset()
     reset_info = out.info
@@ -90,6 +93,16 @@ def run_episode(env, agent, *, log=print) -> dict:
             "wall_s": round(time.time() - wall0, 1),
             "game_s_end": world.time,
         }
+        samples = getattr(agent, "samples", None)
+        result["shard"] = None
+        if shard_dir is not None and samples and env.trace:
+            from az import replay
+            from az.real import agent as agent_mod
+
+            values = agent_mod.real_returns(env.trace, bool(result["ok"]))
+            f, p, v = agent_mod.samples_arrays(samples, values)
+            path = replay.write_shard(Path(shard_dir), name, f, p, v)
+            result["shard"] = str(path) if path else None
     finally:
         env.close()
     return result
@@ -99,10 +112,11 @@ def _interrupt(signum, frame):
     raise KeyboardInterrupt
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, rig_factory=None) -> int:
     from az import sites
     from az import world as world_mod
     from az.real.env import EnvConfig, RealEnv
+    from az.real.rig import GameRig
 
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     ap.add_argument("--workdir", type=Path, required=True)
@@ -116,10 +130,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=424242)
     ap.add_argument("--plan-file", type=Path)
     ap.add_argument("--reference", action="store_true", help="play az/guide.py's reference plan")
+    ap.add_argument("--net", type=Path, help="search with this numpy net (.npz) instead")
+    ap.add_argument("--residual", type=Path, help="the surrogate's fitted correction (json)")
+    ap.add_argument("--sims", type=int, default=64)
+    ap.add_argument("--noise", action="store_true", help="root noise + temperature (collection)")
+    ap.add_argument("--seed-agent", type=int, default=0)
+    ap.add_argument("--shard-dir", type=Path, help="write the real-return replay shard here")
+    ap.add_argument("--name", default="ep")
     args = ap.parse_args(argv)
     signal.signal(signal.SIGTERM, _interrupt)
     workdir = confined(args.workdir, SCRATCH_ROOT)
     root = confined(args.root, SCRATCH_ROOT)
+    actions: list[int] | None = None
     if args.reference:
         actions = guide.reference_actions()
     elif args.plan_file:
@@ -127,8 +149,8 @@ def main(argv: list[str] | None = None) -> int:
             int(a)
             for a in json.loads(confined(args.plan_file, SCRATCH_ROOT).read_text())["actions"]
         ]
-    else:
-        ap.error("give --reference or --plan-file")
+    elif not args.net:
+        ap.error("give --reference, --plan-file or --net")
     workdir.mkdir(parents=True, exist_ok=True)
     logfile = workdir / "episode.log"
 
@@ -150,9 +172,27 @@ def main(argv: list[str] | None = None) -> int:
             log=log,
         )
     )
-    env = RealEnv(cfg, sites.plan_sites(world_mod.real_map(True)))
+    site_plan = sites.plan_sites(world_mod.real_map(True))
+    env = RealEnv(cfg, site_plan, rig_factory=rig_factory or GameRig)
+    if actions is not None:
+        agent = PlanAgent(actions)
+    else:
+        from az.real.agent import SearchAgent, SearchSettings
+        from az.real.surrogate import Residual
+        from live.azinfer import Net
+
+        net = Net.from_npz(confined(args.net, SCRATCH_ROOT))
+        residual = Residual.load(confined(args.residual, SCRATCH_ROOT)) if args.residual else None
+        agent = SearchAgent(
+            site_plan,
+            net.evaluator,
+            residual or Residual(),
+            SearchSettings(sims=args.sims, noise=args.noise, temp_moves=15 if args.noise else 0),
+            seed=args.seed_agent,
+        )
+    shard_dir = confined(args.shard_dir, SCRATCH_ROOT) if args.shard_dir else None
     try:
-        result = run_episode(env, PlanAgent(actions), log=log)
+        result = run_episode(env, agent, log=log, shard_dir=shard_dir, name=args.name)
     except KeyboardInterrupt:
         log("[episode] interrupted")
         return 130

@@ -103,3 +103,33 @@ def test_cli_writes_json_and_csv(tmp_path, capsys, monkeypatch):
     assert "M3" in capsys.readouterr().out
     me.write_csv(tmp_path / "empty.csv", [])
     assert not (tmp_path / "empty.csv").exists()
+
+
+def test_first_researched_bisects_and_returns_the_bracket():
+    calls = []
+
+    def dump(p):
+        calls.append(p)
+        n = int(p)
+        return {
+            "researched": ["automation", "electric-mining-drill"] if n >= 6 else ["automation"],
+            "ticks": n * 1000,
+            "progress": 0.5,
+            "current": "electric-mining-drill",
+        }
+
+    saves = [str(i) for i in range(10)]
+    got = me.first_researched(saves, {"automation", "electric-mining-drill"}, dump)
+    assert (got["lo"], got["hi"]) == (5000, 6000)
+    assert got["prev"]["progress"] == 0.5
+    assert len(calls) < 10  # bisection, not a scan
+
+
+def test_first_researched_edges():
+    def dump_yes(p):
+        return {"researched": ["a"], "ticks": 10}
+
+    assert me.first_researched([], {"a"}, dump_yes) is None
+    assert me.first_researched(["x"], {"b"}, dump_yes) is None
+    first = me.first_researched(["x", "y"], {"a"}, dump_yes)
+    assert first["lo"] is None and first["hi"] == 10 and first["prev"] is None
