@@ -136,6 +136,9 @@ class FakeWorld:
     def cursor_stack(self):
         return self.cursor
 
+    def read_slots(self):
+        return {i: (k, v) for i, (k, v) in enumerate(self.inv.items())}
+
     def entities_near(self, x, y, radius, contents=False):
         return [e for e in self.entities if math.hypot(e.x - x, e.y - y) <= radius]
 
@@ -513,3 +516,33 @@ def test_a_stack_with_extra_data_is_picked_up_by_its_id(backend, world):
     backend._pick_up("coal")
     assert world.sent[-1] == ("CursorTransfer", ((5, 1, 4, 0, (1, 0), 1),))
     assert world.cursor == ("coal", 3)
+
+
+def test_a_stack_that_is_mid_move_is_found_after_a_moment(backend, world):
+    real = world.slot_of
+    seen = {"n": 0}
+
+    def flaky(item):
+        seen["n"] += 1
+        return None if seen["n"] < 3 else real(item)
+
+    world.slot_of = flaky
+    backend._pick_up("coal")
+    assert world.cursor == ("coal", 7) and seen["n"] == 3
+
+
+def test_insert_counts_what_moved_once_the_stacks_settle(backend, world):
+    backend.do_place(step("place", entity="stone-furnace", x=3.0, y=0.0))
+    real = world.read_inventory
+    noisy = {"left": 1}
+
+    def settling():
+        inv = real()
+        if world.entities[0].contents.get("coal") and noisy["left"] > 0:
+            noisy["left"] -= 1  # the first look after the transfer catches a stack in flight
+            inv["coal"] = inv.get("coal", 0) + 3
+        return inv
+
+    world.read_inventory = settling
+    detail = backend.do_insert(step("insert", x=3.0, y=0.0, item="coal", count=7))
+    assert "moved 7/7x coal" in detail and noisy["left"] == 0
