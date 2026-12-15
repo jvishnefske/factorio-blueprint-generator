@@ -35,6 +35,7 @@ class FakeWorld:
         self.walks: list[tuple[float, float]] = []
         self.ensures = 0
         self.yield_per_tile = 5
+        self.extra_ids = False
 
     # client -------------------------------------------------------------------------
     def act(self, action_type, data=()):
@@ -44,6 +45,8 @@ class FakeWorld:
 
     def _on_CursorTransfer(self, data):
         item_id = data[0][0]
+        if self.extra_ids and data[0][2] != 4:
+            return  # a stack with extra data is only found by its id
         item = next(k for k, v in ITEMS.items() if v == item_id)
         if self.inv.get(item):
             self.cursor = (item, self.inv.pop(item))
@@ -123,6 +126,9 @@ class FakeWorld:
 
     def read_inventory(self):
         return dict(self.inv)
+
+    def slot_extra_id(self, slot):
+        return 4 if self.extra_ids else 0
 
     def slot_of(self, item):
         return 0 if self.inv.get(item) else None
@@ -499,3 +505,11 @@ def test_a_self_orienting_building_tries_directions_until_the_item_is_used(backe
     with pytest.raises(BackendError, match="taken back"):
         backend.do_place(step("place", entity="offshore-pump", x=3.0, y=0.0, direction=8))
     assert tried == [8, 0, 4, 12]
+
+
+def test_a_stack_with_extra_data_is_picked_up_by_its_id(backend, world):
+    world.extra_ids = True
+    world.inv["coal"] = 3
+    backend._pick_up("coal")
+    assert world.sent[-1] == ("CursorTransfer", ((5, 1, 4, 0, (1, 0), 1),))
+    assert world.cursor == ("coal", 3)

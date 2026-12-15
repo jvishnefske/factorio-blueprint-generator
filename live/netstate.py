@@ -352,6 +352,21 @@ class ServerState(State):
             out[index] = (self.item_name(item_id) or f"item#{item_id}", count)
         return out
 
+    def slot_extra_id(self, slot: int) -> int:
+        """The id of a slot's extra-data object (durability: a science pack, a tool), 0 if it has none.
+
+        A ClientItemStackLocation names a stack of that kind by this id (live: a pick-up of
+        automation science packs with 0 did nothing; with the id it put the stack on the
+        cursor). ItemStack+8 points at the object, whose +0x20 holds the id."""
+        raw = self._main_inventory_bytes()
+        off = slot * SLOT_BYTES
+        if off + SLOT_BYTES > len(raw):
+            return 0
+        (extra,) = struct.unpack_from("<Q", raw, off + 8)
+        if not extra:
+            return 0
+        return self._read_u64(extra + 0x20)
+
     def cursor_stack(self) -> tuple[str, int] | None:
         char = self._need_character()
         stacks = decode_stacks(self._read(char + CHARACTER_CURSOR_STACK_OFF, SLOT_BYTES))

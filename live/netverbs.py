@@ -38,9 +38,12 @@ def walk_vector(dx: float, dy: float) -> tuple[float, float]:
     return (dx / d * WALK_VECTOR_LENGTH, dy / d * WALK_VECTOR_LENGTH)
 
 
-def stack_location(item_id: int, slot: int) -> tuple:
-    """ClientItemStackLocation for slot `slot` of the player's main inventory."""
-    return (item_id, QUALITY_NORMAL, 0, 0, (INVENTORY_MAIN, slot), SOURCE_PLAYER)
+def stack_location(item_id: int, slot: int, extra_id: int = 0) -> tuple:
+    """ClientItemStackLocation for slot `slot` of the player's main inventory.
+
+    `extra_id` is the id of the stack's extra-data object when it has one (durability: science
+    packs, tools; ServerState.slot_extra_id); the server refuses the location without it."""
+    return (item_id, QUALITY_NORMAL, extra_id, 0, (INVENTORY_MAIN, slot), SOURCE_PLAYER)
 
 
 class Verbs:
@@ -84,9 +87,10 @@ class Verbs:
     def craft(self, recipe: str, count: int) -> None:
         self._act("Craft", (self._id(self.recipes, "recipe", recipe), count))
 
-    def pick_up(self, item: str, slot: int = 0) -> None:
+    def pick_up(self, item: str, slot: int = 0, extra_id: int = 0) -> None:
         """Put the stack of `item` the player holds onto the cursor."""
-        self._act("CursorTransfer", (stack_location(self._id(self.items, "item", item), slot),))
+        loc = stack_location(self._id(self.items, "item", item), slot, extra_id)
+        self._act("CursorTransfer", (loc,))
 
     def clear_cursor(self) -> None:
         self._act("ClearCursor")
