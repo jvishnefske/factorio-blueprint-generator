@@ -364,6 +364,8 @@ class NetBackend:
         item = step.params.get("item") or _placing_item(entity)
         self._clear_hand()
         self._near(x, y, BUILD_REACH)
+        self._clear_site(entity, x, y, direction)
+        self._near(x, y, BUILD_REACH)
         already = {
             (e.x, e.y)
             for e in self._entities_near(x, y, max(_entity_size(entity)) / 2 + 2.0)
@@ -389,6 +391,32 @@ class NetBackend:
             self._clear_hand()
         self._take_back_misplaced(entity, (x, y), direction, already)
         return f"built {entity} at ({x}, {y}) facing {direction}"
+
+    #: Half-sides of what blocks a build, by engine class: a tree's collision box is 0.8 wide
+    #: (oracle map), a rock about 2 across. Cliffs and water are not mined away.
+    SITE_BLOCKERS = {"Tree": 0.4, "SimpleEntity": 1.0}
+
+    def _clear_site(self, entity: str, x: float, y: float, direction: int) -> int:
+        """Mine the trees and rocks that overlap the building's footprint; returns how many.
+
+        The plan clears most of what is in the way, but not all of it: m5-1379 put a
+        long-handed inserter on a tile a tree (collision box 0.8 wide, at y -62.0) overlapped by
+        0.4, and the server refused the build. A step that places something may clear its site."""
+        w, h = _entity_size(entity)
+        if direction in (4, 12) and entity not in SELF_ORIENTING:
+            w, h = h, w
+        cleared = 0
+        for e in self._entities_near(x, y, max(w, h) / 2 + 2.5):
+            half = self.SITE_BLOCKERS.get(e.cls)
+            if half is None or e.name.startswith("crash-site"):
+                continue
+            if abs(e.x - x) < w / 2 + half and abs(e.y - y) < h / 2 + half:
+                self.log(
+                    f"[netexec] {e.name} at ({e.x}, {e.y}) is in the way of {entity}: mining it"
+                )
+                if self._mine_entity(e.x, e.y, 60.0, only=e.name):
+                    cleared += 1
+        return cleared
 
     def _take_back_misplaced(self, entity, center, direction, already) -> None:
         """Mine back a building this placement put on the wrong spot or facing."""
