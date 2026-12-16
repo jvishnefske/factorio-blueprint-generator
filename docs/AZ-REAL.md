@@ -240,17 +240,48 @@ What learned and what did not:
   **same plan**; the remaining four pairs were not played (a decision documented under
   deviations). No net was promoted.
 * **Search in the real-corrected surrogate found a real improvement the net-evaluation loop
-  did not**, and one real paired confirmation was enough to establish it. Rounds 2 and 3 (the
-  surrogate refitted on 852 real actions, the original, then the new best plan as the one
-  to beat) found no plan predicted at least 3 s better; round 4 uses a stronger search
-  (see the table below if it finished).
+  did not**, and one real paired confirmation was enough to establish it. Rounds 2-4 (the
+  surrogate refitted on 852 real actions; round 2 against the reference, rounds 3-4 against the
+  new best plan, round 4 with a 2x longer, deeper search) found no plan predicted at least
+  3 s (round 4: 1.5 s) better.
+* **Round 5 is the counter-example that keeps the claim honest.** A search led by the net
+  retrained on all real shards (and the best plan as the guide prior) proposed a 53-action plan
+  the corrected surrogate rated **59 s faster** (1576.6 against 1635.4). Played for real next to
+  the best plan it looked 11 s faster (1603.1 against 1614.2, one pair); the paired
+  confirmation (4 of 5 planned pairs, stopped when it was clear) gave candidate 1612.3, 1611.9,
+  1604.0, 1602.9 against the best plan 1603.2, 1611.7, 1607.2, 1602.8: **mean gain -1.5 s,
+  90 % CI [-6.0, +1.6], 1 of 4 pairs won, p = 0.75: not promoted.** The surrogate's predicted
+  ranking is not trustworthy beyond a few seconds, and a single screening pair is not evidence
+  (the pristine scatter of one plan is 4 s, and the control itself moved from 1614.2 to
+  1603.2 between two runs of the same plan).
 
-PLACEHOLDER-ROUND4
+| round | search | plans proposed (>= min gain) | played | real result |
+|---|---|---|---|---|
+| 1 | PUCT x 512 episodes, net0, guide = reference | 1 (predicted -16 s) | 1 + control, then 5 pairs | **-77.1 s, p = 0.031, 5/5, promoted** |
+| 2 | same, refit on 288 actions | 0 | - | - |
+| 3 | guide = the promoted plan, refit on 852 actions | 0 | - | - |
+| 4 | 1024 episodes x 96 sims | 0 | - | - |
+| 5 | net retrained on all real shards | 1 (predicted -59 s) | 1 + control, then 4 pairs | -1.5 s, p = 0.75, not promoted |
 
-**Real episodes used.** The loop's ledger holds 26 real episodes (18 pristine, 8 at x4;
-13.1 game hours in 9.4 wall hours of worker time), plus 8 compiler runs (R0), 11 reference-plan
-and probe episodes before the loop (x1, x2, x4, x8; three of them failed on the transport),
-the R1 probes and the feature-agreement run.
+(a second set of three plans proposed in round 5 by a pool that was started by mistake, all
+predicted at 1170 s, never ran: their episodes died on a port clash within 2 s and their
+ledger records were retracted. The `plans.jsonl.with-bogus-round5` file next to the run keeps
+the original line.)
+
+**The learning curve in real game seconds** (the best pristine plan known after each stage;
+episodes counted from the loop's ledger plus R0):
+
+| stage | real episodes so far | best real plan, s | what it is |
+|---|---|---|---|
+| compiler mission, 8 real runs | 8 | 2761.5 | the baseline the brief asks for |
+| scripted reference plan (surrogate said 1395) | 8 + 8 | 1683.4 | 39.0 % under the compiler |
+| iteration 1: net evaluation | + 12 (8 collected at x4, 4 evaluated) | 1688.7 | equals the reference; no net promoted |
+| round 1: plan found by search in the corrected surrogate | + 14 | **1607.0** | **41.8 % under the compiler, 4.6 % under the reference** |
+| rounds 2-5 | + 14 | 1607.0 | nothing better confirmed |
+
+The loop's ledger has 36 final episodes (28 pristine, 8 at x4; 17.6 game hours in 14.3 hours of
+worker wall time), plus the 8 R0 compiler runs and about a dozen reference/probe episodes played
+before the loop started.
 
 ## 7. How to run each stage
 
