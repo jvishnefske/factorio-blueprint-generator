@@ -23,3 +23,59 @@ def test_a_tree_blocks_a_thin_box_not_a_whole_tile():
     assert box[2] - box[0] < 0.5 and box[3] - box[1] < 0.5
     cells = livenav.blocked_from_entities([Tree], lambda e: True, size_of)
     assert cells == {(9, -69)}
+
+
+def test_observer_protocol_and_crc_sink_composition():
+    class FullObserver:
+        def __init__(self):
+            self.ticks: list[tuple[int, int]] = []
+            self.events: list[tuple[str, dict]] = []
+
+        def on_step_start(self, step):
+            return None
+
+        def on_step_end(self, step, result):
+            return None
+
+        def on_tick(self, tick: int, crc: int) -> None:
+            self.ticks.append((tick, crc))
+
+        def on_session_event(self, event: str, payload: dict) -> None:
+            self.events.append((event, payload))
+
+    obs = FullObserver()
+    assert isinstance(obs, lan.Observer)
+
+    logged: list[tuple[int, int]] = []
+
+    def base_sink(t: int, c: int) -> None:
+        logged.append((t, c))
+
+    assert lan.compose_crc_sink(base_sink, None) is base_sink
+    wrapped = lan.compose_crc_sink(base_sink, obs)
+    wrapped(10, 0xCAFE)
+    assert logged == [(10, 0xCAFE)] and obs.ticks == [(10, 0xCAFE)]
+
+    lan.notify_observer(obs, "on_session_event", "ready", {"seed": 42})
+    assert obs.events == [("ready", {"seed": 42})]
+
+
+def test_observer_errors_in_crc_sink_never_block_crc_log():
+    logged: list[tuple[int, int]] = []
+    errors: list[str] = []
+
+    class BadTickObserver:
+        def on_tick(self, tick: int, crc: int) -> None:
+            raise RuntimeError("disk full")
+
+    def base_sink(t: int, c: int) -> None:
+        logged.append((t, c))
+
+    wrapped = lan.compose_crc_sink(base_sink, BadTickObserver(), log=errors.append)
+    wrapped(42, 0x1234)
+    assert logged == [(42, 0x1234)]
+    assert any("on_tick" in e and "disk full" in e for e in errors)
+    # None and partial observers without the requested method are silent no-ops
+    lan.notify_observer(None, "on_session_event", "ready", {})
+    lan.notify_observer(object(), "on_session_event", "ready", {})
+    assert lan.compose_crc_sink(base_sink, object()) is base_sink

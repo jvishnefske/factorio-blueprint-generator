@@ -200,14 +200,27 @@ class Engine:
         log=print,
         clock=time.monotonic,
         sleep=time.sleep,
+        observer=None,
     ):
         self.backend = backend
         self.journal = Path(journal) if journal else None
         self.log = log
         self.clock = clock
         self.sleep = sleep
+        self.observer = observer
         if self.journal is not None:
             self.journal.parent.mkdir(parents=True, exist_ok=True)
+
+    def _notify_observer(self, method: str, *args) -> None:
+        if self.observer is None:
+            return
+        fn = getattr(self.observer, method, None)
+        if fn is None:
+            return
+        try:
+            fn(*args)
+        except Exception as exc:
+            self.log(f"[observer] {method} raised {type(exc).__name__}: {exc}")
 
     # -- plumbing ----------------------------------------------------------
 
@@ -264,6 +277,12 @@ class Engine:
 
     def run_step(self, step: Step) -> StepResult:
         """Perform and verify one step, retrying a failed read-back."""
+        self._notify_observer("on_step_start", step)
+        result = self._execute_step(step)
+        self._notify_observer("on_step_end", step, result)
+        return result
+
+    def _execute_step(self, step: Step) -> StepResult:
         result = StepResult(
             step_id=step.id, kind=step.kind, status=FAILED, milestone=step.milestone
         )
