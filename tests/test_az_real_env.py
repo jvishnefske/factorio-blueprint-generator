@@ -225,3 +225,17 @@ def test_legal_mask_never_empty_and_refusals_clear_when_the_world_changes(tmp_pa
     env.game.legal_mask = lambda s: np.zeros(macro.N_ACTIONS, dtype=bool)
     assert env.legal_mask()[aid("wait", "", 5)]
     env.close()
+
+
+def test_every_step_records_how_far_real_features_are_from_the_surrogate(tmp_path, plan):
+    env = make_env(tmp_path, plan)
+    env.reset()
+    for a in guide.reference_actions()[:10]:
+        out = env.step(a)
+    ag = out.info["agree"]
+    assert set(ag) == {"max_abs", "n_diff", "worst", "mask_diffs"}
+    assert ag["max_abs"] < 0.1 and ag["mask_diffs"] == 0
+    assert env.trace[-1]["agree"] == ag
+    env.model = None  # once the uncorrected rollout would have refused an action it is dropped
+    assert "agree" not in env.step(guide.reference_actions()[10]).info
+    env.close()

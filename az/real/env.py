@@ -276,4 +276,21 @@ class RealEnv:
             info["goal_time"] = t_end if goal else None
             info["bracket"] = {k: list(v) for k, v in self.world.research_bracket.items()}
             info["recoveries_total"] = self.recoveries
-        return self._out(reward, done, info)
+        out = self._out(reward, done, info)
+        if self.model is not None and not done:
+            summary = self._agreement(out.features)
+            rec["agree"] = info["agree"] = summary
+        return out
+
+    def _agreement(self, features: np.ndarray) -> dict:
+        """How far the corrected (real) features are from the uncorrected surrogate's own
+        rollout of the same actions: the evidence behind docs/AZ-REAL.md's mapping table."""
+        base_mask = macro.MacroGame.legal_mask(self.game, self.model)
+        ag = ob.feature_agreement(features, macro.features(self.model, base_mask))
+        worst = sorted(ag["differs"].items(), key=lambda kv: -kv[1])[:4]
+        return {
+            "max_abs": round(ag["state_max_abs"], 4),
+            "n_diff": len(ag["differs"]),
+            "worst": [[int(i), round(float(d), 4)] for i, d in worst],
+            "mask_diffs": len(ag["mask_differs"]),
+        }
