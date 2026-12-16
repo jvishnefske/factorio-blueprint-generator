@@ -231,6 +231,34 @@ def test_a_long_poll_interval_is_capped_so_a_wait_does_not_overshoot_by_it():
     assert now["t"] <= 16.0 + eng.WAIT_POLL_MAX
 
 
+def test_a_backend_may_act_when_a_wait_starts_and_again_while_it_drags_on():
+    """The LAN bot fuels boilers and wires poles while a wait goes unsatisfied (before_wait)."""
+    backend = FakeBackend(inventory={})
+    now = {"t": 0.0}
+    hooked = []
+    backend.before_wait = lambda step: hooked.append((step.id, now["t"]))
+
+    def fake_sleep(seconds):
+        now["t"] += seconds
+        if now["t"] >= 300.0:
+            backend.inventory["iron-plate"] = 8
+
+    step = m.Step(
+        id="w",
+        kind="wait",
+        params={"poll": 30.0},
+        expect=[m.has_item("iron-plate", 8)],
+        timeout=1800.0,
+    )
+    engine = eng.Engine(backend, log=lambda *_: None, clock=lambda: now["t"], sleep=fake_sleep)
+    assert engine.run(m.Mission(name="t", steps=[step])).ok
+    assert [t for _id, t in hooked][0] == 0.0  # once as the wait starts
+    assert len(hooked) == 3  # then at 120 s and 240 s, until the plates are there
+    assert all(
+        b - a >= eng.WAIT_HOOK_EVERY for (_i, a), (_j, b) in zip(hooked, hooked[1:], strict=False)
+    )
+
+
 def test_wait_step_times_out_once_without_retrying():
     backend = FakeBackend(inventory={})
     now = {"t": 0.0}

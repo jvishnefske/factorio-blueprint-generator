@@ -26,6 +26,7 @@ from pathlib import Path
 
 from factorio_bot.safepath import SCRATCH_ROOT, confined
 from live.livenav import LiveNav
+from live.netpower import building_size
 
 ROOT_ENV = "FBOT_LAN_ROOT"
 #: Resource tiles the oracle reads (radius in tiles around the spawn).
@@ -275,7 +276,9 @@ def run(args) -> int:
         size_of = building_size(gamedata.load())
         mover = NetMover(session, state.character_position, log=say)
         nav = _Nav(mover, state, water, size_of, say)
-        backend = NetBackend(session, verbs, state, nav, research=research, log=say)
+        backend = NetBackend(
+            session, verbs, state, nav, research=research, log=say, water=frozenset(water)
+        )
         engine = Engine(backend, journal=workdir / "journal.jsonl", log=say)
         checkpointer = Checkpointer(
             workdir,
@@ -308,7 +311,7 @@ def run(args) -> int:
                     "rockets_launched": progress.get("rockets_launched"),
                 },
                 "fast": None,
-                "deviations": {"power_topups": backend.power_topups},
+                "deviations": backend.deviations,
                 "resumed_from": resumed_from,
             }
 
@@ -324,6 +327,7 @@ def run(args) -> int:
             extra=extra,
             observer=watch,
             log=say,
+            progress_note=backend.deviation_note,
         )
         outcome = supervisor.run(resume=True)
         checkpointer.flush(timeout=args.checkpoint_wait, sleep=time.sleep)
@@ -351,21 +355,6 @@ def run(args) -> int:
         stamp_report(report_path, {"pristine": audit_error is None, "pristine_error": audit_error})
     say(f"[lan] report written to {report_path}")
     return 0 if outcome is not None and outcome.complete else 1
-
-
-def building_size(gd):
-    """`name -> (w, h)` for things the player builds; None for everything else.
-
-    The game data answers (1, 1) for a tree and a rock too, which made every tree block a whole
-    tile and a thicket a wall (live, m5-0856: the free cell nearest the target was 1.7 away,
-    past the step's 1.5). Natural things fall back to livenav's per-class guess (a tree is
-    0.4 wide, a rock 2)."""
-
-    def size_of(name: str):
-        info = gd.entities.get(name)
-        return gd.entity_size(name) if info is not None and info.item else None
-
-    return size_of
 
 
 class _Nav(LiveNav):

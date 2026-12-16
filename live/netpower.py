@@ -344,3 +344,18 @@ def blocked_tiles(entities, size_of, water=frozenset()) -> set[tuple[int, int]]:
                 if x0 < tx + 0.5 < x1 and y0 < ty + 0.5 < y1:
                     blocked.add((tx, ty))
     return blocked
+
+
+def building_size(gd):
+    """`name -> (w, h)` for things the player builds; None for everything else.
+
+    The game data answers (1, 1) for a tree and a rock too, which made every tree block a whole
+    tile and a thicket a wall (live, m5-0856: the free cell nearest the target was 1.7 away,
+    past the step's 1.5). Natural things fall back to livenav's per-class guess (a tree is
+    0.4 wide, a rock 2)."""
+
+    def size_of(name: str):
+        info = gd.entities.get(name)
+        return gd.entity_size(name) if info is not None and info.item else None
+
+    return size_of
