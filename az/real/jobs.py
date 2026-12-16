@@ -124,11 +124,15 @@ def outcome_s(record: dict) -> float:
 
 
 def final_records(records: list[dict]) -> dict[str, dict]:
-    """The last final (ok/failed) ledger record of every job id."""
+    """The last final (ok/failed) ledger record of every job id (retracted ones excluded)."""
     out: dict[str, dict] = {}
     for r in records:
-        if r.get("status") in ("ok", "failed") and "id" in r:
+        if "id" not in r:
+            continue
+        if r.get("status") in ("ok", "failed"):
             out[r["id"]] = r
+        elif r.get("status") == "retracted":
+            out.pop(r["id"], None)
     return out
 
 

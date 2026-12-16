@@ -177,6 +177,7 @@ def test_transport_failures_are_told_apart_from_plan_failures():
         "m0-0003-walk walk(): failed (RuntimeError: the walk's ticks never arrived)"
     )
     assert episode.is_infra_failure("JoinError: could not join again: connection denied, status 14")
+    assert episode.is_infra_failure("error: unpack requires a buffer of 8 bytes")
     assert not episode.is_infra_failure("m0-0010-insert insert(): failed (item missing)")
     assert not episode.is_infra_failure(None)
 

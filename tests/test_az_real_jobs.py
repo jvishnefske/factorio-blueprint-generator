@@ -118,3 +118,13 @@ def test_plan_agent_jobs_need_a_plan_file(tmp_path):
     assert job.meta["plan_file"] == "x.json"
     with pytest.raises(ValueError):
         jobs.episode_job(jobs.Spec("p", "plan"), tmp_path, tmp_path)
+
+
+def test_final_records_drop_retracted_jobs():
+    recs = [
+        {"id": "a", "status": "failed"},
+        {"id": "a", "status": "retracted"},
+        {"id": "b", "status": "ok"},
+        {"status": "retracted"},
+    ]
+    assert set(jobs.final_records(recs)) == {"b"}

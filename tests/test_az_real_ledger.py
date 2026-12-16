@@ -36,3 +36,14 @@ def test_done_ids_and_pending(tmp_path):
     assert led.done_ids(include_failed=False) == {"a"}
     assert [j["id"] for j in led.pending(jobs)] == ["c", "d"]
     assert [j["id"] for j in led.pending(jobs, include_failed=False)] == ["b", "c", "d"]
+
+
+def test_a_retracted_record_makes_the_job_pending_again(tmp_path):
+    led = Ledger(tmp_path / "l.jsonl")
+    led.append({"id": "a", "status": "failed"})
+    led.append({"id": "b", "status": "ok"})
+    led.retract("a", "torn read of server memory")
+    assert led.done_ids() == {"b"}
+    assert [j["id"] for j in led.pending([{"id": "a"}, {"id": "b"}])] == ["a"]
+    led.append({"id": "a", "status": "ok"})
+    assert led.done_ids() == {"a", "b"}
