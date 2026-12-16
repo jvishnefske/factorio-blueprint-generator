@@ -69,6 +69,7 @@ source = [
     "live.netmove",
     "live.netsession",
     "live.netexec",
+    "live.selbox",
     "live.servermem",
     "live.netstate",
     "live.netresearch",
