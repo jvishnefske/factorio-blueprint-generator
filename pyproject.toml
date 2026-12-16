@@ -70,6 +70,7 @@ source = [
     "live.netsession",
     "live.netexec",
     "live.selbox",
+    "live.netpower",
     "live.servermem",
     "live.netstate",
     "live.netresearch",
