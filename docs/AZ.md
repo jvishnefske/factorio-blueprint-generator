@@ -1,5 +1,8 @@
 # AZ: AlphaZero-style self-play + MCTS for the speedrun bot
 
+> Everything below is measured in the simulator and its macro-world surrogate. The follow-up
+> that trains and judges against the real headless server is `docs/AZ-REAL.md`.
+
 A harness that trains a small, stateless policy/value network by guided self-play and
 MCTS on a fast abstract model of the game, and judges every plan it finds by replaying
 it in SimWorld. Offline tooling: the bot's default runtime path stays numpy-only.
