@@ -14,7 +14,97 @@ and fell to ~2 within 30 minutes; during the 4 + 4 + 2 concurrent episodes below
 50-57 GB `MemAvailable` and one of our servers took 5-6 % of a core. The numbers include that
 background.
 
-PLACEHOLDER-RESULTS
+## 1. Measurements that decide the design (R0, R1)
+
+All of these are real: a headless server per run on `127.0.0.1`, the LAN bot, pristine unless a
+row says "x N" (RCON `game.speed`, flagged non-pristine, `audit.pristine = false`). Raw files:
+`~/.hermes/cache/scratch/fbot-az-real/{r0,r0-analysis,r1,ep}/`.
+
+### R0: how noisy is the real game? (the compiler's M1-M3 mission, same plan, same seed-424242 map)
+
+Eight runs of `python -m live.lan run --through M3` (four at a time, then two and two), each from
+the same freshly created template save. 221/221 steps verified in every run, 0 recoveries.
+
+| metric (game seconds from the character's first control unless stated) | n | mean | std | min | max |
+|---|---|---|---|---|---|
+| M1 as the supervisor stamps it (from server tick 0, control comes at ~14 s) | 8 | 146.9 | 8.9 | 136.6 | 157.4 |
+| M3 as the supervisor stamps it (autosave-quantised) | 8 | 2970.5 | 43.3 | 2948.6 | 3076.9 |
+| **M3 finish, extrapolated from the autosaves** (exact tick) | 8 | **2776.6** | **43.3** | **2754.3** | **2882.8** |
+| the same without the one outlier (run 8) | 7 | 2761.5 | 6.1 | 2754.3 | 2773.4 |
+
+* **Not bit-identical**: no step's tick is the same in all eight runs (they differ already
+  at step 1, by 2-3 ticks). The spread then grows to ~6-7 s through M1-M2 and stays there until the
+  last step.
+* **The supervisor's own M3 tick is a bad clock**: it is the first autosave read *after* the
+  research finished, 190 s late (autosave every 2 game minutes, oracle read on top). The finish
+  tick used here is the line through the research progress of the last two autosaves before the
+  end (`az.real.measure.extrapolate_finish`): progress is linear while the lab is fed, so the line
+  reaches 1.0 on a whole tick (checked: every estimate lies inside its autosave bracket).
+* **Tail event**: run 8 finished 125 s late with no recovery (a navigation attempt that stopped 45
+  tiles short plus longer waits). So a real comparison needs a test that does not mind one bad
+  pair (the paired sign-flip test below), and pairs are run side by side.
+* The real mission is **2762 s against the 1999.9 s SimWorld predicts** for the same plan (+38 %).
+
+Same-plan noise of the *macro* plans (reference plan of `az/guide.py`, 52 actions), same map:
+
+| setting | runs | goal time, game s |
+|---|---|---|
+| pristine (x1) | 2 | 1681.5, 1680.7 |
+| x2 (RCON, non-pristine) | 3 | 1784.4, 1718.9, 1781.6 |
+| x4 (RCON, non-pristine) | 5 | 1954.7, 1948.4, 2013.3, 1960.0, 1968.2 |
+
+Two facts follow. (1) Pristine is almost deterministic (0.9 s apart); the fast settings add
+bot latency in *ticks* (the bot waits in wall time) and transport recoveries: +6 % at x2, +16 %
+at x4, and 25-40 s of scatter. A fast-mode time is only comparable with a fast-mode time.
+(2) The surrogate predicts 1395 s for this plan; the real game needs 1681 s pristine. Where the
+286 s go: two `queue` actions that wait for an autosave to confirm the research (+114 s, the
+bot's own cost, not the game's), mining (+99 s), the rest +50 s, the final wait -20 s.
+
+**What resolution the real game allows.** Pristine plan-to-plan differences of a few seconds
+are resolvable (σ of one plan ≈ 1-7 s), the 14-34 s differences the previous harness could not
+resolve in its value head are 2-30 σ. The test below needs 5 pairs at least (the exact paired
+sign-flip test cannot go below p = 1/2^n: 1/16 at n = 4).
+
+### R1: what branching costs (from the M3 checkpoint, 3.2 MB save)
+
+| item | measured |
+|---|---|
+| restart a server from a milestone save: process up / bot joined / state attached | 0.9 s / +0.75 s / +1.9 s = **4.3 s** |
+| bot reconnect (close + join + read the character) | 0.08 s + 0.76 s + 0.0001 s = **0.9 s** (UPS unchanged after) |
+| save (`/server-save`, RCON) | 0.6 s, 3.25 MB |
+| ticks per wall second, idle server + bot: x1 / x2 / x4 / x8 / x16 | 60.0 / 120.0 / 239.4 / 477.7 / 946.3 (0 rejoins, bot CPU 1.4-1.9 % of a core) |
+| wall seconds per game hour | 3600 / 1800 / 900 / 450 / 228 |
+| resources of one episode at x1 | server 0.39 GB RSS, 5-6 % of a core; bot 0.14 GB, 2.5 % |
+| a whole reference-plan episode (52 actions) | 1747 s wall at x1; 875-908 s at x2; 506-522 s at x4 |
+
+The game does not run at the idle rate while the bot works: at **x8** every one of three
+episodes dropped the bot (the client's heartbeat thread starves during path planning, the server
+removes the peer: "wants a heartbeat that we don't have", then rejoins are refused with status
+14 for 30+ s); **x4** loses about one episode in three to a skip storm (the pool replays such an
+episode, `az/real/episode.py`); **x2** and **x1** lost none. Episodes per hour with four
+workers: x1 ≈ 8 (reference plan) or 5 (compiler plan), x2 ≈ 15, x4 ≈ 28 minus replays.
+Memory is no limit (a worker is ~0.55 GB); the capacity test had not reported a safe N, so the
+cap of 4 held throughout.
+
+### R2: what to search in (the decision)
+
+* A real MCTS node is a save: restart is cheap (4.3 s) but one **continuation** is minutes to
+  half an hour of game time, so tree search over real states is out; a root of K real
+  continuations (option B) is affordable but needs the executor's bookkeeping (compiler state,
+  placed entities) reconstructed at the fork, which R0 shows is not needed to resolve a signal.
+* The real outcome of one plan has σ ≈ 1-7 s pristine; plan changes the search finds are tens of
+  seconds. A paired real evaluation of 6 pairs resolves a 5-10 s gain at p < 0.05.
+
+**Chosen: (A) MuZero/Dyna.** PUCT runs *inside the surrogate*, corrected by every real
+transition (`az/real/surrogate.py`: per-kind `extra = alpha * model_dt + beta`, fitted by Adam
+on real action durations, plus the per-step state correction of `az/real/obs.py`); the chosen
+macro action is executed for real (`az/real/env.py`); value targets are the real
+return-to-go (`az/real/agent.real_returns`); the policy/value net is warm-started and trained
+on real shards only; **promotion is decided by real paired pristine episodes**
+(`az/real/stats.paired_decision`: one-sided exact sign-flip test, p < 0.05, plus a 90 %
+percentile-bootstrap interval of the mean gain wholly above the minimum gain), never by the
+surrogate. Real branching at checkpoints (B) is left as the next step: the restart cost makes it
+cheap, and `live/checkpoint.py` already saves at milestone boundaries.
 
 ## 3. The real environment (G2): `az/real/env.py`
 

@@ -29,6 +29,7 @@ from az import world as world_mod
 from az.executor import Executor, ReplayError
 from az.real import obs as ob
 from az.real.rig import GameRig, RigConfig
+from az.real.surrogate import CorrectedGame
 from az.real.world import RealWorld
 from live.engine import VERIFIED, Engine
 
@@ -79,7 +80,7 @@ class RealEnv:
     def __init__(self, cfg: EnvConfig, plan: sites.SitePlan | None = None, rig_factory=GameRig):
         self.cfg = cfg
         self.plan = plan or sites.plan_sites(world_mod.real_map(True))
-        self.game = macro.MacroGame(self.plan)
+        self.game = CorrectedGame(self.plan)  # the mask knows what real play taught
         self.rig_factory = rig_factory
         self.rig: GameRig | None = None
         self.ex: RealExecutor | None = None
