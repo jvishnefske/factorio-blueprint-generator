@@ -11,7 +11,7 @@ a promotion gate.
 **In one paragraph.** On a real pristine server the compiler's M1-M3 mission needs 2761 s (the
 simulator said 2000) with a run-to-run std of 6 s; the scripted reference plan needs 1683 s
 (surrogate: 1395). A surrogate corrected by real transitions (action durations 22 s -> 3-4 s RMS
-off) searched out a plan that five real paired pristine episodes confirm as **77 s (4.6 %)
+off) searched out a plan that five real paired pristine pairs confirm as **77 s (4.6 %)
 faster than the reference, p = 0.031, 5 of 5 pairs, 90 % CI [73, 81] s: 1607 s, 41.8 % under the
 compiler**. A second proposal the surrogate rated 59 s faster was real-equal (-1.5 s, p = 0.75)
 and was not promoted; no net was promoted (the learned net reproduced its starting plan). Real
