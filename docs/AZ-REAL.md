@@ -142,6 +142,24 @@ verify ends the episode with a failure reason, and the refused action stays mask
 inventory or the researched set changes (`RealEnv.refused`).
 
 
+**Agreement on one real state** (`python -m az.real.agreement`, pristine server, the first 14
+actions of the reference plan, then the 172 features of the corrected real state against the
+uncorrected surrogate's rollout of the same 14 actions; raw: `fbot-az-real/agree/agreement.json`):
+
+* the 108-bit **legality mask is identical** (0 differing bits) and 164 of the 172 features are
+  equal to 1e-6; inventories are identical item by item;
+* the real clock is **459.7 s against the surrogate's 393.8 s** (the 14 actions took 66 s longer in
+  the real game: feature 0, 0.0183 in units of 3600 s);
+* the other seven differing features are all consequences of those 66 s or of whole-item fuel
+  reading: smelter ore 0.0 against 0.105 (feature 49: the real smelter had already smelted what the
+  surrogate still held), plates made iron 0.815 against 0.833 (52), copper smelter plates (48),
+  iron-pair plates (40), iron furnace fuel seconds (39) and smelter fuel (50) within 0.007,
+  copper plates made (53) within 0.003. Max absolute difference 0.105, mean 0.0024.
+
+Features the real server cannot give directly: 36 and 55 (research progress between
+autosaves), 52 and 53 (production totals), the fractional burning fuel of 34, 38, 39, 44, 45
+and 50; and 51 (`moves`, counted by the env). The table above says what stands in for each.
+
 ## 4. The pool (G3): `az/real/pool.py`, `az/real/ledger.py`
 
 One job = one subprocess `python -m az.real.episode` that owns a headless server and a bot on
