@@ -181,6 +181,56 @@ pair; p = exact paired sign-flip test of "mean gain > 0" (2^n sign patterns, n <
 must lie above `min_gain_s` (2 s); promote only if p < alpha = 0.05. Effect size is Cohen's
 d_z of the pair differences. A failed or cut-off episode counts as 7200 s, so it loses.
 
+## 6. Results (G5), all real pristine unless marked
+
+Everything here is game seconds from the character's first control to "both `automation` and
+`electric-mining-drill` researched" on a real headless server, the seed-424242 map, measured by
+the autosave-progress extrapolation of section 1 (a pristine tick-exact clock). Fast-mode
+(x4) episodes only produced training data and are not in this table.
+
+| plan, played for real | n | mean s | std s | min - max | notes |
+|---|---|---|---|---|---|
+| the compiler's own M1-M3 mission (R0) | 7 (+1) | 2761.5 | 6.1 | 2754.3 - 2773.4 | the 8th run: 2882.8 (a tail event) |
+| scripted reference plan (`az/guide.py`) | 8 | 1683.4 | 3.7 | 1680.4 - 1689.9 | surrogate (uncorrected): 1395 |
+| net0 + search in the corrected surrogate (net and candidate net, iteration 1) | 4 | 1689.0 | 0.2 | 1688.7 - 1689.3 | the same plan as the reference to +5 s |
+| **plan found by search in the corrected surrogate (round 1)** | 6 | **1607.0** | 4.0 | 1602.9 - 1611.3 | surrogate (corrected) predicted 1658.9 |
+
+**Real paired confirmation of the round-1 plan** (5 pairs played side by side, pristine,
+candidate vs the reference plan): candidate 1604.1, 1611.3, 1602.9, 1603.3, 1609.4 s;
+reference 1689.9, 1682.5, 1682.0, 1680.4, 1681.4 s; **mean gain 77.1 s (4.6 %)**, 90 %
+percentile-bootstrap CI [73.1, 81.3] s, 5 of 5 pairs won, exact paired sign-flip p = 0.031
+(the smallest possible with 5 pairs), Cohen's d_z = 13. Promoted by `stats.paired_decision`.
+That is 41.9 % under the compiler's real 2761.5 s. The plan skips one copper smelter cycle
+and brings the copper smelter forward (`fuel_pairs`, `mine`, `build_smelter(copper)` reordered);
+the surrogate said -16 s, the real game gave -77 s: the surrogate ranks plans, it does not
+predict the size of the win (its corrected prediction of the reference was 1675 against 1683
+real, and 1659 against 1607 for the new plan).
+
+What learned and what did not:
+
+* **The surrogate's correction learned the real game.** RMS error of an action's duration against
+  the real one: 21.9 s (uncorrected) -> 2.5 s on the first 96 real actions (in sample), 12.5 s
+  -> 3.7 s over the 852 real actions of the whole run. The corrected game predicts the reference
+  plan to within 8 s (1675 against 1683); the uncorrected one is 288 s off.
+* **The net did not improve.** Iteration 1 collected 8 guided episodes at x4 (3 never finished
+  in 3000 game s, one hit a fuel-slot refusal, four reached the goal in 1963-2319 x4-seconds),
+  trained a candidate (400 Adam steps on 511 real samples, ROCm) and evaluated it against
+  net0 pristine: the first two pairs (4 episodes) gave 1688.7/1689.3 and 1689.1/1688.9 s, the
+  **same plan**; the remaining four pairs were not played (a decision documented under
+  deviations). No net was promoted.
+* **Search in the real-corrected surrogate found a real improvement the net-evaluation loop
+  did not**, and one real paired confirmation was enough to establish it. Rounds 2 and 3 (the
+  surrogate refitted on 852 real actions, the original, then the new best plan as the one
+  to beat) found no plan predicted at least 3 s better; round 4 uses a stronger search
+  (see the table below if it finished).
+
+PLACEHOLDER-ROUND4
+
+**Real episodes used.** The loop's ledger holds 26 real episodes (18 pristine, 8 at x4;
+13.1 game hours in 9.4 wall hours of worker time), plus 8 compiler runs (R0), 11 reference-plan
+and probe episodes before the loop (x1, x2, x4, x8; three of them failed on the transport),
+the R1 probes and the feature-agreement run.
+
 ## How to run each stage
 
 ```sh
