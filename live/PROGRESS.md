@@ -55,6 +55,17 @@ What cost the time, so it is not rediscovered:
 - resuming from a checkpoint whose journal runs ahead of the save replays steps against a
   world that does not have them yet; resume through `--from-checkpoint`, never by hand.
 
+## AZ against the real server (branch `az-real`, 2026-12-15): see `docs/AZ-REAL.md`
+
+`az/real/` plays macro actions of the AZ harness on real headless servers (the LAN bot) and
+learns from real returns; the simulator is only a search surrogate corrected by real
+transitions. Measured on this host: the compiler's M3 takes **2762 s** on a real server (SimWorld
+says 2000), run-to-run std 6 s with one +125 s tail event in eight runs; restarting a server
+from a checkpoint costs 4.3 s; fast mode (`game.speed` through RCON) is flagged non-pristine and
+only x2/x4 are usable. Real pristine numbers for the scripted reference plan: 1681 s.
+Next blocker: M5 needs a macro-world (belts, inserters, assemblers) and the research-confirm wait
+(about 57 s per queued technology) shortened; see the "unverified" list in the doc.
+
 ## The default command
 
 ```sh
