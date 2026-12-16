@@ -112,6 +112,7 @@ def oracle_map(root: Path, seed: int, say) -> dict:
     from live import netserver, oracle
 
     root = confined(root, SCRATCH_ROOT)
+    seed = int(seed)
     cache = root / "map" / f"map-{seed}-r{MAP_RADIUS}.json"
     if cache.exists():
         return json.loads(cache.read_text())
