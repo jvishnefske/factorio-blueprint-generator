@@ -31,7 +31,7 @@ ramp: nothing is started again.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Literal
 
 GB_KB = 1024 * 1024
@@ -134,8 +134,24 @@ def estimate_new_pss(insts: list[Inst], cfg: Config) -> int:
     return round(sum(seen) / len(seen)) if seen else cfg.est_new_pss_kb
 
 
-def _update(st: State, **changes) -> State:
-    return replace(st, **changes)
+def _update(
+    st: State,
+    *,
+    shedding: bool | None = None,
+    tripped: bool | None = None,
+    last_add: float | None = None,
+    last_close: float | None = None,
+    swap_baseline_kb: int | None = None,
+    blocked: bool | None = None,
+) -> State:
+    return State(
+        shedding=st.shedding if shedding is None else shedding,
+        tripped=st.tripped if tripped is None else tripped,
+        last_add=st.last_add if last_add is None else last_add,
+        last_close=st.last_close if last_close is None else last_close,
+        swap_baseline_kb=st.swap_baseline_kb if swap_baseline_kb is None else swap_baseline_kb,
+        blocked=st.blocked if blocked is None else blocked,
+    )
 
 
 def _timed_out_kills(closing: list[Inst], now: float, cfg: Config) -> list[Action]:
@@ -179,7 +195,7 @@ def _decide_pressure(
     swap_grown: bool,
 ) -> Decision:
     notes: list[str] = []
-    st = replace(st, shedding=True, tripped=True)
+    st = _update(st, shedding=True, tripped=True)
     spaced = _is_spaced(st.last_close, now, cfg.close_interval_s)
     pending_return = sum(i.pss_kb for i in closing)
     effective_low = mem.avail_kb + pending_return < cfg.close_floor_kb
@@ -189,7 +205,7 @@ def _decide_pressure(
         v = pick_victim(live, cfg.victim)
         reason = "guard-swap" if swap_grown and not ram_low else "guard-ram"
         actions.append(Close(v.id, reason))
-        st = replace(st, last_close=now)
+        st = _update(st, last_close=now)
         notes.append(f"avail={mem.avail_kb} swap_grown={swap_grown}")
     return Decision(tuple(actions), st, tuple(notes))
 
@@ -209,18 +225,18 @@ def _decide_add(
     blocked_by_trip = st.tripped and not cfg.retry_after_trip
     closing_now = bool(closing) or _has_close(actions)
     if not (wants_more and not st.shedding and not blocked_by_trip and not closing_now):
-        return Decision(tuple(actions), replace(st, blocked=False), tuple(notes))
+        return Decision(tuple(actions), _update(st, blocked=False), tuple(notes))
 
     projected = mem.avail_kb - estimate_new_pss(live, cfg)
     if projected < cfg.add_floor_kb:
         notes.append(f"add-blocked: projected={projected} < floor")
-        return Decision(tuple(actions), replace(st, blocked=True), tuple(notes))
+        return Decision(tuple(actions), _update(st, blocked=True), tuple(notes))
 
     starting = sum(1 for i in live if i.state == STARTING)
     if starting < cfg.max_starting and _is_spaced(st.last_add, now, cfg.add_interval_s):
         actions.append(Start())
-        st = replace(st, last_add=now)
-    return Decision(tuple(actions), replace(st, blocked=False), tuple(notes))
+        st = _update(st, last_add=now)
+    return Decision(tuple(actions), _update(st, blocked=False), tuple(notes))
 
 
 def decide(
