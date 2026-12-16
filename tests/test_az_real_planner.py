@@ -83,3 +83,33 @@ def test_worker_task_in_process():
     }
     out = planner._worker(task)
     assert all(isinstance(t, float) and isinstance(a, list) for t, a in out)
+
+
+def test_guide_actions_reach_the_worker_and_point_the_prior_at_that_plan(monkeypatch):
+    ref = guide.reference_actions()
+    assert planner.PlanSearch(guide_actions=tuple(ref)).guide_actions == tuple(ref)
+    seen = []
+    real = planner.selfplay.ReferenceGuide
+
+    def spy(game, actions=None):
+        seen.append(actions)
+        return real(game, actions)
+
+    monkeypatch.setattr(planner.selfplay, "ReferenceGuide", spy)
+    task = {
+        "residual": {"alpha": [0.0] * 13, "beta": [0.0] * 13, "n_samples": 0},
+        "net": None,
+        "cfg": {
+            "sims": 4,
+            "guide_bonus": 0.9,
+            "temp_moves": 1,
+            "dirichlet_frac": 0.1,
+            "guide_actions": ref,
+        },
+        "episodes": 0,
+        "seed": 2,
+    }
+    planner._worker(task)
+    task["cfg"]["guide_actions"] = []
+    planner._worker(task)
+    assert seen == [ref, None]

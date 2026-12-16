@@ -32,6 +32,8 @@ class PlanSearch:
     temp_moves: int = 20
     dirichlet_frac: float = 0.25
     seed: int = 0
+    #: the plan the guide prior points at (default: the scripted reference)
+    guide_actions: tuple[int, ...] = ()
 
 
 def plan_hash(actions: list[int]) -> str:
@@ -54,7 +56,10 @@ def predict(game: macro.MacroGame, actions: list[int]) -> float | None:
 def _worker(task: dict) -> list[tuple[float, list[int]]]:
     game = CorrectedGame(sites.plan_sites(world_mod.real_map(True)), Residual(**task["residual"]))
     evaluator = selfplay.make_evaluator(task["net"])
-    guide = selfplay.ReferenceGuide(game) if task["cfg"]["guide_bonus"] > 0 else None
+    guide = None
+    if task["cfg"]["guide_bonus"] > 0:
+        acts = task["cfg"].get("guide_actions") or None
+        guide = selfplay.ReferenceGuide(game, list(acts) if acts else None)
     cfg = selfplay.SelfPlayConfig(
         n_sims=task["cfg"]["sims"],
         guide_bonus=task["cfg"]["guide_bonus"],
@@ -88,6 +93,7 @@ def search_plans(
                 "guide_bonus": cfg.guide_bonus,
                 "temp_moves": cfg.temp_moves,
                 "dirichlet_frac": cfg.dirichlet_frac,
+                "guide_actions": list(cfg.guide_actions),
             },
             "episodes": cfg.episodes,
             "seed": cfg.seed * 1000 + w,

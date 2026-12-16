@@ -74,6 +74,9 @@ class LoopConfig:
     plan_pairs: int = 5  # pristine pairs that confirm a screened winner against the reference
     plan_episodes: int = 64  # self-play episodes per search worker
     plan_workers: int = 8
+    plan_sims: int = 0  # simulations of the plan search (0: `sims`)
+    plan_guide_bonus: float = 0.3  # prior weight on the best plan so far during plan search
+    plan_retrain: bool = True  # retrain the search net on all real shards before each round
 
     @property
     def game_speed(self) -> float | None:
@@ -381,6 +384,31 @@ class Loop:
         path.write_text(json.dumps({"actions": [int(a) for a in actions]}))
         return str(path)
 
+    def _planning_net(self, rnd: int) -> str:
+        """The net that guides this round's plan search: the incumbent warm-started on every
+        real shard so far (the plans played last round included). It is a search heuristic only:
+        what its plans are worth is decided by playing them, never by promoting this net."""
+        start = self.state.get("planning_net") or self.state["incumbent"]
+        if not self.cfg.plan_retrain or not replay.shards(self.shards):
+            return start
+        path = self.ckpt / f"plan{rnd:03d}-net.npz"
+        if not path.exists():
+            feats, pi, val = replay.load_window(self.shards)
+            path, metrics = learn.train_net(
+                feats,
+                pi,
+                val,
+                self.ckpt,
+                f"plan{rnd:03d}-net",
+                start=Path(start),
+                cfg=train.TrainConfig(steps=self.cfg.steps, seed=self.cfg.seed + rnd),
+                device=self.cfg.device,
+            )
+            self.log(f"[loop] planning net trained on {len(feats)} real samples: {metrics}")
+        self.state["planning_net"] = str(path)
+        self._save_state()
+        return str(path)
+
     def base_plan(self) -> tuple[list[int], str]:
         """The plan new candidates must beat: the best confirmed plan so far, else the scripted
         reference."""
@@ -414,9 +442,14 @@ class Loop:
             game = surrogate.CorrectedGame(sites.plan_sites(world_mod.real_map(True)), residual)
             ref_pred = planner.predict(game, self.base_plan()[0])
             search = planner.PlanSearch(
-                episodes=c.plan_episodes, workers=c.plan_workers, sims=c.sims, seed=c.seed + rnd
+                episodes=c.plan_episodes,
+                workers=c.plan_workers,
+                sims=c.plan_sims or c.sims,
+                guide_bonus=c.plan_guide_bonus,
+                seed=c.seed + rnd,
+                guide_actions=tuple(self.base_plan()[0]),
             )
-            ranked = planner.search_plans(residual, self.state["incumbent"], search)
+            ranked = planner.search_plans(residual, self._planning_net(rnd), search)
             tried = set(self.state.get("tried", []))
             picks = planner.pick_candidates(ranked, ref_pred, tried, c.plan_k, c.plan_min_gain_s)
             rpath.parent.mkdir(parents=True, exist_ok=True)
