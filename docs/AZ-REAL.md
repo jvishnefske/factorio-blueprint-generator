@@ -140,6 +140,47 @@ verify ends the episode with a failure reason, and the refused action stays mask
 inventory or the researched set changes (`RealEnv.refused`).
 
 
+## 4. The pool (G3): `az/real/pool.py`, `az/real/ledger.py`
+
+One job = one subprocess `python -m az.real.episode` that owns a headless server and a bot on
+its own ports (`36000 + slot`, oracle `36100 + slot`, RCON `36200 + slot`) and directory under
+the run root. The pool starts a job only when `MemAvailable - 2 GB >= 14 GB`, closes the newest
+worker below 10 GB (the capacity test's thresholds; `guard()` is a pure function), reads a
+`STOP` file every tick, and signals only processes it started: it stores `(pid, start time)`
+at spawn and re-reads `/proc/<pid>/stat` field 22 before each signal, so a recycled pid is never
+hit. Workers run with one BLAS thread. Every final outcome is one fsync'd line of
+`ledger.jsonl` (a torn last line is ignored, a new record never glues to it); an interrupted
+job is requeued, a finished one is never replayed. When the capacity test's orchestrator
+reaches main this module is the one to swap (same `Job`/`Pool` shape); until then the cap was
+4 workers.
+
+## 5. The learning loop (G4): `az/real/loop.py`
+
+```
+bootstrap  adopt the measured pristine reference episodes; fit the surrogate's correction on
+           their traces; behaviour-clone net0 (corrected-surrogate guide play + their REAL samples)
+iteration  collect   8 episodes, x4, guide-biased search (PUCT, 64 sims) in the corrected
+                     surrogate, executed for real; value target = real return-to-go
+                     x 0.857 (pristine / x4 reference ratio, measured)
+           refit     the surrogate's correction on every PRISTINE real transition (Adam)
+           train     candidate = incumbent warm-started on all real shards (Adam, ROCm)
+           evaluate  6 pairs, candidate vs incumbent, PRISTINE, side by side; greedy search
+           promote   only on a significant real paired win
+final      confirm   incumbent vs the scripted reference plan, pristine pairs
+```
+
+The collection runs fast because it only produces training data; every number that can
+promote a net or be reported as an improvement is pristine. The surrogate is corrected by
+real data in two ways: per action kind (`Residual`, seconds) and per state (the
+`obs.correct` overwrite); its legality learned one fact from a real refusal (a fuel slot holds
+50 coal; `CorrectedGame.legal_mask`).
+
+**Statistics.** `stats.paired_decision(candidate, incumbent)`: gain = incumbent - candidate per
+pair; p = exact paired sign-flip test of "mean gain > 0" (2^n sign patterns, n <= 16;
+20000 seeded flips above); the (1 - 2 alpha) percentile-bootstrap interval of the mean gain
+must lie above `min_gain_s` (2 s); promote only if p < alpha = 0.05. Effect size is Cohen's
+d_z of the pair differences. A failed or cut-off episode counts as 7200 s, so it loses.
+
 ## How to run each stage
 
 ```sh
