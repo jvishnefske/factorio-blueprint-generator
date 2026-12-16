@@ -673,3 +673,20 @@ def test_a_building_wholly_under_a_tree_is_pointed_at_in_the_middle(backend, wor
         tree(world, 7.0 + dx, -63.0)
     assert backend.select_point(7.0, -64.0) == (7.0, -64.0)
     assert backend.select_point(40.0, 40.0) == (40.0, 40.0)  # nothing there at all
+
+
+def test_place_clears_a_tree_that_overlaps_the_footprint(backend, world):
+    """m5-1379 live: a tree 0.4 from the tile an inserter was to stand on; the build was refused."""
+    tree(world, 3.0, 0.9)  # its 0.8 box reaches 0.5 into the 2x2 furnace site (y -1..1)
+    tree(world, 3.0, 6.0)  # far away: left alone
+    backend.do_place(step("place", entity="stone-furnace", x=3.0, y=0.0))
+    names = [(e.name, e.y) for e in world.entities]
+    assert ("stone-furnace", 0.0) in names and ("tree-03", 0.9) not in names
+    assert ("tree-03", 6.0) in names
+    assert world.inv.get("tree-03", 0) == 1  # mined, not walked through
+
+
+def test_place_leaves_trees_that_only_touch_the_site_alone(backend, world):
+    tree(world, 3.0, 1.45)  # box edge at 1.05: clear of the site's 1.0
+    backend.do_place(step("place", entity="stone-furnace", x=3.0, y=0.0))
+    assert ("tree-03", 1.45) in [(e.name, e.y) for e in world.entities]
