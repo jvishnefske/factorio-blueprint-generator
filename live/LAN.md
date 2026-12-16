@@ -37,6 +37,9 @@ nix develop -c python -m live.netserver --bind lan --port 34297 --root ~/.hermes
 # 2. walk and mine over the wire, verified in the server's memory (needs the game)
 nix develop -c python tools/netbot_spike.py --stay 20 --walk 1.0
 
+# 3b. continue a run that stopped (a fix, a crash): its newest autosave, journal rolled back to it
+#    nix develop -c python -m live.lan run --through M5 --resume-from <runs>/<run> --workdir <runs>/<new>
+#    or start at a milestone checkpoint: --from-checkpoint <checkpoints>/M3-r15
 # 3. play the mission (server, client, memory reader, engine, supervisor in one process)
 nix develop -c python -m live.lan run --through M3 --bind lan --port 34297
 #    outputs: <root>/runs/run-<stamp>/{run.log,report.json,journal.jsonl,mission.json,game/}
@@ -70,8 +73,21 @@ columns are in `live/netverbs.py`.
 | rotate | `SelectedEntityChanged`, `RotateEntity(0)` | drill direction 0 -> 4 -> 8 |
 | research, set recipe, launch, stamp | `StartResearch(id)`, `OpenGui` + `SetupAssemblingMachine`, ... | see PROGRESS.md for what has been exercised |
 
+Pointing (live/selbox.py): the game selects the entity whose *selection box* is under the pointer
+(`SelectedEntityChanged`). A tree's box is 1.8 x 2.8 and reaches 2.2 tiles up, so it often covers a
+building beside it (the centre of a furnace two tiles south of a tree selected the tree); a furnace's
+own box is 1.6 wide. The executor points at a spot inside the wanted box that no other box covers.
+
+Deviations from the plan, counted in `report.json` under `deviations` or visible in `run.log`: a dry
+boiler is fuelled from the coal in hand (`power_topups`), trees and rocks overlapping a build site are
+mined first, a build may try other directions for an offshore pump.
+
 Connection behaviour worth knowing:
 
+- A server heartbeat bigger than one datagram arrives in fragments (72 actions in one tick: 508 + 250
+  bytes). They are reassembled (`netproto.Reassembler`); dropped, the session stalls and the server
+  drops the peer (PROTOCOL.md 9.1). A session whose server tick stands still for 10 s is ended and
+  joined again. `crc.bin` in each run directory holds the server's per-tick state hash.
 - A stalled client (seconds without heartbeats) is skipped by the server and answers each
   skip (PROTOCOL.md 4.4). Repeated stalls can end in a **skip storm**: the server skips
   every tick, the client confirms and never sends a closure, until the server drops it.

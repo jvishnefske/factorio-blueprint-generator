@@ -26,6 +26,7 @@ Furthest milestone reached by a real LAN run: see the table; reports are kept un
 |---|---|---|---|---|---|
 | r1 | M1 | 24/24 steps | 8517 | 0 | yes |
 | r15 (fresh map, seed 424242) | M3 | 221/221 steps, M1+M2+M3 | 8426 / 44502 / 177867 | 0 | yes |
+| r19..r25 (a chain of resumes, `--resume-from`, one fix between each) | M5 | **not reached**: 2210/3130 steps verified, stopped at `m5-2211-wait` (waits 30 min for 24 iron plates the unpowered line cannot make) | M3 at 177867 | 0 / 1 / 12 / 5 / 0 per run (benign: furnaces already full) | yes |
 | r16 (from the M3 checkpoint of r15) | M5 | **not reached**: 591/3130 steps verified, stopped at m5-0592-wait by the operator (disk below the 8 GB floor, not a failure) | - | 1 (m5-0397, a tree already felled) | yes |
 
 The GUI bot's best ticks for comparison: 10449 / 50163 / 165931 (it ran at the same game speed).
@@ -35,7 +36,7 @@ ore, a placed building), craft, hold an item, place with direction, insert (whol
 exact count), take, rotate, research (started and confirmed from the autosave), plus the
 set-recipe and launch verbs are written but not yet exercised. See the table in `live/LAN.md`.
 
-Next blocker: none seen yet. M5 is 2500 steps of mostly game-time waits (about 5 verified steps a
+Next blocker (see "The M5 plan's logistics" below): none from the bot's side; the plan. M5 is 2500 steps of mostly game-time waits (about 5 verified steps a
 minute at game speed 1, so roughly 8 hours); the GUI bot's furthest step was m5-0456 and it
 stopped at m5-0381-wait, which this run passed. Resume with
 `python -m live.lan run --through M5 --from-checkpoint <checkpoints>/M3-r15 --workdir <new dir>`
@@ -60,6 +61,32 @@ Next blockers found by the same run and fixed with evidence first:
 - `python -m live.lan run --resume-from RUN` continues a run from its newest autosave (journal rolled back
   to the save), which makes each fix cost minutes instead of an hour.
 - `crc.bin` in each run directory: (tick, server state hash) per tick, a determinism oracle.
+
+- `m5-1255-wait`: the plan feeds its first boiler by hand a few times and then assumes a coal loop;
+  nothing routes coal, so the boiler ran dry and eight assemblers stood still. `NetBackend.power_guard`
+  fuels a dry boiler from the coal in hand (before steps once a minute, and after a failed attempt); the
+  report counts these as `deviations.power_topups`.
+- `m5-1374-seed` and `m5-1591-seed`: the insert into a furnace beside a tree went nowhere. The pointer
+  selects the entity whose *selection box* is under it; a tree's is 1.8 x 2.8 and reaches 2.2 tiles up, a
+  furnace's is 1.6 wide. `live/selbox.py` (boxes from the game's data dump, `tools/selection_boxes.py`)
+  picks a point inside the wanted box that no other box covers. Confirmed live: centre fails, the
+  uncovered point inserts.
+- `m5-1379`: a long-handed inserter site overlapped by a tree's collision box (0.8 wide) the plan never
+  cleared; `do_place` now mines the trees and rocks that overlap its footprint.
+
+### The M5 plan's logistics (the next blocker, found at m5-2211, 2026-12-15)
+
+The compiled mission itself says `layout_gaps: labs, mining-coal, mining-copper-ore, mining-iron-ore,
+power` ("logistics not routed, will not flow live"). Step `m5-2211-wait` waits up to 30 minutes for 24
+iron plates in the chest at (-30.5, -40.5), the end of an iron line the plan has built (16 electric
+drills on the iron patch, 12 furnaces, 163 belts, 38 inserters). Read from the server's memory at that
+step: the chest holds 100 coal and no plate; every furnace holds the one seed ore and no fuel; the
+power poles form 12 separate groups, and only 5 of 58 are connected to the steam engines (a pole graph
+with the small pole's 7.5-tile wire reach), so 25 of the 26 drills and all 50 inserters in range are
+unpowered. The plan's pole chain from the plant to the patch and the furnace column is missing. This is
+the compiler's layout, not the bot: nothing the executor does fixes it without placing poles the plan
+never asked for. Next step: route the poles (and then belts and fuel) in the compiler, or add an
+executor repair that bridges pole groups with the poles in hand (the character held 36).
 
 What cost the time, so it is not rediscovered:
 - the client's heartbeat thread shares the GIL with the bot; heavy Python work stalls it, the
