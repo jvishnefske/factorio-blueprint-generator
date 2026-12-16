@@ -284,7 +284,11 @@ class Supervisor:
         extra=None,
         observer=None,
         log=print,
+        progress_note=None,
     ):
+        # Optional ``progress_note() -> str`` appended to every progress line (the LAN bot
+        # reports its deviations from the plan there).
+        self.progress_note = progress_note
         # Optional ``observer(event, step, result)`` told about every step
         # as it starts ("step"), ends ("result") and completes a milestone
         # ("milestone"). It only watches: whatever it raises is dropped.
@@ -353,6 +357,7 @@ class Supervisor:
                     f"[progress] {step.milestone} {done}/{self.outcome.total_steps} steps "
                     f"verified ({100.0 * done / max(1, self.outcome.total_steps):.1f}%), "
                     f"{len(self.outcome.recoveries)} recoveries, tick {self.outcome.last_tick}"
+                    f"{self._note()}"
                 )
                 self.write_report()
         self._since_health += 1
@@ -378,8 +383,17 @@ class Supervisor:
         self._tell("milestone", step)
         self.log(
             f"[progress] MILESTONE {step.milestone} REACHED (all its steps verified), "
-            f"tick {self.outcome.milestone_ticks.get(step.milestone)}"
+            f"tick {self.outcome.milestone_ticks.get(step.milestone)}{self._note()}"
         )
+
+    def _note(self) -> str:
+        if self.progress_note is None:
+            return ""
+        try:
+            text = self.progress_note()
+        except Exception:  # a note must never stop a run
+            return ""
+        return f", {text}" if text else ""
 
     def write_report(self) -> None:
         if self.report_path is None:

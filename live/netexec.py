@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 import time
 
-from live import selbox
+from live import netpower, selbox
 from live.actions import (
     SELF_ORIENTING,
     _entity_size,
@@ -60,7 +60,11 @@ class NetBackend:
         sleep=time.sleep,
         clock=time.monotonic,
         wall=time.time,
+        water=frozenset(),
+        game_data=None,
     ):
+        self.water = water  # (tx, ty) tiles of water: the oracle's, for pole placement
+        self.game_data = game_data  # factorio_bot.gamedata; loaded when first needed
         self.session = session
         self.verbs = verbs
         self.state = state
@@ -74,6 +78,27 @@ class NetBackend:
         self.launch_presses = 0
         self.power_topups = 0  # boilers fuelled by power_guard, a deviation from the plan
         self._power_checked = float("-inf")
+        #: every pole the repair placed that the plan did not ask for, and one record per repair
+        self.pole_log: list[dict] = []
+        self.repair_log: list[dict] = []
+        self.bridge_poles: set[tuple[float, float]] = set()
+        #: tiles a pole was refused on this run; the next plan avoids them
+        self._refused: set[tuple[int, int]] = set()
+
+    @property
+    def deviations(self) -> dict:
+        """What this backend did that the plan did not ask for (report.json ``deviations``)."""
+        return {
+            "power_topups": self.power_topups,
+            "power_poles": list(self.pole_log),
+            "power_repairs": list(self.repair_log),
+        }
+
+    def deviation_note(self) -> str:
+        """For the supervisor's progress lines."""
+        if not (self.power_topups or self.pole_log):
+            return ""
+        return f"deviations: {len(self.pole_log)} poles, {self.power_topups} boiler top-ups"
 
     # -- observation ---------------------------------------------------------------
 
@@ -142,6 +167,202 @@ class NetBackend:
         if self.clock() - self._power_checked >= POWER_CHECK_EVERY:
             self.power_guard()
 
+    # -- wiring up the plan's missing pole chain -------------------------------------------
+
+    #: Poles the repair keeps in hand at most, and where it looks for them (tiles around us).
+    POWER_SCAN_RADIUS = 170.0
+    POLE_ITEM = "small-electric-pole"
+    #: A repair that fails to place a planned pole replans this often (new obstacle, refusal).
+    POWER_REPLANS = 2
+
+    def _gd(self):
+        if self.game_data is None:
+            from factorio_bot import gamedata
+
+            self.game_data = gamedata.load()
+        return self.game_data
+
+    def _power_model(self):
+        """(poles, sources, consumers, blocked tiles, reach, supply) read from the world."""
+        gd = self._gd()
+        here = self.pose()
+        entities = self._entities_near(here[0], here[1], self.POWER_SCAN_RADIUS)
+        small = gd.raw["poles"][self.POLE_ITEM]
+        generators = set(gd.raw["generators"])
+        electric = {
+            n
+            for n, i in gd.entities.items()
+            if i.energy == "electric" and n != self.POLE_ITEM and n not in generators
+        }
+
+        def footprint(e, shrink: float):
+            w, h = gd.entity_size(e.name)
+            if e.direction in (4, 12):
+                w, h = h, w
+            return (
+                e.x - w / 2 + shrink,
+                e.y - h / 2 + shrink,
+                e.x + w / 2 - shrink,
+                e.y + h / 2 - shrink,
+            )
+
+        poles = [(e.x, e.y) for e in entities if e.name == self.POLE_ITEM]
+        sources = [footprint(e, 0.15) for e in entities if e.name in generators]
+        consumers = [footprint(e, 0.1) for e in entities if e.name in electric]
+        blocked = netpower.blocked_tiles(entities, netpower.building_size(gd), self.water)
+        return poles, sources, consumers, blocked, small["wire_reach"], small["supply_area"]
+
+    def _pole_budget(self) -> tuple[int, int]:
+        """(poles in hand, poles that could still be crafted from wood and copper cable/plate)."""
+        inv = self.state.read_inventory()
+        have = inv.get(self.POLE_ITEM, 0)
+        crafts = min(
+            inv.get("wood", 0),
+            (inv.get("copper-cable", 0) + 2 * inv.get("copper-plate", 0)) // 2,
+        )
+        return have, 2 * crafts
+
+    def power_repair(self, step: Step) -> int:
+        """Wire the plan's disconnected pole groups to the generators; returns poles placed.
+
+        The compiled plan lays its poles in clusters and never the chain between them (its
+        ``layout_gaps`` say "power"): at m5-2211, 58 poles in two wire groups, 5 of them at the
+        steam engines, and 25 drills with no pole at all, so a wait on plates could not end.
+        This reads the poles, generators and consumers from the server's memory, plans the
+        fewest extra poles (live/netpower.py), crafts what it needs from wood and copper cable
+        and places them. A reported deviation (`pole_log`, `repair_log`); never touches a plan
+        entity; says so, with numbers, when it cannot finish and does not retry in a loop."""
+        placed_total = 0
+        for _attempt in range(self.POWER_REPLANS + 1):
+            try:
+                model = self._power_model()
+            except Exception as exc:  # a failed look must not fail the step that follows
+                self.log(f"[netexec] power repair: {type(exc).__name__}: {exc}")
+                return placed_total
+            poles, sources, consumers, blocked, reach, supply = model
+            have, craftable = self._pole_budget()
+            budget = have + craftable
+            plan = netpower.plan_bridges(
+                poles,
+                sources,
+                consumers,
+                reach,
+                supply,
+                lambda tx, ty, b=blocked: (tx, ty) in b or (tx, ty) in self._refused,
+                budget,
+            )
+            if plan.reason:
+                self.log(f"[netexec] power repair: {plan.reason}")
+                return placed_total
+            if not plan.new_poles:
+                if plan.unjoined:
+                    self._note_unfinished(step, plan, have, craftable)
+                return placed_total
+            need = len(plan.new_poles)
+            record = {
+                "step": step.id,
+                "poles_planned": need,
+                "groups_before": plan.groups_before,
+                "groups_after_planned": plan.groups_after,
+                "consumers_without_a_pole": plan.uncovered_consumers,
+                "in_hand": have,
+                "craftable": craftable,
+                "unjoined": [
+                    {"near": list(p), "serves": n, "why": why} for p, n, why in plan.unjoined
+                ],
+            }
+            self.log(
+                f"[netexec] power repair at {step.id}: {need} poles to wire {plan.groups_before} "
+                f"pole groups ({plan.uncovered_consumers} consumers had no pole), "
+                f"{have} in hand, {craftable} more craftable"
+            )
+            if need > have:
+                self._craft_poles(need - have)
+            ordered = self._by_travel(plan.new_poles)
+            placed_here = 0
+            failed = False
+            for x, y in ordered:
+                if self._place_bridge_pole(step, x, y):
+                    placed_here += 1
+                else:
+                    failed = True
+                    break  # the plan has to be redone around the tile that refused
+            placed_total += placed_here
+            groups_after = self._pole_groups()
+            record["poles_placed"] = placed_here
+            record["groups_after"] = groups_after
+            for entry in self.pole_log[-placed_here:] if placed_here else []:
+                entry["groups_before"] = plan.groups_before
+                entry["groups_after"] = groups_after
+            self.repair_log.append(record)
+            if not failed:
+                if plan.unjoined:
+                    self._note_unfinished(step, plan, have, craftable)
+                return placed_total
+        self.log("[netexec] power repair: giving up after replanning; see deviations.power_repairs")
+        return placed_total
+
+    def _note_unfinished(self, step: Step, plan, have: int, craftable: int) -> None:
+        for p, serves, why in plan.unjoined:
+            self.log(
+                f"[netexec] power repair: could not join the group near {p} ({serves} consumers): "
+                f"{why}; poles in hand {have}, craftable {craftable}"
+            )
+
+    def _craft_poles(self, count: int) -> None:
+        step = Step(
+            id="power-repair-craft",
+            kind="craft",
+            params={"item": self.POLE_ITEM, "count": count},
+            timeout=600.0,
+        )
+        self.log(f"[netexec] {self.do_craft(step)}")
+
+    def _by_travel(self, points: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        """Visit order: nearest next from where we stand, so the walking stays short."""
+        here = self.pose()
+        left = list(points)
+        out = []
+        while left:
+            nxt = min(left, key=lambda p: math.hypot(p[0] - here[0], p[1] - here[1]))
+            left.remove(nxt)
+            out.append(nxt)
+            here = nxt
+        return out
+
+    def _pole_groups(self) -> int:
+        try:
+            poles, _s, _c, _b, reach, _sup = self._power_model()
+        except Exception:
+            return -1
+        return len(netpower.wire_groups(poles, reach))
+
+    def _place_bridge_pole(self, step: Step, x: float, y: float) -> bool:
+        try:
+            self.do_place(
+                Step(
+                    id=f"power-repair-{x}-{y}",
+                    kind="place",
+                    params={"entity": self.POLE_ITEM, "x": x, "y": y, "direction": 0},
+                )
+            )
+        except (BackendError, SessionLost) as exc:
+            self.log(f"[netexec] power repair: no pole at ({x}, {y}): {exc}")
+            self._refused.add((math.floor(x), math.floor(y)))
+            return False
+        # a refused build leaves the pole in hand and no error behind: look for it
+        down = any(
+            e.name == self.POLE_ITEM and abs(e.x - x) < 0.1 and abs(e.y - y) < 0.1
+            for e in self._entities_near(x, y, 1.0)
+        )
+        if not down:
+            self.log(f"[netexec] power repair: the server refused a pole at ({x}, {y})")
+            self._refused.add((math.floor(x), math.floor(y)))
+            return False
+        self.bridge_poles.add((x, y))
+        self.pole_log.append({"step": step.id, "x": x, "y": y})
+        return True
+
     def power_guard(self) -> int:
         """Put coal in boilers that have run dry; returns how many were fuelled.
 
@@ -175,6 +396,11 @@ class NetBackend:
         except Exception as exc:  # a failed top-up must not fail the step that came after it
             self.log(f"[netexec] power guard: {type(exc).__name__}: {exc}")
         return fuelled
+
+    def before_wait(self, step: Step) -> None:
+        """A wait is about machines producing: see that they have fuel and power first."""
+        self.power_guard()
+        self.power_repair(step)
 
     def settle(self, step: Step) -> None:
         self.session.flush()
@@ -367,6 +593,8 @@ class NetBackend:
         cleared = 0
         for e in self._entities_near(x, y, max(w, h) / 2 + 2.5):
             half = self.SITE_BLOCKERS.get(e.cls)
+            if e.name == self.POLE_ITEM and (e.x, e.y) in self.bridge_poles:
+                half = 0.15  # one of ours (power_repair): it may give way to the plan
             if half is None or e.name.startswith("crash-site"):
                 continue
             if abs(e.x - x) < w / 2 + half and abs(e.y - y) < h / 2 + half:
@@ -375,6 +603,7 @@ class NetBackend:
                 )
                 if self._mine_entity(e.x, e.y, 60.0, only=e.name):
                     cleared += 1
+                    self.bridge_poles.discard((e.x, e.y))
         return cleared
 
     def _take_back_misplaced(self, entity, center, direction, already) -> None:

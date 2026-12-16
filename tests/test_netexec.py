@@ -15,8 +15,16 @@ from live.netsession import SessionLost
 from live.netverbs import Verbs
 from live.state import EntityView
 
-ITEMS = {"wood": 1, "wooden-chest": 2, "iron-ore": 3, "stone-furnace": 4, "coal": 5}
-RECIPES = {"wooden-chest": 1}
+ITEMS = {
+    "wood": 1,
+    "wooden-chest": 2,
+    "iron-ore": 3,
+    "stone-furnace": 4,
+    "coal": 5,
+    "small-electric-pole": 20,
+    "copper-cable": 21,
+}
+RECIPES = {"wooden-chest": 1, "small-electric-pole": 3}
 
 
 class FakeWorld:
@@ -37,6 +45,7 @@ class FakeWorld:
         self.ensures = 0
         self.yield_per_tile = 5
         self.extra_ids = False
+        self.refuse_tiles: set = set()
 
     # client -------------------------------------------------------------------------
     def act(self, action_type, data=()):
@@ -67,6 +76,8 @@ class FakeWorld:
 
     def _on_Build(self, data):
         x, y, direction = data[0][0] / 256, data[0][1] / 256, data[0][2]
+        if (math.floor(x), math.floor(y)) in self.refuse_tiles:
+            return  # the server refuses the build: the item stays in hand
         if self.cursor:
             item, n = self.cursor
             self.cursor = (item, n - 1) if n > 1 else None
@@ -93,8 +104,13 @@ class FakeWorld:
             self.cursor = (item, n - 1) if n > 1 else None
 
     def _on_Craft(self, data):
-        self.inv["wooden-chest"] = self.inv.get("wooden-chest", 0) + data[1]
-        self.inv["wood"] -= 2 * data[1]
+        item, per_craft, cost = {
+            1: ("wooden-chest", 1, {"wood": 2}),
+            3: ("small-electric-pole", 2, {"wood": 1, "copper-cable": 2}),
+        }[data[0]]
+        for name, n in cost.items():
+            self.inv[name] = self.inv.get(name, 0) - n * data[1]
+        self.inv[item] = self.inv.get(item, 0) + per_craft * data[1]
 
     def _on_BeginMining(self, data):
         e = self._entity_at(self.selected)
@@ -693,3 +709,140 @@ def test_place_leaves_trees_that_only_touch_the_site_alone(backend, world):
     tree(world, 3.0, 1.45)  # box edge at 1.05: clear of the site's 1.0
     backend.do_place(step("place", entity="stone-furnace", x=3.0, y=0.0))
     assert ("tree-03", 1.45) in [(e.name, e.y) for e in world.entities]
+
+
+# -- power repair -----------------------------------------------------------------------------
+
+
+def engine(world, x=0.0, y=0.0):
+    world.entities.append(EntityView(0, "Generator", "steam-engine", x, y, 0, None, {}, {}))
+
+
+def pole(world, x, y):
+    world.entities.append(EntityView(0, "ElectricPole", "small-electric-pole", x, y))
+
+
+def drill(world, x, y):
+    world.entities.append(
+        EntityView(0, "MiningDrill", "electric-mining-drill", x, y, 0, None, {}, {})
+    )
+
+
+def groups_of(world):
+    from live import netpower
+
+    poles = [(e.x, e.y) for e in world.entities if e.name == "small-electric-pole"]
+    return len(netpower.wire_groups(poles, 7.5))
+
+
+def unwired_world(world, poles_in_hand=12):
+    """An engine with its pole, and a drill with a pole of its own 31 tiles away: two groups."""
+    engine(world)
+    pole(world, 2.5, 0.5)  # its supply square touches the engine
+    drill(world, 33.5, 0.5)
+    pole(world, 35.5, 3.5)
+    world.inv["small-electric-pole"] = poles_in_hand
+    world.entities = [e for e in world.entities if e.cls != "Tree"]
+
+
+def test_the_repair_wires_a_disconnected_group_and_reports_every_pole(backend, world):
+    unwired_world(world)
+    assert groups_of(world) == 2
+    placed = backend.power_repair(step("wait"))
+    assert placed >= 4 and groups_of(world) == 1
+    log = backend.pole_log
+    assert len(log) == placed and {e["step"] for e in log} == {"t-wait"}
+    assert all(e["groups_before"] == 2 and e["groups_after"] == 1 for e in log)
+    [record] = backend.repair_log
+    assert record["groups_before"] == 2 and record["poles_placed"] == placed
+    assert backend.deviations["power_poles"] == log
+    assert backend.deviation_note() == f"deviations: {placed} poles, 0 boiler top-ups"
+    assert {(e["x"], e["y"]) for e in log} == backend.bridge_poles
+    assert backend.power_repair(step("wait")) == 0  # nothing left to do: no more poles
+
+
+def test_the_repair_covers_a_drill_that_has_no_pole_at_all(backend, world):
+    engine(world)
+    pole(world, 2.5, 0.5)
+    drill(world, 20.5, 0.5)  # no pole anywhere near it
+    world.inv["small-electric-pole"] = 12
+    assert backend.power_repair(step("wait")) >= 2
+    from live import netpower
+
+    poles = [(e.x, e.y) for e in world.entities if e.name == "small-electric-pole"]
+    drills = [(19.0, -1.0, 22.0, 2.0)]
+    assert all(netpower.covered(poles, drills, 2.5)) and groups_of(world) == 1
+
+
+def test_the_repair_crafts_poles_from_wood_and_cable_when_it_has_none(backend, world):
+    unwired_world(world, poles_in_hand=0)
+    world.inv.update({"wood": 30, "copper-cable": 40})
+    assert backend.power_repair(step("wait")) >= 4 and groups_of(world) == 1
+    assert world.inv["wood"] < 30  # crafted on the spot
+    assert any(n == "Craft" for n, _ in world.sent)
+
+
+def test_the_repair_says_so_with_numbers_when_it_cannot_finish(backend, world):
+    unwired_world(world, poles_in_hand=2)
+    world.inv.update({"wood": 0, "copper-cable": 0, "copper-plate": 0})
+    logs = []
+    backend.log = logs.append
+    assert backend.power_repair(step("wait")) == 0  # a partial chain would wire nothing
+    assert groups_of(world) == 2 and backend.pole_log == []
+    assert any("could not join" in line and "poles in hand 2" in line for line in logs)
+    assert backend.power_repair(step("wait")) == 0  # asked again: the same answer, no loop
+
+
+def test_a_refused_tile_is_planned_around_not_retried(backend, world):
+    unwired_world(world)
+    first = netpower_first_pole(world)
+    world.refuse_tiles = {first}
+    assert backend.power_repair(step("wait")) >= 4
+    assert groups_of(world) == 1
+    assert first in backend._refused
+    assert all((math.floor(e["x"]), math.floor(e["y"])) != first for e in backend.pole_log)
+    assert len(backend.repair_log) == 2  # the plan was redone once
+
+
+def netpower_first_pole(world):
+    from live import netpower
+
+    poles = [(e.x, e.y) for e in world.entities if e.name == "small-electric-pole"]
+    sources = [(-1.35, -2.35, 1.35, 2.35)]
+    consumers = [(32.1, -0.9, 34.9, 1.9)]
+    plan = netpower.plan_bridges(poles, sources, consumers, 7.5, 2.5, lambda tx, ty: False, 20)
+    nearest = min(
+        plan.new_poles, key=lambda p: math.hypot(p[0] - world.pos[0], p[1] - world.pos[1])
+    )
+    return (math.floor(nearest[0]), math.floor(nearest[1]))
+
+
+def test_nothing_is_done_without_a_generator_or_when_all_is_wired(backend, world):
+    pole(world, 2.5, 0.5)
+    drill(world, 20.5, 0.5)
+    world.inv["small-electric-pole"] = 5
+    assert backend.power_repair(step("wait")) == 0 and backend.pole_log == []  # no engine
+    assert backend.deviation_note() == ""
+
+
+def test_the_repair_never_fails_the_step_that_follows(backend, world):
+    unwired_world(world)
+    world.entities_near = lambda *a, **k: (_ for _ in ()).throw(OSError("torn"))
+    assert backend.power_repair(step("wait")) == 0
+
+
+def test_before_wait_runs_the_guard_and_the_repair(backend, world):
+    unwired_world(world)
+    boiler(world, {})
+    backend.before_wait(step("wait"))
+    assert backend.power_topups == 1 and groups_of(world) == 1
+
+
+def test_a_plan_build_may_remove_one_of_our_bridge_poles(backend, world):
+    pole(world, 3.2, 0.2)  # in the way of a furnace at (3, 0), 2x2
+    backend.bridge_poles.add((3.2, 0.2))
+    pole(world, 30.5, 30.5)  # a plan pole elsewhere: not ours, never touched
+    backend.do_place(step("place", entity="stone-furnace", x=3.0, y=0.0))
+    names = [(e.name, e.x) for e in world.entities]
+    assert ("stone-furnace", 3.0) in names and ("small-electric-pole", 3.2) not in names
+    assert ("small-electric-pole", 30.5) in names and (3.2, 0.2) not in backend.bridge_poles
