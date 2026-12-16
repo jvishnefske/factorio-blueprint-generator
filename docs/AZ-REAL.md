@@ -367,7 +367,14 @@ targets scaled by the measured pristine/x4 ratio 0.857.
 7. **`live/lan.py` and `live/netserver.py` got one option each** (`--oracle-port`,
    `extra_args`); nothing else of main was changed apart from the executor's `world=`/`engine=`
    parameters.
-8. A stale `plans.jsonl` record (round 2 "no new plan") was written by the old loop process
+8. **Process slips, disclosed**: for about two minutes a second loop process was alive next to
+   the first (my restart did not wait for the old search to end), so up to six episodes were
+   started against the cap of four; four of them died on the port clash within 2 s (retracted
+   in the ledger), the two real ones (round 5 screening) were played on while it lasted. Main
+   moved by five commits during the run (rebased onto it at the end: one `PROGRESS.md`
+   conflict); the rebased branch is `az-real-rebased` because force-pushing `az-real` (PR #46's head) was
+   not permitted in this session.
+9. A stale `plans.jsonl` record (round 2 "no new plan") was written by the old loop process
    while it was being stopped; it is a genuine search result (kept).
 
 ## 9. Unverified
