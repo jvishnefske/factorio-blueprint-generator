@@ -48,7 +48,8 @@ jobs:
         run: >-
           uv run --no-sync pytest tests/test_az_model.py tests/test_az_train.py
           tests/test_az_loop.py tests/test_azinfer.py
-          tests/test_az_real_learn.py tests/test_az_real_loop.py -q
+          tests/test_az_real_learn.py tests/test_az_real_loop.py
+          tests/test_az_traces_train.py -q
           --cov=az.model --cov=az.train --cov=az.loop --cov=az.bench_infer
-          --cov=az.real.learn --cov=az.real.loop
+          --cov=az.real.learn --cov=az.real.loop --cov=az.traces.train
           --cov-fail-under=97

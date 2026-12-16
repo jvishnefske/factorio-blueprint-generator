@@ -157,6 +157,7 @@ def rebuild_index(corpus: Path, index: Path) -> list[dict]:
     for d in sorted(Path(corpus).iterdir()) if Path(corpus).exists() else []:
         if (d / fmt.FINAL).exists():
             entries.append(index_entry(d))
+    Path(index).parent.mkdir(parents=True, exist_ok=True)
     Path(index).write_text("".join(json.dumps(e, sort_keys=True) + "\n" for e in entries))
     return entries
 

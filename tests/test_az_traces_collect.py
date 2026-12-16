@@ -78,6 +78,8 @@ def test_macro_plans_are_recorded_with_their_macro_vectors(fake_game, kind):
     assert t.header["plan"]["macro_actions"]
     assert (kind == "perturbed") == bool(t.header["plan"]["perturbation"])
     assert t.final["kind"] == kind and "macro_trace" in t.final
+    assert t.header["plan"]["through"] == "goal"
+    assert bool(t.milestones) == bool(result["ok"])  # the goal tick is the milestone
     assert fmt.validate(tmp / "trace") == []
 
 
