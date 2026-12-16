@@ -247,6 +247,69 @@ class NetBackend:
                 return slot
             self.sleep(POLL / 2)
 
+    #: A tree's selection box is tall and wide (about 1.9 x 2.7 tiles, standing on its trunk and
+    #: reaching up); where it overlaps a building the pointer picks the tree. Measured live: a
+    #: chest 2.8 tiles from a tree and a furnace 2 tiles south of one were mined as trees and
+    #: refused the insert. These half-sizes are a safe over-estimate, not the prototype's.
+    TREE_SELECT_HALF_W = 0.95
+    TREE_SELECT_UP = 2.3
+    TREE_SELECT_DOWN = 0.5
+
+    def _tree_clearance(self, px: float, py: float, trees) -> float:
+        """How far (px, py) is outside the nearest tree selection box: negative inside one."""
+        gap = math.inf
+        for t in trees:
+            dx = abs(px - t.x) - self.TREE_SELECT_HALF_W
+            dy = max(t.y - self.TREE_SELECT_UP - py, py - (t.y + self.TREE_SELECT_DOWN))
+            gap = min(gap, max(dx, dy))
+        return gap
+
+    def select_point(self, x: float, y: float) -> tuple[float, float]:
+        """Where to point so that the entity at (x, y) is what gets selected: its centre unless
+        a tree's selection box covers it, else the spot inside the entity farthest from trees."""
+        try:
+            near = self._entities_near(x, y, 4.5)
+        except (OverflowError, ValueError, OSError):
+            return (x, y)
+        trees = [e for e in near if e.cls == "Tree"]
+        if not trees:
+            return (x, y)
+        if self._tree_clearance(x, y, trees) > 0.1:
+            return (x, y)
+        target = min(
+            (e for e in near if e.cls not in ("Tree", "Character")),
+            key=lambda e: math.hypot(e.x - x, e.y - y),
+            default=None,
+        )
+        if target is None or math.hypot(target.x - x, target.y - y) > 0.8:
+            return (x, y)
+        w, h = self._size(target.name) or (1, 1)
+        if target.direction in (4, 12):
+            w, h = h, w
+        inset = 0.15
+        xs = [target.x + k * (w / 2 - inset) for k in (-1, 0, 1)]
+        ys = [target.y + k * (h / 2 - inset) for k in (-1, 0, 1)]
+        best = max(
+            ((px, py) for px in xs for py in ys),
+            key=lambda p: self._tree_clearance(p[0], p[1], trees),
+        )
+        return best if self._tree_clearance(*best, trees) > 0.0 else (x, y)
+
+    def _size(self, name: str):
+        try:
+            return _entity_size(name)
+        except (KeyError, ValueError):
+            return None
+
+    def _select(self, x: float, y: float) -> None:
+        px, py = self.select_point(x, y)
+        if (px, py) != (x, y):
+            self.log(
+                f"[netexec] ({x}, {y}) is under a tree's selection box: "
+                f"pointing at ({px:.2f}, {py:.2f})"
+            )
+        self.verbs.select(px, py)
+
     def _pick_up(self, item: str) -> None:
         """Get the stack of `item` onto the cursor and prove it by memory."""
         slot = self._slot_of(item)
@@ -354,7 +417,7 @@ class NetBackend:
         self._clear_hand()
         self._near(x, y, TRANSFER_REACH)
         for _ in range(steps):
-            self.verbs.select(x, y)
+            self._select(x, y)
             self.verbs.rotate()
             self._flush()
         return f"rotated at ({x}, {y}) x{steps}"
@@ -369,7 +432,7 @@ class NetBackend:
         if not before:
             return True
         self._near(x, y, MINE_REACH)
-        self.verbs.select(x, y)
+        self._select(x, y)
         self.verbs.begin_mining()
         try:
             deadline = self.clock() + timeout
@@ -515,7 +578,7 @@ class NetBackend:
             self._pick_up(item)
             held = (self.state.cursor_stack() or (item, 0))[1]
             try:
-                self.verbs.select(x, y)
+                self._select(x, y)
                 if left >= held:
                     self.verbs.insert_cursor()  # the whole stack in one action
                 else:
@@ -537,7 +600,7 @@ class NetBackend:
         x, y = float(step.params["x"]), float(step.params["y"])
         self._clear_hand()
         self._near(x, y, TRANSFER_REACH)
-        self.verbs.select(x, y)
+        self._select(x, y)
         self.verbs.take_all()
         self._flush()
         return f"took the output of the entity at {(x, y)} ({step.params.get('item')})"
@@ -547,7 +610,7 @@ class NetBackend:
         recipe = str(step.params["recipe"])
         self._clear_hand()
         self._near(x, y, TRANSFER_REACH)
-        self.verbs.select(x, y)
+        self._select(x, y)
         self.verbs.open_selected()
         self._flush()
         self.verbs.set_recipe(recipe)
