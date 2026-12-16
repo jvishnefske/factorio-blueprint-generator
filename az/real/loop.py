@@ -463,6 +463,8 @@ class Loop:
         if best["real_s"] < ref_real - c.min_gain_s:
             actions = next(a for sid, _p, a in ids if sid == best["id"])
             rec["confirmed"] = self._confirm_plan(rnd, actions)
+            if self._stopped() or rec["confirmed"] is None:  # not played to the end: no record
+                return {}
             if rec["confirmed"] and rec["confirmed"]["promote"]:
                 self.state["best_plan"] = {"actions": actions, "hash": best["plan"], "round": rnd}
         self._save_state()
