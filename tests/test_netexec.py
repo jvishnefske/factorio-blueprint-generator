@@ -656,7 +656,10 @@ def test_the_pointer_moves_to_the_side_of_a_building_a_tree_does_not_cover(backe
     px, py = backend.select_point(7.0, -64.0)
     assert (px, py) != (7.0, -64.0)
     assert abs(px - 7.0) <= 1.0 and abs(py + 64.0) <= 1.0  # still inside the furnace
-    assert backend._tree_clearance(px, py, [e for e in world.entities if e.cls == "Tree"]) > 0
+    from live import selbox
+
+    trees = [e for e in world.entities if e.cls == "Tree"]
+    assert all(selbox.gap(px, py, selbox.world_box(t)) > 0 for t in trees)  # clear of the trees
 
 
 def test_insert_selects_the_uncovered_point(backend, world):
