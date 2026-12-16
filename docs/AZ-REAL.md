@@ -212,8 +212,9 @@ What learned and what did not:
   the real one: 21.9 s (uncorrected) -> 2.5 s on the first 96 real actions (in sample), 12.5 s
   -> 3.7 s over the 852 real actions of the whole run. The corrected game predicts the reference
   plan to within 8 s (1675 against 1683); the uncorrected one is 288 s off.
-* **The net did not improve.** Iteration 1 collected 8 guided episodes at x4 (3 never finished
-  in 3000 game s, one hit a fuel-slot refusal, four reached the goal in 1963-2319 x4-seconds),
+* **The net did not improve.** Iteration 1 collected 8 episodes at x4 with noisy search (four reached
+  the goal in 1963-2319 x4-seconds; two wandered to the 3000 s cut-off; one hit the fuel-slot
+  refusal that is now masked; one lost the link on a 40-ore insert four times),
   trained a candidate (400 Adam steps on 511 real samples, ROCm) and evaluated it against
   net0 pristine: the first two pairs (4 episodes) gave 1688.7/1689.3 and 1689.1/1688.9 s, the
   **same plan**; the remaining four pairs were not played (a decision documented under
@@ -231,7 +232,7 @@ PLACEHOLDER-ROUND4
 and probe episodes before the loop (x1, x2, x4, x8; three of them failed on the transport),
 the R1 probes and the feature-agreement run.
 
-## How to run each stage
+## 7. How to run each stage
 
 ```sh
 export PATH=/run/current-system/sw/bin:$HOME/.nix-profile/bin:$PATH
@@ -240,23 +241,83 @@ LAN=~/.hermes/cache/scratch/fbot-az-real/lan      # base/ (template save), map/,
 
 # the fast suite (no game)
 nix develop -c python -m pytest -m "not game and not slow"
+# the real-server test (needs the game): FBOT_AZ_LAN_ROOT=$LAN ... pytest -m game tests/test_az_real_game.py
 
-# R0: the compiler's mission, N times (one run per command; distinct ports each)
+# R0: the compiler's mission, N times (each run needs its own --port AND --oracle-port)
 FBOT_LAN_ROOT=$LAN nix develop -c python -m live.lan run --through M3 --bind 127.0.0.1 \
   --port 36001 --oracle-port 36101 --workdir ROOT/run1 --fresh --checkpoints ROOT/ckpt
+# (a watcher that copies each ROOT/runN/game/saves/_autosave*.zip into ROOT/runN/autosaves/ gives
+#  the tick-exact finish:)
+nix develop -c python -m az.real.probe ROOT --brackets --workdir W --oracle-port 36300
 nix develop -c python -m az.real.measure r0 ROOT --out OUT
 
 # R1: branching costs from a milestone save
-nix develop -c python -m az.real.probe $LAN --save M3.zip --work W --out r1.csv
+nix develop -c python -m az.real.probe $LAN --save M3.zip --work W --out r1.csv --speeds 2,4,8,16
 
-# one real episode (the pool's unit of work), pristine
+# one real episode (the pool's unit of work), pristine; the scripted reference plan
 nix develop -c python -m az.real.episode --workdir W --root $LAN --port 36001 \
   --oracle-port 36101 --reference
-#   non-pristine fast mode adds:  --speed 8 --rcon-port 36201
+#   non-pristine fast mode adds:  --speed 4 --rcon-port 36201
+# real vs surrogate features on one real state:
+nix develop -c python -m az.real.agreement --root $LAN --workdir W --port 36001 \
+  --oracle-port 36101 --moves 14 --out agreement.json
 
-# the whole learning loop (torch on the Vega through ROCm, workers numpy-only)
+# the learning loop (torch on the Vega through ROCm; workers are numpy-only subprocesses)
 ROCM='python3.withPackages(p:[p.torchWithRocm p.numpy])'
-nix-shell --impure -p "$ROCM" --run "PYTHONPATH=$PWD:<reactivex dir> \
-  python -m az.real.loop --root ROOT --lan-root $LAN --iterations 6 --workers 4"
-touch ROOT/STOP      # finish what is running, start nothing new
+nix-shell --impure -p "$ROCM" --run "PYTHONPATH=$PWD:<reactivex dir> python -m az.real.loop \
+  --root ROOT --lan-root $LAN --workers 4 --speed 4 --time-scale 0.857 --iterations 1 \
+  --seed-external EP/ref1 EP/ref2 --seed-shards EP/shards"          # net iterations
+nix-shell --impure -p "$ROCM" --run "PYTHONPATH=$PWD:<reactivex dir> python -m az.real.loop \
+  --root ROOT --lan-root $LAN --workers 4 --iterations 0 --plan-rounds 5 --plan-k 3 \
+  --plan-pairs 5 --plan-episodes 128 --plan-sims 96"                 # plan rounds
+touch ROOT/STOP      # finish nothing new: running episodes are closed, the ledger stays valid
+nix develop -c python -m az.real.report ROOT    # every episode and every plan round as tables
 ```
+
+Pristine versus fast mode: an episode is pristine when no console command reached the server
+(`result.json` -> `pristine`, `audit.pristine`: `live.oracle.assert_pristine` over the logs).
+`--speed N` opens RCON and sets `game.speed`, so its record says `pristine: false`, its ledger
+meta says `speed: N`, and the loop never mixes it into a comparison, a promotion or the
+surrogate's fit (`fit_fast` is off); fast episodes only generate training data, their value
+targets scaled by the measured pristine/x4 ratio 0.857.
+
+## 8. Deviations from the brief
+
+1. **No PR #42 conflicts of intent**: the rebase onto main had one trivial conflict
+   (`pyproject.toml` coverage sources, both sides kept).
+2. **The net-versus-net evaluation was cut at 2 of 6 pairs** (iteration 1): the first four
+   pristine episodes showed candidate and incumbent playing the same plan to within 0.5 s, the
+   other eight would have cost 60 more minutes of four workers for a result that could not
+   differ. The remaining capacity went to what found the improvement: plan rounds
+   (`Loop.plan_round`): search in the corrected surrogate, play the best new plans for real,
+   confirm a screened winner in 5 paired pristine episodes. Net promotion needs 5-6 pairs
+   (exact sign-flip floor) and was therefore never decided; no net was promoted.
+3. **Pool**: the capacity test had not reported, so `az/real/pool.py` is the thin pool behind
+   the same `Job`/`Pool` shape; cap 4 workers throughout (plus the oracle's transient headless runs).
+4. **Research is observed through autosaves** (the one source the pristine server has): finish
+   times are an extrapolation of the research progress between two autosaves, validated by
+   lying inside every autosave bracket and by 8 reference runs 3.7 s apart; the supervisor's own M3
+   stamp (190 s late) is not used.
+5. **Real branching (B) is not implemented**; M5 was not attempted (the macro-world models M3 only).
+6. **Fast mode** was used for the collection of one iteration only and never for a decision; x8
+   and above were measured unusable, and x4 loses the link in about one episode in three
+   (replayed up to three times by `az.real.episode`).
+7. **`live/lan.py` and `live/netserver.py` got one option each** (`--oracle-port`,
+   `extra_args`); nothing else of main was changed apart from the executor's `world=`/`engine=`
+   parameters.
+8. A stale `plans.jsonl` record (round 2 "no new plan") was written by the old loop process
+   while it was being stopped; it is a genuine search result (kept).
+
+## 9. Unverified
+
+* **M5 and later**: no macro-world for belts, inserters, assemblers; nothing here touches them.
+* **Whether the improvement holds on other maps/seeds**: one map (seed 424242), one start kit.
+* **Real branching from a mid-episode save** (restart cost is measured, the executor
+  bookkeeping at a fork is not built).
+* **Net learning**: the policy/value net did not beat its behaviour-cloned start in the one
+  iteration evaluated; the improvement found is the surrogate's correction plus search.
+* **x8 and faster** (the heartbeat thread of the client starves during path planning).
+* **GitHub CI for the new jobs** (`az-torch` now also runs `test_az_real_learn.py` and
+  `test_az_real_loop.py`); they were run locally against the CPU torch wheel and the ROCm build.
+* **A concurrency above 4** (the capacity test's safe N was not available).
+* **p = 0.031 is the floor of five pairs**; a smaller true gain would need more pairs.
