@@ -283,7 +283,7 @@ targets scaled by the measured pristine/x4 ratio 0.857.
 
 ## 8. Deviations from the brief
 
-1. **No PR #42 conflicts of intent**: the rebase onto main had one trivial conflict
+1. **Rebase**: onto main (23 commits ahead of PR #42): one conflict
    (`pyproject.toml` coverage sources, both sides kept).
 2. **The net-versus-net evaluation was cut at 2 of 6 pairs** (iteration 1): the first four
    pristine episodes showed candidate and incumbent playing the same plan to within 0.5 s, the
