@@ -199,6 +199,13 @@ def run(args) -> int:
             say(f"[lan] cannot start from checkpoint {args.from_checkpoint}: {exc}")
             return 2
         args.save = str(workdir / "game-save.zip")
+    if args.resume_from:
+        try:
+            resumed_from = seed_from_run(args, workdir, say)
+        except Exception as exc:  # refuse before booting anything
+            say(f"[lan] cannot resume run {args.resume_from}: {exc}")
+            return 2
+        args.save = str(workdir / "game-save.zip")
     map_db = oracle_map(root, args.seed, say)
     (workdir / "map.json").write_text(json.dumps(map_db))  # checkpoints carry the compiler's map
     terrain = SimMap.from_oracle(map_db)
@@ -301,7 +308,7 @@ def run(args) -> int:
                     "rockets_launched": progress.get("rockets_launched"),
                 },
                 "fast": None,
-                "from_checkpoint": resumed_from,
+                "resumed_from": resumed_from,
             }
 
         def watch(event, step, result=None):
@@ -416,6 +423,29 @@ def seed_from_checkpoint(args, workdir: Path, say) -> dict:
     }
 
 
+def seed_from_run(args, workdir: Path, say) -> dict:
+    """`--resume-from RUN`: continue an earlier run (crashed, or stopped for a fix) from its
+    newest autosave. The new `workdir` gets the run's mission and map, its journal with every
+    entry newer than the save un-verified (live/supervisor.rollback_journal), and the save."""
+    from live.supervisor import rollback_journal
+
+    src = confined(args.resume_from, SCRATCH_ROOT, lan_root())
+    saves = sorted(
+        (src / "game" / "saves").glob("_autosave[0-9]*.zip"), key=lambda p: p.stat().st_mtime
+    )
+    if not saves or not (src / "mission.json").exists():
+        raise RuntimeError("it has no mission or no autosave")
+    save = saves[-1]
+    workdir.mkdir(parents=True, exist_ok=True)
+    for name in ("mission.json", "map.json", "journal.jsonl"):
+        if (src / name).exists():
+            shutil.copy2(src / name, workdir / name)
+    shutil.copy2(save, workdir / "game-save.zip")  # keeps the save's mtime: the journal's cut
+    rolled = rollback_journal(workdir / "journal.jsonl", save.stat().st_mtime)
+    say(f"[lan] resuming {src.name} from {save.name}; {rolled} steps after it rolled back")
+    return {"run": str(src), "autosave": save.name, "rolled_back": rolled}
+
+
 def stamp_report(path: Path, fields: dict) -> None:
     if not path.exists():
         return
@@ -434,6 +464,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--port", type=int, default=34297)
     ap.add_argument("--seed", type=int, default=netserver_seed())
     ap.add_argument("--from-checkpoint", metavar="DIR", help="start at a milestone checkpoint")
+    ap.add_argument(
+        "--resume-from", metavar="RUN", help="continue an earlier run's newest autosave"
+    )
     ap.add_argument("--save", help="boot this save instead of a fresh map (resume a checkpoint)")
     ap.add_argument("--labs", type=int, default=12)
     ap.add_argument("--hand-craft-limit", type=float, default=None)
