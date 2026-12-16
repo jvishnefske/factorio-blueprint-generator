@@ -98,6 +98,22 @@ Connection behaviour worth knowing:
   entities; use the chunk-grid reader of `live/netstate.py` for state.
 - The freeplay character ignores input for the first seconds after the first join.
 
+## Observer hook
+
+External tools (such as the trace recorder) can observe a run without monkey-patching `Engine` or
+`NetSession` by passing an `observer` implementing `live.lan.Observer` to `live.lan.run(args, observer=...)`
+or `live.lan.main(argv, observer=...)`:
+
+- `on_step_start(step)` / `on_step_end(step, result)` — called by `Engine.run_step` around every step.
+- `on_tick(tick, crc)` — called alongside `crc.bin` for every server tick CRC.
+- `on_session_event(event, payload)` — called for session and run lifecycle events: `server_started`,
+  `connected`, `rejoining`, `rejoined`, `rejoin_failed`, `ready` (carries `session`, `state`, `backend`,
+  `mission`, `workdir`, `seed`), `finished`, and `closed`.
+
+All four methods are optional at runtime, and any exception raised inside an observer callback is
+caught and logged so observation never alters bot behaviour. When `observer=None` (the default),
+`crc.bin` is passed straight to `NetSession` with no wrapper.
+
 ## Verification discipline
 
 A step counts when the engine's read-back says so (`report.json`); the supervisor's

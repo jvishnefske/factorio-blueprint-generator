@@ -23,6 +23,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any, Protocol, runtime_checkable
 
 from factorio_bot.safepath import SCRATCH_ROOT, confined
 from live.livenav import LiveNav
@@ -57,6 +58,48 @@ def git_head(repo: Path) -> str | None:
 
 def _interrupt(signum, frame):
     raise KeyboardInterrupt
+
+
+@runtime_checkable
+class Observer(Protocol):
+    """Passive hook for observing a LAN bot run (steps, per-tick CRCs, session lifecycle).
+
+    Pass an instance to :func:`run` or :func:`main` so external tools (such as the trace
+    recorder) can observe steps, ticks, and session events without monkey-patching
+    ``Engine`` or ``NetSession``. Exceptions raised by observer callbacks are caught and
+    logged so observation never perturbs the run.
+    """
+
+    def on_step_start(self, step: Any) -> None: ...
+    def on_step_end(self, step: Any, result: Any) -> None: ...
+    def on_tick(self, tick: int, crc: int) -> None: ...
+    def on_session_event(self, event: str, payload: dict[str, Any]) -> None: ...
+
+
+def notify_observer(observer: object | None, method: str, *args: Any, log=None) -> None:
+    """Invoke an optional observer callback, catching and logging any error."""
+    if observer is None:
+        return
+    fn = getattr(observer, method, None)
+    if fn is None:
+        return
+    try:
+        fn(*args)
+    except Exception as exc:
+        if log is not None:
+            log(f"[observer] {method} raised {type(exc).__name__}: {exc}")
+
+
+def compose_crc_sink(crc_log, observer: object | None, log=None):
+    """Return `crc_log` unchanged when unobserved, else also notify `observer.on_tick`."""
+    if observer is None or getattr(observer, "on_tick", None) is None:
+        return crc_log
+
+    def sink(tick: int, crc: int) -> None:
+        crc_log(tick, crc)
+        notify_observer(observer, "on_tick", tick, crc, log=log)
+
+    return sink
 
 
 class Tee:
@@ -150,7 +193,7 @@ def await_control(session, verbs, state, say, timeout: float = 60.0) -> float:
     raise RuntimeError("the character never answered input")
 
 
-def run(args) -> int:
+def run(args, observer: Observer | None = None) -> int:
     from factorio_bot import gamedata
     from live import checkpoint, netserver
     from live import compiler as co
@@ -226,7 +269,20 @@ def run(args) -> int:
         save=confined(args.save, SCRATCH_ROOT, root) if args.save else None,
     )
     crc_log = CrcLog(workdir / "crc.bin")  # (tick, server state hash) for every tick of the run
-    session = NetSession((bind, args.port), "netbot", log=say, crc_sink=crc_log)
+    on_session_event = (
+        None
+        if observer is None
+        else (
+            lambda ev, payload: notify_observer(observer, "on_session_event", ev, payload, log=say)
+        )
+    )
+    session = NetSession(
+        (bind, args.port),
+        "netbot",
+        log=say,
+        crc_sink=compose_crc_sink(crc_log, observer, log=say),
+        on_event=on_session_event,
+    )
     state = None
     outcome = None
     plan: dict = {"asked_through": args.through}
@@ -234,6 +290,19 @@ def run(args) -> int:
         say("[lan] starting the server")
         server.start()
         say(f"[lan] server pid {server.pid}")
+        notify_observer(
+            observer,
+            "on_session_event",
+            "server_started",
+            {
+                "pid": server.pid,
+                "bind": bind,
+                "port": args.port,
+                "seed": args.seed,
+                "workdir": str(workdir),
+            },
+            log=say,
+        )
         session.connect()
         say(f"[lan] joined as peer {session.client.peer_id} at tick {session.tick}")
         time.sleep(1.0)
@@ -279,7 +348,7 @@ def run(args) -> int:
         backend = NetBackend(
             session, verbs, state, nav, research=research, log=say, water=frozenset(water)
         )
-        engine = Engine(backend, journal=workdir / "journal.jsonl", log=say)
+        engine = Engine(backend, journal=workdir / "journal.jsonl", log=say, observer=observer)
         checkpointer = Checkpointer(
             workdir,
             confined(args.checkpoints, SCRATCH_ROOT, root)
@@ -329,6 +398,20 @@ def run(args) -> int:
             log=say,
             progress_note=backend.deviation_note,
         )
+        notify_observer(
+            observer,
+            "on_session_event",
+            "ready",
+            {
+                "session": session,
+                "state": state,
+                "backend": backend,
+                "mission": mission,
+                "workdir": str(workdir),
+                "seed": args.seed,
+            },
+            log=say,
+        )
         outcome = supervisor.run(resume=True)
         checkpointer.flush(timeout=args.checkpoint_wait, sleep=time.sleep)
         say(f"[lan] {outcome.summary()}")
@@ -336,6 +419,13 @@ def run(args) -> int:
         say(f"[lan] interrupted; the report so far is in {report_path}")
         return 130
     finally:
+        notify_observer(
+            observer,
+            "on_session_event",
+            "finished",
+            {"outcome": outcome, "report_path": str(report_path)},
+            log=say,
+        )
         if state is not None:
             state.close()
         session.close()
@@ -459,7 +549,7 @@ def stamp_report(path: Path, fields: dict) -> None:
     path.write_text(json.dumps(data, indent=1))
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, observer: Observer | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     ap.add_argument("command", nargs="?", default="run", choices=("run",))
     ap.add_argument("--through", default="M3", help="last milestone to compile (M1..M10)")
@@ -484,7 +574,7 @@ def main(argv: list[str] | None = None) -> int:
         from live import compiler as co
 
         args.hand_craft_limit = co.Config.hand_craft_limit
-    return run(args)
+    return run(args, observer=observer)
 
 
 def netserver_seed() -> int:
