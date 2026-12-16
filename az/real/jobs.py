@@ -30,6 +30,7 @@ class Spec:
     seed: int = 0
     speed: float | None = None  # game.speed through RCON: non-pristine
     shard: bool = False
+    time_scale: float = 1.0  # fast-mode seconds -> pristine seconds in the shard's values
     tags: tuple[tuple[str, str], ...] = ()  # recorded in the ledger (iteration, role, pair ...)
 
     def meta(self) -> dict:
@@ -41,6 +42,7 @@ class Spec:
             "noise": self.noise,
             "seed": self.seed,
             "speed": self.speed,
+            "time_scale": self.time_scale,
             "pristine": self.speed in (None, 1, 1.0),
             **dict(self.tags),
         }
@@ -84,6 +86,8 @@ def episode_job(spec: Spec, root: Path, lan_root: Path, python: str | None = Non
         raise ValueError(f"unknown agent {spec.agent!r}")
     if spec.shard:
         argv += ["--shard-dir", str(Path(root) / "replay")]
+    if spec.time_scale != 1.0:
+        argv += ["--time-scale", str(spec.time_scale)]
     return pool.Job(spec.id, argv, workdir, spec.meta())
 
 

@@ -80,10 +80,11 @@ class SearchAgent:
         return action
 
 
-def real_returns(trace: list[dict], reached: bool) -> np.ndarray:
+def real_returns(trace: list[dict], reached: bool, time_scale: float = 1.0) -> np.ndarray:
     """Return to go of every real move: minus the real game seconds still to come over
-    T_SCALE, minus the truncation penalty when the goal was not reached; clipped to [-1, 0]."""
-    rewards = [-t["dt_real"] / macro.T_SCALE for t in trace]
+    T_SCALE (times `time_scale`: the calibration of a flagged fast-mode episode to pristine
+    seconds), minus the truncation penalty when the goal was not reached; clipped to [-1, 0]."""
+    rewards = [-t["dt_real"] * time_scale / macro.T_SCALE for t in trace]
     if rewards and not reached:
         rewards[-1] -= macro.TRUNCATION_PENALTY
     return np.clip(mcts.returns_to_go(rewards), -1.0, 0.0)

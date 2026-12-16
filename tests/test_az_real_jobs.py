@@ -90,3 +90,16 @@ def test_promotion_decision_and_reach_rate():
     assert not jobs.promotion(cand, inc, alpha=0.05, min_gain_s=50.0)["promote"]
     assert jobs.reach_rate([100.0, macro.MAX_TIME]) == 0.5 and jobs.reach_rate([]) == 0.0
     assert "inc_mean_s" in jobs.CURVE_FIELDS
+
+
+def test_time_scale_reaches_the_episode_and_the_returns(tmp_path):
+    from az.real import agent
+
+    job = jobs.episode_job(jobs.Spec("t", "reference", time_scale=0.5), tmp_path, tmp_path)
+    assert job.argv[job.argv.index("--time-scale") + 1] == "0.5"
+    assert job.meta["time_scale"] == 0.5
+    assert (
+        "--time-scale" not in jobs.episode_job(jobs.Spec("u", "reference"), tmp_path, tmp_path).argv
+    )
+    trace = [{"dt_real": 36.0}]
+    assert agent.real_returns(trace, True, 0.5)[0] == -18.0 / macro.T_SCALE

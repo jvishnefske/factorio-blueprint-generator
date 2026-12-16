@@ -183,3 +183,61 @@ def test_pristine_confirmation_pairs_the_incumbent_with_the_reference(tmp_path):
     assert metas["confirm00-inc"]["pristine"] is True and metas["confirm00-ref"]["role"] == "ref"
     assert metas["boot-ref00"]["pristine"] is False  # the loop itself ran at speed 4
     assert loop.Loop(tiny_cfg(tmp_path / "other"), log=lambda m: None).confirm() is None
+
+
+def test_external_episodes_seed_the_ledger_and_only_pristine_traces_fit_the_surrogate(tmp_path):
+    lp = loop.Loop(tiny_cfg(tmp_path, speed=4.0), log=lambda m: None)
+    ext = tmp_path / "ext"
+    env = make_env(ext / "ref1", plan())
+    ref = episode.PlanAgent(episode.guide.reference_actions())
+    res = episode.run_episode(env, ref, log=lambda m: None, shard_dir=ext / "shards", name="ref1")
+    res["pristine"] = True
+    (ext / "ref1" / "result.json").write_text(json.dumps(res))
+    fast = dict(res, pristine=False)
+    (ext / "ref2").mkdir()
+    (ext / "ref2" / "result.json").write_text(json.dumps(fast))
+    dirs = [ext / "ref1", ext / "ref2", ext / "missing"]
+    assert lp.seed_external(dirs, ext / "shards") == 2
+    assert lp.seed_external(dirs, ext / "shards") == 0  # idempotent
+    assert (Path(lp.root) / "replay" / "ext-ref1.npz").exists()
+    finals = lp._finals()
+    assert finals["ext-ref1"]["meta"]["pristine"] is True
+    assert finals["ext-ref2"]["meta"]["pristine"] is False
+    assert len(lp._traces()) == len(res["trace"])  # the fast one is left out
+    lp.cfg.fit_fast = True
+    assert len(lp._traces()) == 2 * len(res["trace"])
+
+
+def test_collection_runs_fast_with_a_time_scale_and_evaluation_runs_pristine(tmp_path):
+    lp = loop.Loop(tiny_cfg(tmp_path, speed=4.0, time_scale=0.85), log=lambda m: None)
+    col = lp._spec("c", "search", net="n.npz")
+    ev = lp._spec("e", "search", evaluation=True, net="n.npz")
+    assert (col.speed, col.time_scale) == (4.0, 0.85)
+    assert (ev.speed, ev.time_scale) == (None, 1.0)
+    pristine = loop.Loop(tiny_cfg(tmp_path / "p", time_scale=0.85), log=lambda m: None)
+    assert pristine._spec("c", "search", net="n").time_scale == 1.0  # nothing to calibrate
+    assert loop.LoopConfig(eval_speed=2.0).eval_game_speed == 2.0
+
+
+def test_main_adopts_external_episodes(tmp_path, monkeypatch):
+    seen = {}
+
+    class FakeLoop:
+        def __init__(self, cfg):
+            seen["cfg"] = cfg
+
+        def seed_external(self, dirs, shards):
+            seen["dirs"], seen["shards"] = dirs, shards
+
+        def run(self):
+            seen["ran"] = True
+
+    monkeypatch.setattr(loop, "Loop", FakeLoop)
+    d = tmp_path / "e1"
+    d.mkdir()
+    rc = loop.main(
+        ["--root", str(tmp_path / "r"), "--lan-root", str(tmp_path), "--seed-external", str(d)]
+        + ["--seed-shards", str(tmp_path)]
+    )
+    assert rc == 0 and seen["ran"] and seen["dirs"][0].name == "e1"
+    assert seen["cfg"].eval_speed == 0.0
