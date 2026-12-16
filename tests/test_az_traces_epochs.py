@@ -47,9 +47,15 @@ class World:
 
     def write(self, corpus, seed, idx, role, epoch):
         t = make_trace(
-            corpus, seed, idx, n_steps=50, plant=self.plant, rng_seed=7, role=role,
+            corpus,
+            seed,
+            idx,
+            n_steps=50,
+            plant=self.plant,
+            rng_seed=7,
+            role=role,
             entities="random",
-        )  # fmt: skip
+        )
         # make_trace stamps epoch 0; restamp the header like the real recorder would
         h = json.loads((t.dir / fmt.HEADER).read_text())
         h["epoch"] = epoch
@@ -151,9 +157,13 @@ def test_restart_reuses_the_recorded_seed_and_does_not_collect_twice(tmp_path):
     seed = stream_seeds(1)[0]
     ledger.append("seed-chosen", 1, 123456, draws=[], rule="recorded earlier")
     out = epochs.run_epoch(
-        cfg, 1, ledger, screen=lambda s: pytest.fail("the choice was recorded"),
-        collect=world.collect, train=fake_train_factory([]),
-    )  # fmt: skip
+        cfg,
+        1,
+        ledger,
+        screen=lambda s: pytest.fail("the choice was recorded"),
+        collect=world.collect,
+        train=fake_train_factory([]),
+    )
     assert out["seed"] == 123456 != seed
     n_calls = len(world.calls)
     # a second pass through run_epochs finds the epoch done and replays nothing

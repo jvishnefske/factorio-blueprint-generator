@@ -36,10 +36,18 @@ def report_rows(records: list[dict]) -> list[dict]:
         elif ev == "train":
             row["trained"] = True
             row["heads"] = {
-                h: {k: m.get(k) for k in ("heldout_loss", "prev_heldout_loss", "const_heldout_loss",
-                                          "improved_vs_prev", "beats_const")}
+                h: {
+                    k: m.get(k)
+                    for k in (
+                        "heldout_loss",
+                        "prev_heldout_loss",
+                        "const_heldout_loss",
+                        "improved_vs_prev",
+                        "beats_const",
+                    )
+                }
                 for h, m in (r.get("metrics") or {}).items()
-            }  # fmt: skip
+            }
         elif ev == "epoch-done":
             row["wall_s"] = r.get("wall_s")
     return [by_epoch[k] for k in sorted(by_epoch)]
