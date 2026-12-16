@@ -1,0 +1,140 @@
+{
+ "net": "epoch-02.npz",
+ "epoch": 2,
+ "map_seed_of_epoch": 3199272,
+ "heldout_seeds": [
+  1149434,
+  1338112,
+  2688415,
+  3615044,
+  7940352,
+  8538615
+ ],
+ "families_trained": [
+  "L2_to_end",
+  "L3_next_entities",
+  "L3_next_inventory",
+  "L3_next_power",
+  "L5_step_ticks"
+ ],
+ "macro_agreement": {
+  "n": 320,
+  "top1": 0.021875,
+  "top3": 0.053125,
+  "mean_rank": 25.778125,
+  "mean_legal": 61.76875,
+  "mean_logp_net": -4.091208763420582,
+  "mean_logp_uniform": -4.117447860864392,
+  "mean_logp_train_prior": -3.033857363584557
+ },
+ "primitive_agreement": {
+  "available": false,
+  "why": "the net has no L1_action head (it did not pass)"
+ },
+ "outcome_to_go": {
+  "n_traces": 12,
+  "n_rows": 1937,
+  "mae_net_s": 268.63937443690713,
+  "mae_constant_s": 619.6388557225997,
+  "mae_step_index_s": 309.8857564032149,
+  "mean_spearman": 0.7843955945971489,
+  "per_trace": [
+   {
+    "trace": "h-s1149434-compiler0",
+    "seed": 1149434,
+    "kind": "compiler",
+    "n": 226,
+    "spearman": 0.9833643739574796,
+    "mae_s": 97.39646146881195
+   },
+   {
+    "trace": "h-s1149434-scripted0",
+    "seed": 1149434,
+    "kind": "scripted",
+    "n": 98,
+    "spearman": 0.6383925720226603,
+    "mae_s": 276.50101539456114
+   },
+   {
+    "trace": "h-s1338112-compiler0",
+    "seed": 1338112,
+    "kind": "compiler",
+    "n": 240,
+    "spearman": 0.9832661880121077,
+    "mae_s": 337.69886811998157
+   },
+   {
+    "trace": "h-s1338112-scripted0",
+    "seed": 1338112,
+    "kind": "scripted",
+    "n": 107,
+    "spearman": 0.622027742053667,
+    "mae_s": 328.5971394571559
+   },
+   {
+    "trace": "h-s2688415-compiler0",
+    "seed": 2688415,
+    "kind": "compiler",
+    "n": 225,
+    "spearman": 0.9849778523670232,
+    "mae_s": 222.15842967393667
+   },
+   {
+    "trace": "h-s2688415-scripted0",
+    "seed": 2688415,
+    "kind": "scripted",
+    "n": 102,
+    "spearman": 0.5927985591865569,
+    "mae_s": 398.14356376298895
+   },
+   {
+    "trace": "h-s3615044-compiler0",
+    "seed": 3615044,
+    "kind": "compiler",
+    "n": 227,
+    "spearman": 0.9842049539567637,
+    "mae_s": 141.3927527787577
+   },
+   {
+    "trace": "h-s3615044-scripted0",
+    "seed": 3615044,
+    "kind": "scripted",
+    "n": 103,
+    "spearman": 0.6193153626264696,
+    "mae_s": 291.6170214477095
+   },
+   {
+    "trace": "h-s7940352-compiler0",
+    "seed": 7940352,
+    "kind": "compiler",
+    "n": 227,
+    "spearman": 0.9844214308174566,
+    "mae_s": 329.83047176366694
+   },
+   {
+    "trace": "h-s7940352-scripted0",
+    "seed": 7940352,
+    "kind": "scripted",
+    "n": 86,
+    "spearman": 0.5187997788702345,
+    "mae_s": 631.2484269962756
+   },
+   {
+    "trace": "h-s8538615-compiler0",
+    "seed": 8538615,
+    "kind": "compiler",
+    "n": 224,
+    "spearman": 0.986758474010756,
+    "mae_s": 146.5028650783358
+   },
+   {
+    "trace": "h-s8538615-scripted0",
+    "seed": 8538615,
+    "kind": "scripted",
+    "n": 72,
+    "spearman": 0.5144198472846128,
+    "mae_s": 560.1892271253797
+   }
+  ]
+ }
+}
