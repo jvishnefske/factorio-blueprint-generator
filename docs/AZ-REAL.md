@@ -220,7 +220,7 @@ candidate vs the reference plan): candidate 1604.1, 1611.3, 1602.9, 1603.3, 1609
 reference 1689.9, 1682.5, 1682.0, 1680.4, 1681.4 s; **mean gain 77.1 s (4.6 %)**, 90 %
 percentile-bootstrap CI [73.1, 81.3] s, 5 of 5 pairs won, exact paired sign-flip p = 0.031
 (the smallest possible with 5 pairs), Cohen's d_z = 13. Promoted by `stats.paired_decision`.
-That is 41.9 % under the compiler's real 2761.5 s. The plan skips one copper smelter cycle
+That is 41.8 % under the compiler's real 2761.5 s. The plan skips one copper smelter cycle
 and brings the copper smelter forward (`fuel_pairs`, `mine`, `build_smelter(copper)` reordered);
 the surrogate said -16 s, the real game gave -77 s: the surrogate ranks plans, it does not
 predict the size of the win (its corrected prediction of the reference was 1675 against 1683
@@ -258,7 +258,7 @@ What learned and what did not:
 | round | search | plans proposed (>= min gain) | played | real result |
 |---|---|---|---|---|
 | 1 | PUCT x 512 episodes, net0, guide = reference | 1 (predicted -16 s) | 1 + control, then 5 pairs | **-77.1 s, p = 0.031, 5/5, promoted** |
-| 2 | same, refit on 288 actions | 0 | - | - |
+| 2 | same, surrogate refitted on the real traces so far | 0 | - | - |
 | 3 | guide = the promoted plan, refit on 852 actions | 0 | - | - |
 | 4 | 1024 episodes x 96 sims | 0 | - | - |
 | 5 | net retrained on all real shards | 1 (predicted -59 s) | 1 + control, then 4 pairs | -1.5 s, p = 0.75, not promoted |
@@ -276,8 +276,8 @@ episodes counted from the loop's ledger plus R0):
 | compiler mission, 8 real runs | 8 | 2761.5 | the baseline the brief asks for |
 | scripted reference plan (surrogate said 1395) | 8 + 8 | 1683.4 | 39.0 % under the compiler |
 | iteration 1: net evaluation | + 12 (8 collected at x4, 4 evaluated) | 1688.7 | equals the reference; no net promoted |
-| round 1: plan found by search in the corrected surrogate | + 14 | **1607.0** | **41.8 % under the compiler, 4.6 % under the reference** |
-| rounds 2-5 | + 14 | 1607.0 | nothing better confirmed |
+| round 1: plan found by search in the corrected surrogate | + 12 (2 screened, 10 confirmed) | **1607.0** | **41.8 % under the compiler, 4.6 % under the reference** |
+| rounds 2-5 | + 10 (all round 5) | 1607.0 | nothing better confirmed |
 
 The loop's ledger has 36 final episodes (28 pristine, 8 at x4; 17.6 game hours in 14.3 hours of
 worker wall time), plus the 8 R0 compiler runs and about a dozen reference/probe episodes played
