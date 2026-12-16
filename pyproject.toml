@@ -109,6 +109,7 @@ source = [
     "az.real.agent",
     "az.real.env",
     "az.real.planner",
+    "az.real.report",
     "az.real.episode",
     "az.real.jobs",
     # Not listed: az.model, az.train, az.loop (they import torch, which the default CI
