@@ -346,3 +346,21 @@ def test_a_restarted_round_plays_the_picks_it_saved_and_does_not_search_again(
     assert [c["plan"] for c in again["candidates"]] == [
         loop.planner.plan_hash(acts) for _t, acts in saved["picks"]
     ]
+
+
+def test_a_stop_during_confirmation_leaves_the_round_unrecorded(tmp_path, monkeypatch):
+    monkeypatch.setattr(loop.planner, "search_plans", lambda r, n, c: proposals())
+    lp = loop.Loop(plan_cfg(tmp_path), log=lambda m: None)
+    play = stand_in_play(lp)
+    lp.play = play
+    lp.bootstrap()
+
+    def stop_at_confirmation(specs):
+        if any("conf" in s.id for s in specs):
+            (Path(lp.root) / "STOP").write_text("")
+            return
+        play(specs)
+
+    lp.play = stop_at_confirmation
+    assert lp.plan_round(1) == {}
+    assert not (Path(lp.root) / "plans.jsonl").exists()
