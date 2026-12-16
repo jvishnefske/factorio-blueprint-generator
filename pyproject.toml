@@ -112,6 +112,15 @@ source = [
     "az.real.report",
     "az.real.episode",
     "az.real.jobs",
+    # Live-bot traces (docs/AZ-TRACES.md); the torch-side trainer is listed with az.model.
+    "az.traces.format",
+    "az.traces.record",
+    "az.traces.hook",
+    "az.traces.collect",
+    "az.traces.jobs",
+    "az.traces.plans",
+    "az.traces.seeds",
+    "az.traces.feasibility",
     # Not listed: az.model, az.train, az.loop (they import torch, which the default CI
     # job does not install). The az-torch job in ci.yml runs them with their own floor.
 ]
