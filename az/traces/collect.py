@@ -193,7 +193,7 @@ def run_macro(args, log) -> dict:
         "id": f"{args.kind}-{args.seed}" + (f"-p{args.perturb_seed}" if edits is not None else ""),
         "kind": args.kind,
         "name": "az/guide.py reference plan",
-        "through": "M3-techs",
+        "through": "goal",
         "n_steps": len(actions),
         "perturbation": None if edits is None else {"seed": args.perturb_seed, "edits": edits},
         "macro_actions": [int(a) for a in actions],
@@ -261,6 +261,11 @@ def run_macro(args, log) -> dict:
             "moves": result.get("moves"),
             "bracket": result.get("bracket"),
             "audit": result.get("audit"),
+            "milestone_ticks": (
+                {"goal": int(result["goal_time_s"] * 60)}
+                if result.get("ok") and result.get("goal_time_s")
+                else {}
+            ),
             "macro_trace": result.get("trace"),
             "game_s_end": result.get("game_s_end"),
         }
