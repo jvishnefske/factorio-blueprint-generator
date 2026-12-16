@@ -134,6 +134,10 @@ def estimate_new_pss(insts: list[Inst], cfg: Config) -> int:
     return round(sum(seen) / len(seen)) if seen else cfg.est_new_pss_kb
 
 
+def _update(st: State, **changes) -> State:
+    return replace(st, **changes)
+
+
 def _timed_out_kills(closing: list[Inst], now: float, cfg: Config) -> list[Action]:
     return [
         Kill(i.id, "close-timeout")
@@ -229,7 +233,7 @@ def decide(
     stop: bool = False,
 ) -> Decision:
     baseline = state.swap_baseline_kb if state.swap_baseline_kb is not None else mem.swap_used_kb
-    st = replace(state, swap_baseline_kb=baseline)
+    st = _update(state, swap_baseline_kb=baseline)
 
     closing = [i for i in insts if i.state == CLOSING]
     actions = _timed_out_kills(closing, now, cfg)
@@ -237,7 +241,7 @@ def decide(
 
     if stop:
         actions.extend(Close(i.id, "stop-file") for i in sorted(live, key=lambda x: -x.started))
-        return Decision(tuple(actions), replace(st, last_close=now if live else st.last_close))
+        return Decision(tuple(actions), _update(st, last_close=now if live else st.last_close))
 
     cap_actions, live = _apply_pss_cap(live, cfg)
     actions.extend(cap_actions)
@@ -250,13 +254,13 @@ def decide(
         )
 
     if st.shedding and mem.avail_kb >= cfg.add_floor_kb + cfg.resume_margin_kb and not closing:
-        st = replace(st, shedding=False)
+        st = _update(st, shedding=False)
 
     if len(live) > target and not _has_close(actions):
         if _is_spaced(st.last_close, now, cfg.close_interval_s):
             v = pick_victim(live, cfg.victim)
             actions.append(Close(v.id, "target-reduced"))
-            st = replace(st, last_close=now)
+            st = _update(st, last_close=now)
         return Decision(tuple(actions), st)
 
     return _decide_add(now, mem, live, closing, target, actions, cfg, st)
