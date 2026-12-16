@@ -15,11 +15,11 @@ import json
 import statistics
 import sys
 from collections import defaultdict
-from pathlib import Path
 
 import numpy as np
 
 from az import executor, guide, macro, sites, world
+from factorio_bot.safepath import SCRATCH_ROOT, confined
 
 #: Actions drawn by a random plan, weighted so that plans reach the interesting
 #: states (building, fuelling, loading) and not only walking and waiting.
@@ -154,7 +154,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fit", help="write the fitted overhead table here")
     args = ap.parse_args(argv)
     site_plan = sites.plan_sites(world.real_map(True))
-    overhead = json.loads(Path(args.overhead).read_text()) if args.overhead else {}
+    overhead_path = confined(args.overhead, SCRATCH_ROOT) if args.overhead else None
+    overhead = json.loads(overhead_path.read_text()) if overhead_path else {}
     game = macro.MacroGame(site_plan, overhead)
     rng = np.random.default_rng(args.seed)
     reference = guide.reference_actions()
@@ -167,9 +168,10 @@ def main(argv: list[str] | None = None) -> int:
     summary = summarise(results)
     print(json.dumps(summary, indent=1))
     if args.out:
-        Path(args.out).write_text(json.dumps({"summary": summary, "results": results}, indent=1))
+        out = confined(args.out, SCRATCH_ROOT)
+        out.write_text(json.dumps({"summary": summary, "results": results}, indent=1))
     if args.fit:
-        Path(args.fit).write_text(json.dumps(fit_overhead(summary), indent=1))
+        confined(args.fit, SCRATCH_ROOT).write_text(json.dumps(fit_overhead(summary), indent=1))
     return 0
 
 

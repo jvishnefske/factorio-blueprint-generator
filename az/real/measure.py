@@ -52,7 +52,7 @@ def load_journal(path: Path) -> list[dict]:
     return [rows[s] for s in order]
 
 
-def milestone_steps(journal_rows: list[dict], mission_steps: list[dict] | None = None) -> dict:
+def milestone_steps(journal_rows: list[dict]) -> dict:
     """Step id -> tick1 for every step (used to compare runs)."""
     return {r["step"]: r["tick1"] for r in journal_rows if r["status"] == "verified"}
 

@@ -25,7 +25,8 @@ def test_predict_matches_the_macro_world_and_rejects_bad_plans(game):
 
 
 def test_plan_hash_and_edit_distance():
-    assert planner.plan_hash([1, 2, 3]) == planner.plan_hash([1, 2, 3])
+    first, again = planner.plan_hash([1, 2, 3]), planner.plan_hash([1, 2, 3])
+    assert first == again
     assert planner.plan_hash([1, 2, 3]) != planner.plan_hash([1, 3, 2])
     assert planner.edit_distance([1, 2, 3], [1, 2, 3]) == 0
     assert planner.edit_distance([1, 2, 3], [1, 3]) == 1

@@ -99,8 +99,8 @@ def bootstrap_ci(
 def effect_size_dz(diffs: list[float]) -> float:
     """Cohen's d_z of paired differences: mean / sample std (inf/-inf/0 for zero spread)."""
     s = summarize(diffs)
-    if s["std"] == 0.0:
-        return 0.0 if s["mean"] == 0.0 else math.copysign(math.inf, s["mean"])
+    if s["std"] < 1e-12:
+        return 0.0 if abs(s["mean"]) < 1e-12 else math.copysign(math.inf, s["mean"])
     return s["mean"] / s["std"]
 
 
