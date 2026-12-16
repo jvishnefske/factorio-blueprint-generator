@@ -308,6 +308,7 @@ def run(args) -> int:
                     "rockets_launched": progress.get("rockets_launched"),
                 },
                 "fast": None,
+                "deviations": {"power_topups": backend.power_topups},
                 "resumed_from": resumed_from,
             }
 

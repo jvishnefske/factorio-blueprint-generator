@@ -39,6 +39,11 @@ MINE_RELOCATIONS = 3
 INSERT_ROUNDS = 4
 RESEARCH_CONFIRM = 400.0
 OBSERVE_TRIES = 3
+#: A boiler holding this much fuel or less is dry; the guard looks every this many seconds.
+POWER_LOW = 1
+POWER_CHECK_EVERY = 60.0
+POWER_MIN_COAL = 5
+POWER_FILL = 20
 
 
 class NetBackend:
@@ -66,6 +71,8 @@ class NetBackend:
         self.clock = clock
         self.wall = wall
         self.launch_presses = 0
+        self.power_topups = 0  # boilers fuelled by power_guard, a deviation from the plan
+        self._power_checked = float("-inf")
 
     # -- observation ---------------------------------------------------------------
 
@@ -131,6 +138,42 @@ class NetBackend:
 
     def prepare(self, step: Step) -> None:
         self.session.ensure()
+        if self.clock() - self._power_checked >= POWER_CHECK_EVERY:
+            self.power_guard()
+
+    def power_guard(self) -> int:
+        """Put coal in boilers that have run dry; returns how many were fuelled.
+
+        The compiled plan fuels its first boiler by hand a few times and then assumes a coal
+        loop feeds the boilers; live, nothing built so far routes coal to them (the plan's
+        "layout gaps"), so the boiler starves and every machine on it stops (m5-1255: eight
+        assemblers, 100 iron plates in, no gear in 150 s, the boiler's fuel slot empty). A
+        reported deviation from the plan (`power_topups`), made only with coal in hand."""
+        self._power_checked = self.clock()
+        fuelled = 0
+        try:
+            view = self.observe()
+            for e in view.entities:
+                if e.name != "boiler" or sum((e.fuel or {}).values()) > POWER_LOW:
+                    continue
+                coal = view.count("coal")
+                if coal < POWER_MIN_COAL:
+                    self.log(f"[netexec] boiler at ({e.x}, {e.y}) is dry and I hold {coal} coal")
+                    break
+                put = min(coal, POWER_FILL)
+                self.log(f"[netexec] boiler at ({e.x}, {e.y}) is dry: putting {put} coal in")
+                step = Step(
+                    id=f"power-guard-{e.x}-{e.y}",
+                    kind="insert",
+                    params={"x": e.x, "y": e.y, "item": "coal", "count": put},
+                )
+                self.do_insert(step)
+                self.power_topups += 1
+                fuelled += 1
+                view = self.observe()
+        except Exception as exc:  # a failed top-up must not fail the step that came after it
+            self.log(f"[netexec] power guard: {type(exc).__name__}: {exc}")
+        return fuelled
 
     def settle(self, step: Step) -> None:
         self.session.flush()
@@ -143,6 +186,7 @@ class NetBackend:
         self.verbs.close_gui()
         self.verbs.clear_cursor()
         self.session.flush()
+        self.power_guard()  # a wait that timed out is most often a machine without power
         return f"attempt {attempt}: cleared the hand and stopped"
 
     # -- helpers -----------------------------------------------------------------------------
