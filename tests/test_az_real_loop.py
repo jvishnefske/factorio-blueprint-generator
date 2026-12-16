@@ -241,3 +241,18 @@ def test_main_adopts_external_episodes(tmp_path, monkeypatch):
     )
     assert rc == 0 and seen["ran"] and seen["dirs"][0].name == "e1"
     assert seen["cfg"].eval_speed == 0.0
+
+
+def test_a_stop_during_collection_trains_nothing(tmp_path):
+    lp = loop.Loop(tiny_cfg(tmp_path), log=lambda m: None)
+    play = stand_in_play(lp)
+    lp.play = play
+    lp.bootstrap()
+
+    def stop_while_collecting(specs):  # the pool was told to stop: nothing finished
+        (Path(lp.root) / "STOP").write_text("")
+
+    lp.play = stop_while_collecting
+    assert lp.iterate(1) == {}
+    assert not (Path(lp.root) / "ckpt" / "it001-cand.npz").exists()
+    assert lp.state["iteration"] == 0
