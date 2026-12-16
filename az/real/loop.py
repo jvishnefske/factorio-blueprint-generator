@@ -31,8 +31,10 @@ from pathlib import Path
 
 import numpy as np
 
-from az import replay, train
-from az.real import jobs, learn, pool, surrogate
+from az import guide as guide_mod
+from az import replay, sites, train
+from az import world as world_mod
+from az.real import jobs, learn, planner, pool, surrogate
 from az.real.ledger import Ledger
 from factorio_bot.safepath import SCRATCH_ROOT, confined
 
@@ -66,6 +68,12 @@ class LoopConfig:
     seed: int = 0
     stop_after_h: float = 0.0  # 0 = no wall-clock limit
     confirm_pairs: int = 0  # final PRISTINE pairs: the incumbent against the reference plan
+    plan_rounds: int = 0  # rounds of "search in the corrected surrogate, verify for real"
+    plan_k: int = 4  # candidate plans played for real per round (plus one reference control)
+    plan_min_gain_s: float = 3.0  # predicted gain a candidate needs to be played at all
+    plan_pairs: int = 5  # pristine pairs that confirm a screened winner against the reference
+    plan_episodes: int = 64  # self-play episodes per search worker
+    plan_workers: int = 8
 
     @property
     def game_speed(self) -> float | None:
@@ -364,7 +372,152 @@ class Loop:
         self.log(f"[loop] pristine confirmation: {decision['method']}; gain {gain:.1f} s")
         return out
 
+    # -- plans: search in the corrected surrogate, verify for real -------------------------------
+
+    def _plan_file(self, actions: list[int]) -> str:
+        d = self.root / "plans"
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / f"{planner.plan_hash(actions)}.json"
+        path.write_text(json.dumps({"actions": [int(a) for a in actions]}))
+        return str(path)
+
+    def plan_round(self, rnd: int) -> dict:
+        """One round: refit the surrogate on the pristine real traces, search plans in it,
+        play the best new ones (and a reference control) for real, side by side, pristine;
+        a screened winner is then confirmed in `plan_pairs` paired pristine episodes against
+        the reference. Returns the round's record (also appended to ``plans.jsonl``)."""
+        c = self.cfg
+        residual = self.refit_residual(f"plan{rnd:03d}")
+        game = surrogate.CorrectedGame(sites.plan_sites(world_mod.real_map(True)), residual)
+        ref_actions = guide_mod.reference_actions()
+        ref_pred = planner.predict(game, ref_actions)
+        search = planner.PlanSearch(
+            episodes=c.plan_episodes, workers=c.plan_workers, sims=c.sims, seed=c.seed + rnd
+        )
+        ranked = planner.search_plans(residual, self.state["incumbent"], search)
+        tried = set(self.state.get("tried", []))
+        picks = planner.pick_candidates(ranked, ref_pred, tried, c.plan_k, c.plan_min_gain_s)
+        if not picks:
+            rec = {"round": rnd, "ref_pred_s": ref_pred, "candidates": [], "note": "no new plan"}
+            self._log_plan(rec)
+            return rec
+        specs = [
+            jobs.Spec(
+                f"plan{rnd:03d}-ref",
+                "reference",
+                speed=c.eval_game_speed,
+                tags=(("stage", "plan-screen"), ("round", str(rnd)), ("role", "ref")),
+            )
+        ]
+        ids = []
+        for j, (pred, actions) in enumerate(picks):
+            sid = f"plan{rnd:03d}-c{j:02d}"
+            ids.append((sid, pred, actions))
+            specs.append(
+                jobs.Spec(
+                    sid,
+                    "plan",
+                    plan_file=self._plan_file(actions),
+                    speed=c.eval_game_speed,
+                    shard=True,
+                    tags=(("stage", "plan-screen"), ("round", str(rnd)), ("role", "cand")),
+                )
+            )
+        self.play(specs)
+        if self._stopped():
+            return {}
+        finals = self._finals()
+        if any(sid not in finals for sid, _p, _a in ids) or f"plan{rnd:03d}-ref" not in finals:
+            return {}
+        ref_real = jobs.outcome_s(finals[f"plan{rnd:03d}-ref"])
+        cands = []
+        for sid, pred, actions in ids:
+            real = jobs.outcome_s(finals[sid])
+            cands.append(
+                {
+                    "id": sid,
+                    "plan": planner.plan_hash(actions),
+                    "predicted_s": pred,
+                    "real_s": real,
+                    "actions": len(actions),
+                }
+            )
+        self.state["tried"] = sorted(set(self.state.get("tried", [])) | {x["plan"] for x in cands})
+        best = min(cands, key=lambda x: x["real_s"])
+        rec: dict = {
+            "round": rnd,
+            "ref_pred_s": ref_pred,
+            "ref_real_s": ref_real,
+            "predicted_best_gain_s": ref_pred - picks[0][0],
+            "candidates": cands,
+            "best": best,
+            "confirmed": None,
+        }
+        if best["real_s"] < ref_real - c.min_gain_s:
+            actions = next(a for sid, _p, a in ids if sid == best["id"])
+            rec["confirmed"] = self._confirm_plan(rnd, actions)
+            if rec["confirmed"] and rec["confirmed"]["promote"]:
+                self.state["best_plan"] = {"actions": actions, "hash": best["plan"], "round": rnd}
+        self._save_state()
+        self._log_plan(rec)
+        return rec
+
+    def _confirm_plan(self, rnd: int, actions: list[int]) -> dict | None:
+        c = self.cfg
+        path = self._plan_file(actions)
+        pairs = [
+            (f"plan{rnd:03d}-conf{i:02d}-cand", f"plan{rnd:03d}-conf{i:02d}-ref")
+            for i in range(c.plan_pairs)
+        ]
+        specs = []
+        for i, (cid, rid) in enumerate(pairs):
+            tags = (("stage", "plan-confirm"), ("round", str(rnd)), ("pair", str(i)))
+            specs.append(
+                jobs.Spec(
+                    cid,
+                    "plan",
+                    plan_file=path,
+                    speed=c.eval_game_speed,
+                    shard=True,
+                    tags=tags + (("role", "cand"),),
+                )
+            )
+            specs.append(
+                jobs.Spec(rid, "reference", speed=c.eval_game_speed, tags=tags + (("role", "ref"),))
+            )
+        self.play(specs)
+        outcome = jobs.paired_outcomes(self._finals(), pairs)
+        if outcome is None:
+            return None
+        cand_t, ref_t = outcome
+        return {
+            "cand_s": cand_t,
+            "ref_s": ref_t,
+            **jobs.promotion(cand_t, ref_t, alpha=c.alpha, min_gain_s=c.min_gain_s),
+        }
+
+    def _log_plan(self, rec: dict) -> None:
+        with (self.root / "plans.jsonl").open("a") as fh:
+            fh.write(json.dumps(rec, sort_keys=True) + "\n")
+        self.log(f"[loop] plan round {rec.get('round')}: {json.dumps(rec, sort_keys=True)[:600]}")
+
+    def run_plans(self) -> None:
+        self.bootstrap()
+        done = {json.loads(line)["round"] for line in self._plan_lines()}
+        for rnd in range(1, self.cfg.plan_rounds + 1):
+            if rnd in done or self._out_of_time() or self._stopped():
+                continue
+            if not self.plan_round(rnd):
+                break
+
+    def _plan_lines(self) -> list[str]:
+        path = self.root / "plans.jsonl"
+        return path.read_text().splitlines() if path.exists() else []
+
     def run(self) -> None:
+        if self.cfg.plan_rounds and not self.cfg.iterations:
+            self.run_plans()
+            return
         self.bootstrap()
         for it in range(self.state["iteration"] + 1, self.cfg.iterations + 1):
             if self._out_of_time() or self._stopped():

@@ -35,6 +35,7 @@ class Spec:
     speed: float | None = None  # game.speed through RCON: non-pristine
     shard: bool = False
     time_scale: float = 1.0  # fast-mode seconds -> pristine seconds in the shard's values
+    plan_file: str | None = None  # agent "plan": a json {"actions": [...]} played closed-loop
     tags: tuple[tuple[str, str], ...] = ()  # recorded in the ledger (iteration, role, pair ...)
 
     def meta(self) -> dict:
@@ -50,6 +51,7 @@ class Spec:
             "seed": self.seed,
             "speed": self.speed,
             "time_scale": self.time_scale,
+            "plan_file": self.plan_file,
             "pristine": self.speed in (None, 1, 1.0),
             **dict(self.tags),
         }
@@ -81,6 +83,10 @@ def episode_job(spec: Spec, root: Path, lan_root: Path, python: str | None = Non
         argv += ["--speed", str(spec.speed)]
     if spec.agent == "reference":
         argv += ["--reference"]
+    elif spec.agent == "plan":
+        if not spec.plan_file:
+            raise ValueError("a plan episode needs a plan file")
+        argv += ["--plan-file", spec.plan_file]
     elif spec.agent == "search":
         if not spec.net:
             raise ValueError("a search episode needs a net")
