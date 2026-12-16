@@ -20,6 +20,7 @@ from pathlib import Path
 
 _KB_LINE = re.compile(r"^(?P<key>[^:\s]+):\s+(?P<val>-?\d+)\s+kB\s*$")
 _BRACKETED = re.compile(r"\[([^\]]*)\]")
+PROC_ROOT = "/proc"
 
 #: files under /sys/kernel/mm/ksm read by `read_ksm`
 KSM_FILES = (
@@ -101,7 +102,7 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
-def read_starttime(pid: int, proc_root: str = "/proc") -> int | None:
+def read_starttime(pid: int, proc_root: str = PROC_ROOT) -> int | None:
     """Start time of `pid` in clock ticks since boot (stat field 22); None if it is gone."""
     try:
         return parse_stat(_read(Path(proc_root) / str(pid) / "stat")).starttime
@@ -137,7 +138,7 @@ def _count_fds(pdir: Path) -> int:
         return 0
 
 
-def read_proc(pid: int, proc_root: str = "/proc") -> ProcSample | None:
+def read_proc(pid: int, proc_root: str = PROC_ROOT) -> ProcSample | None:
     """Sample one process; None if it vanished or its files cannot be read."""
     pdir = Path(proc_root) / str(pid)
     try:
@@ -185,7 +186,7 @@ def _ppid_scan(pid: int, proc_root: str) -> list[int]:
     return found
 
 
-def children(pid: int, proc_root: str = "/proc") -> list[int]:
+def children(pid: int, proc_root: str = PROC_ROOT) -> list[int]:
     """Direct children of `pid`.
 
     Uses `/proc/<pid>/task/<tid>/children` when the kernel provides it, otherwise scans
@@ -210,7 +211,7 @@ def children(pid: int, proc_root: str = "/proc") -> list[int]:
     return _ppid_scan(pid, proc_root)
 
 
-def descendants(pid: int, proc_root: str = "/proc") -> list[int]:
+def descendants(pid: int, proc_root: str = PROC_ROOT) -> list[int]:
     """All descendants of `pid`, breadth first, not including `pid`. Cycle-safe."""
     seen = {pid}
     order: list[int] = []
@@ -243,7 +244,7 @@ class SysSample:
     running: int
 
 
-def read_sys(proc_root: str = "/proc") -> SysSample:
+def read_sys(proc_root: str = PROC_ROOT) -> SysSample:
     """Read /proc/meminfo and /proc/loadavg."""
     mem = parse_meminfo(_read(Path(proc_root) / "meminfo"))
     load = _read(Path(proc_root) / "loadavg").split()

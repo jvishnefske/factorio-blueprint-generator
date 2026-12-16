@@ -86,17 +86,20 @@ def test_shutdown_install_and_reason():
     sd, sig = L.Shutdown(), FakeSignal()
     sd.install(sig)
     assert set(sig.handlers) == {15, 2}
-    assert not sd.requested and sd.reason == "stop requested"
+    assert not sd.requested
+    assert sd.reason == "stop requested"
     sig.handlers[15](15, None)
     sig.handlers[2](2, None)  # the first signal names the reason
-    assert sd.requested and sd.reason == "signal SIGTERM"
+    assert sd.requested
+    assert sd.reason == "signal SIGTERM"
     assert sd.wait(0) is True
 
 
 def test_shutdown_request_without_a_signal():
     sd = L.Shutdown()
     sd.request()
-    assert sd.requested and sd.signum is None
+    assert sd.requested
+    assert sd.signum is None
 
 
 def make_session(alive=lambda: None, seconds=0.0, clock=None, ticks=None, shutdown=None):
@@ -117,7 +120,8 @@ def test_session_stops_on_shutdown():
     session, _, sd = make_session()
     sd.request(signal.SIGTERM)
     stop = session.pause(10.0)
-    assert stop == L.Stop("signal SIGTERM", True) and stop.code == 0
+    assert stop == L.Stop("signal SIGTERM", True)
+    assert stop.code == 0
 
 
 def test_session_stops_when_the_time_is_up():
@@ -133,7 +137,8 @@ def test_session_stops_when_the_connection_is_lost():
     assert session.check() is None
     lost["why"] = "server exited (rc -9)"
     stop = session.check()
-    assert stop == L.Stop("server exited (rc -9)", False) and stop.code == L.EXIT_LOST
+    assert stop == L.Stop("server exited (rc -9)", False)
+    assert stop.code == L.EXIT_LOST
 
 
 def test_session_emits_ticks_while_waiting():
@@ -183,7 +188,8 @@ def test_square_legs_cycle_east_south_west_north():
     gen = L.square_legs()
     names = [next(gen)[0] for _ in range(6)]
     assert names == ["east", "south", "west", "north", "east", "south"]
-    assert sum(v[0] for _n, v in L.SQUARE) == 0 and sum(v[1] for _n, v in L.SQUARE) == 0
+    assert sum(v[0] for _n, v in L.SQUARE) == 0
+    assert sum(v[1] for _n, v in L.SQUARE) == 0
 
 
 def test_walk_leg_stops_walking_even_when_cut_short():
@@ -241,7 +247,10 @@ def test_tree_loop_excludes_a_failed_tree_then_forgets_on_success():
         ]
     )
     assert excl == [[], [(3.0, 4.5)], [(3.0, 4.5), (9.0, 9.0)], []]
-    assert state["trees"] == 2 and state["wood"] == 3 and legs == [] and pauses == [0.2, 0.2]
+    assert state["trees"] == 2
+    assert state["wood"] == 3
+    assert legs == []
+    assert pauses == [0.2, 0.2]
 
 
 def test_tree_loop_walks_a_square_when_no_tree_is_reachable():
@@ -249,18 +258,22 @@ def test_tree_loop_walks_a_square_when_no_tree_is_reachable():
         [{"ok": False, "tree": (1, 1)}, {"ok": False, "why": "no tree"}] * 2 + [{"ok": True}]
     )
     assert legs == [(1.0, 0.0), (0.0, 1.0)]  # east, then south
-    assert excl[1] == [(1.0, 1.0)] and excl[2] == []  # a square leg clears the exclusions
+    assert excl[1] == [(1.0, 1.0)]
+    assert excl[2] == []
 
 
 def test_tree_loop_survives_exceptions():
     state, _, legs, _ = run_tree_loop([RuntimeError("boom"), {"ok": True}])
-    assert state["errors"] == 1 and "boom" in state["last_error"] and state["trees"] == 1
+    assert state["errors"] == 1
+    assert "boom" in state["last_error"]
+    assert state["trees"] == 1
     assert len(legs) == 1  # the failed attempt looked like "no tree": a leg
 
 
 def test_tree_loop_ends_quietly_on_stopped():
     state, _, legs, _ = run_tree_loop([L.Stopped(), {"ok": True}])
-    assert state["attempts"] == 0 and legs == []
+    assert state["attempts"] == 0
+    assert legs == []
 
 
 def test_tree_loop_returns_when_a_pause_or_leg_reports_a_stop():
@@ -279,7 +292,9 @@ def test_tree_loop_leg_errors_are_counted_not_fatal():
         raise OSError("socket")
 
     state, _, _, pauses = run_tree_loop([{"ok": False}, {"ok": True}], leg=bad_leg)
-    assert state["errors"] == 1 and "socket" in state["last_error"] and pauses == [0.0]
+    assert state["errors"] == 1
+    assert "socket" in state["last_error"]
+    assert pauses == [0.0]
     stop = L.Stop("x", True)
     state, _, _, _ = run_tree_loop([{"ok": False}, {"ok": True}], leg=bad_leg, pause=lambda s: stop)
     assert state["errors"] == 1
@@ -335,7 +350,8 @@ def test_cycle_order_and_durations():
 def test_cycle_releases_the_button_when_stopped_while_mining():
     game, stop = FakeGame(), L.Stop("x", True)
     got = L.run_cycle(game, lambda s: stop if s == 2.0 else None, (1, 1))
-    assert got == stop and game.calls[-1] == ("up", 1)
+    assert got == stop
+    assert game.calls[-1] == ("up", 1)
 
 
 def test_cycle_stops_after_a_hold():
@@ -405,8 +421,13 @@ def test_bot_args_headless():
     a = L.parse_bot_args(
         ["--mode", "headless", "--root", str(root), "--name", "h1", "--port", "35801", "--ksm"]
     )
-    assert a.mode == "headless" and a.root == root and a.port == 35801 and a.ksm
-    assert a.seconds == 0.0 and a.template is None and a.host == "127.0.0.1"
+    assert a.mode == "headless"
+    assert a.root == root
+    assert a.port == 35801
+    assert a.ksm
+    assert a.seconds == 0.0
+    assert a.template is None
+    assert a.host == "127.0.0.1"
 
 
 def test_bot_args_client():
@@ -455,8 +476,13 @@ def test_xbot_args():
             str(save),
         ]
     )
-    assert a.display == ":290" and a.size == (960, 540) and a.autosave_minutes == 1
-    assert a.save == save and a.name == "x1" and not a.ksm and a.seconds == 0.0
+    assert a.display == ":290"
+    assert a.size == (960, 540)
+    assert a.autosave_minutes == 1
+    assert a.save == save
+    assert a.name == "x1"
+    assert not a.ksm
+    assert a.seconds == 0.0
     b = L.parse_xbot_args(
         [
             "--display",
@@ -476,7 +502,10 @@ def test_xbot_args():
             "2",
         ]
     )
-    assert b.size == (1280, 720) and b.ksm and b.seconds == 90.0 and b.autosave_minutes == 2
+    assert b.size == (1280, 720)
+    assert b.ksm
+    assert b.seconds == 90.0
+    assert b.autosave_minutes == 2
 
 
 @pytest.mark.parametrize(
@@ -654,13 +683,16 @@ def test_headless_run_sigterm_path(botmod, monkeypatch, tmp_path, capsys):
     rc = botmod.run_headless(args, sd)
     lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
     assert rc == 0
-    assert lines[0]["event"] == "ready" and lines[0]["pids"]["server"] == 4242
+    assert lines[0]["event"] == "ready"
+    assert lines[0]["pids"]["server"] == 4242
     assert lines[0]["ksm"] == "ok"
     assert any(e["event"] == "tick" and e["tick"] == 123 for e in lines)
-    assert lines[-1]["event"] == "exit" and lines[-1]["reason"] == "signal SIGTERM"
+    assert lines[-1]["event"] == "exit"
+    assert lines[-1]["reason"] == "signal SIGTERM"
     assert lines[-1]["close_errors"] == []
     srv = FakeServer.instances[0]
-    assert srv.stopped and client.left
+    assert srv.stopped
+    assert client.left
     assert srv.kw["launcher_prefix"][-1] == "--"
     assert mined  # the worker ran
 
@@ -679,7 +711,8 @@ def test_headless_exits_nonzero_when_the_server_dies(botmod, monkeypatch, capsys
     threading.Timer(0.6, lambda: setattr(FakeServer.instances[0], "stopped", True)).start()
     rc = botmod.run_headless(args, sd)
     last = json.loads(capsys.readouterr().out.splitlines()[-1])
-    assert rc == 1 and last["reason"].startswith("server exited")
+    assert rc == 1
+    assert last["reason"].startswith("server exited")
 
 
 def test_headless_exits_nonzero_when_disconnected(botmod, monkeypatch, capsys):
@@ -737,8 +770,10 @@ def test_client_run_walks_and_closes_on_sigterm(botmod, monkeypatch, capsys):
     threading.Timer(0.5, sd.request, args=(signal.SIGTERM,)).start()
     rc = botmod.run_client(args, sd)
     lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
-    assert rc == 0 and client.left
-    assert lines[0]["pids"]["server"] is None and lines[0]["port"] == 35802
+    assert rc == 0
+    assert client.left
+    assert lines[0]["pids"]["server"] is None
+    assert lines[0]["port"] == 35802
     assert lines[-1]["reason"] == "signal SIGTERM"
     kinds = [k for k, _ in client.acts]
     assert kinds[0] != kinds[1]  # StartWalking, then StopWalking
@@ -770,8 +805,9 @@ def test_wait_character_gives_up(botmod, monkeypatch):
 
     sd = L.Shutdown()
     sd.request()
+    no_chars = NoChars(1)
     with pytest.raises(RuntimeError, match="no character"):
-        botmod.wait_character(NoChars(1), sd)
+        botmod.wait_character(no_chars, sd)
     assert botmod.wait_character(FakeMem(1), L.Shutdown()) == 0x1000
 
 
@@ -800,7 +836,8 @@ def test_main_dispatches_on_mode(botmod, monkeypatch):
 def test_bot_log_goes_to_stderr(botmod, capsys):
     botmod.log_err("hello")
     cap = capsys.readouterr()
-    assert cap.out == "" and cap.err == "hello\n"
+    assert cap.out == ""
+    assert cap.err == "hello\n"
 
 
 # -- xbot ---------------------------------------------------------------------------------
@@ -883,8 +920,8 @@ def xbot_args(tmp_name="x", extra=()):
 
 
 def test_xbot_run_boots_cycles_and_closes_on_sigterm(xbotmod, monkeypatch, capsys):
-    FakeSession.instances.clear()
-    FakeSession.boot_error = None
+    monkeypatch.setattr(FakeSession, "instances", [])
+    monkeypatch.setattr(FakeSession, "boot_error", None)
     monkeypatch.setattr(xbotmod, "GameSession", FakeSession)
     monkeypatch.setattr(L, "XBOT_CYCLE", (("hold", "d", 0.0), ("idle", None, 0.1)))
     sd = L.Shutdown()
@@ -892,20 +929,25 @@ def test_xbot_run_boots_cycles_and_closes_on_sigterm(xbotmod, monkeypatch, capsy
     rc = xbotmod.run_xbot(xbot_args(extra=["--ksm"]), sd)
     lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
     game = FakeSession.instances[0]
-    assert rc == 0 and game.stops >= 1
-    assert lines[0]["event"] == "ready" and set(lines[0]["pids"]) == {"xvfb", "game", "bot"}
+    assert rc == 0
+    assert game.stops >= 1
+    assert lines[0]["event"] == "ready"
+    assert set(lines[0]["pids"]) == {"xvfb", "game", "bot"}
     assert lines[0]["pids"]["game"] == 12
-    assert game.prefix[-1] == "--" and game.probes == ((850, 52), (400, 316), (560, 316))
-    assert game.autosave_minutes == 1 and game.size == (960, 540)
+    assert game.prefix[-1] == "--"
+    assert game.probes == ((850, 52), (400, 316), (560, 316))
+    assert game.autosave_minutes == 1
+    assert game.size == (960, 540)
     tick = next(e for e in lines if e["event"] == "tick")
-    assert tick["autosaves"] == 0 and tick["ticks_per_autosave"] == 3600
+    assert tick["autosaves"] == 0
+    assert tick["ticks_per_autosave"] == 3600
     assert lines[-1] == {"event": "exit", "reason": "signal SIGTERM", "errors": []}
     assert ("hold", "d") in game.calls
 
 
 def test_xbot_game_exit_is_a_failure(xbotmod, monkeypatch, capsys):
-    FakeSession.instances.clear()
-    FakeSession.boot_error = None
+    monkeypatch.setattr(FakeSession, "instances", [])
+    monkeypatch.setattr(FakeSession, "boot_error", None)
     monkeypatch.setattr(xbotmod, "GameSession", FakeSession)
     threading.Timer(0.6, lambda: FakeSession.instances[0].game.__setattr__("dead", True)).start()
     rc = xbotmod.run_xbot(xbot_args(), L.Shutdown())
@@ -914,8 +956,8 @@ def test_xbot_game_exit_is_a_failure(xbotmod, monkeypatch, capsys):
 
 
 def test_xbot_xvfb_exit_is_a_failure(xbotmod, monkeypatch, capsys):
-    FakeSession.instances.clear()
-    FakeSession.boot_error = None
+    monkeypatch.setattr(FakeSession, "instances", [])
+    monkeypatch.setattr(FakeSession, "boot_error", None)
     monkeypatch.setattr(xbotmod, "GameSession", FakeSession)
     threading.Timer(0.6, lambda: FakeSession.instances[0].xvfb.__setattr__("dead", True)).start()
     assert xbotmod.run_xbot(xbot_args(), L.Shutdown()) == 1
@@ -923,25 +965,27 @@ def test_xbot_xvfb_exit_is_a_failure(xbotmod, monkeypatch, capsys):
 
 
 def test_xbot_boot_failure_stops_the_game(xbotmod, monkeypatch, capsys):
-    FakeSession.instances.clear()
-    FakeSession.boot_error = "map never finished loading"
+    monkeypatch.setattr(FakeSession, "instances", [])
+    monkeypatch.setattr(FakeSession, "boot_error", "map never finished loading")
     monkeypatch.setattr(xbotmod, "GameSession", FakeSession)
     rc = xbotmod.run_xbot(xbot_args(), L.Shutdown())
     out = json.loads(capsys.readouterr().out.splitlines()[-1])
-    assert rc == 1 and "boot failed" in out["reason"] and "never finished" in out["reason"]
+    assert rc == 1
+    assert "boot failed" in out["reason"]
+    assert "never finished" in out["reason"]
     assert FakeSession.instances[0].stops == 1
-    FakeSession.boot_error = None
 
 
 def test_xbot_sigterm_during_boot(xbotmod, monkeypatch, capsys):
-    FakeSession.instances.clear()
-    FakeSession.boot_error = None
+    monkeypatch.setattr(FakeSession, "instances", [])
+    monkeypatch.setattr(FakeSession, "boot_error", None)
     monkeypatch.setattr(xbotmod, "GameSession", FakeSession)
     sd = L.Shutdown()
     sd.request(signal.SIGTERM)
     rc = xbotmod.run_xbot(xbot_args(), sd)
     lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
-    assert rc == 0 and [e["event"] for e in lines] == ["exit"]
+    assert rc == 0
+    assert [e["event"] for e in lines] == ["exit"]
     assert FakeSession.instances[0].stops >= 2
 
 
@@ -961,7 +1005,8 @@ def test_xbot_main_installs_the_handlers(xbotmod, monkeypatch, capsys):
             str(SCRATCH / "u" / "t.zip"),
         ]
     )
-    assert rc == 0 and installed == [1]
+    assert rc == 0
+    assert installed == [1]
 
 
 def test_final_exit_event_survives_a_worker_counter_named_errors():
@@ -976,8 +1021,19 @@ def test_final_exit_event_survives_a_worker_counter_named_errors():
 
 
 def test_host_must_be_loopback_or_private():
-    for ok in ("127.0.0.1", "192.168.1.148", "10.0.0.7", "::1"):
+    for ok in ("127.0.0.1", "192.168.1.148", "10.0.0.7", "172.16.0.1"):
         assert L.local_address(ok) == ok
-    for bad in ("8.8.8.8", "example.com", "http://127.0.0.1", "", "127.0.0.1; ls"):
+    for bad in (
+        "8.8.8.8",
+        "169.254.169.254",
+        "0.0.0.0",
+        "999.0.0.1",
+        "0127.0.0.1",
+        "::1",
+        "example.com",
+        "http://127.0.0.1",
+        "",
+        "127.0.0.1; ls",
+    ):
         with pytest.raises(argparse.ArgumentTypeError):
             L.local_address(bad)

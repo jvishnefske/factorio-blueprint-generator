@@ -256,7 +256,8 @@ def test_read_proc_fd_dir_permission_denied(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ps.os, "listdir", denied)
     s = ps.read_proc(10, str(tmp_path))
-    assert s is not None and s.fds == 0
+    assert s is not None
+    assert s.fds == 0
 
 
 # ------------------------------------------------------------------ process tree

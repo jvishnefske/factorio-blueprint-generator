@@ -67,9 +67,11 @@ def test_start_blocked_when_projected_below_add_floor():
     # 14.5 GB free, a new instance is priced at 1 GB -> 13.5 < 14: wait
     d = decide(0.0, Memory(int(14.5 * GB_KB)), [], 3, CFG, State())
     assert acts(d) == []
-    assert "add-blocked" in d.notes[0] and d.state.blocked
+    assert "add-blocked" in d.notes[0]
+    assert d.state.blocked
     d = decide(1.0, Memory(30 * GB_KB), [], 3, CFG, d.state)
-    assert acts(d) == [Start()] and not d.state.blocked
+    assert acts(d) == [Start()]
+    assert not d.state.blocked
 
 
 def test_start_spacing_and_max_starting():
@@ -90,7 +92,9 @@ def test_ram_pressure_closes_newest_one_per_interval():
     insts = [inst(1, 1), inst(2, 2), inst(3, 3)]
     d = decide(100.0, Memory(9 * GB_KB), insts, 3, CFG, State())
     assert acts(d) == [Close("i3", "guard-ram")]
-    assert d.state.shedding and d.state.tripped and d.state.last_close == 100.0
+    assert d.state.shedding
+    assert d.state.tripped
+    assert d.state.last_close == 100.0
     # inside the spacing window nothing more is closed
     d2 = decide(101.0, Memory(9 * GB_KB), [insts[0], insts[1]], 3, CFG, d.state)
     assert acts(d2) == []
@@ -144,7 +148,8 @@ def test_hysteresis_no_restart_until_margin_above_add_floor():
     insts = [inst(1, 1)]
     # above the add floor (14) but below floor + margin (16): still shedding
     d = decide(0.0, Memory(15 * GB_KB), insts, 3, cfg, st)
-    assert acts(d) == [] and d.state.shedding
+    assert acts(d) == []
+    assert d.state.shedding
     d = decide(1.0, Memory(17 * GB_KB), insts, 3, cfg, d.state)
     assert not d.state.shedding
     assert acts(d) == [Start()]
@@ -154,7 +159,8 @@ def test_hysteresis_waits_for_closing_instances_to_finish():
     st = State(shedding=True, tripped=True)
     insts = [inst(1, 1, state=CLOSING, closing_since=0.0)]
     d = decide(1.0, Memory(30 * GB_KB), insts, 3, Config(retry_after_trip=True), st)
-    assert d.state.shedding and acts(d) == []
+    assert d.state.shedding
+    assert acts(d) == []
 
 
 def test_tripped_ramp_does_not_restart_by_default():
@@ -166,7 +172,8 @@ def test_tripped_ramp_does_not_restart_by_default():
 def test_swap_growth_triggers_close_and_baseline_is_first_reading():
     insts = [inst(1, 1), inst(2, 2)]
     d = decide(0.0, Memory(40 * GB_KB, swap_used_kb=1000), insts, 2, CFG, State())
-    assert d.state.swap_baseline_kb == 1000 and acts(d) == []
+    assert d.state.swap_baseline_kb == 1000
+    assert acts(d) == []
     grown = Memory(40 * GB_KB, swap_used_kb=1000 + CFG.swap_growth_kb)
     d2 = decide(10.0, grown, insts, 2, CFG, d.state)
     assert acts(d2) == [Close("i2", "guard-swap")]
@@ -191,7 +198,8 @@ def test_swap_growth_with_low_ram_is_reported_as_ram():
 
 def test_pressure_with_nothing_to_close():
     d = decide(0.0, Memory(1 * GB_KB), [], 3, CFG, State())
-    assert acts(d) == [] and d.state.tripped
+    assert acts(d) == []
+    assert d.state.tripped
 
 
 def test_pss_cap_closes_offenders_newest_first():
@@ -224,4 +232,5 @@ def test_stop_closes_everything_newest_first_and_starts_nothing():
 
 def test_stop_with_nothing_live_keeps_last_close():
     d = decide(6.0, Memory(40 * GB_KB), [], 9, CFG, State(last_close=1.0), stop=True)
-    assert acts(d) == [] and d.state.last_close == 1.0
+    assert acts(d) == []
+    assert d.state.last_close == 1.0

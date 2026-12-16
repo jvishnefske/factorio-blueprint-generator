@@ -202,7 +202,7 @@ def _num(value: float | None, fmt: str) -> str:
 def _table_row(mode: str, rows: Sequence[Row], ups_floor: float) -> list[str]:
     if not rows:
         return [mode, "0", "0", *["-"] * 7]
-    last = sorted(rows, key=lambda r: r["n"])[-1]
+    last = max(rows, key=lambda r: r["n"])
     n = last["n"]
     marg = marginal_costs(rows)
     marginal_system = sum(m["delta_system_per_inst_kb"] for m in marg) / len(marg) if marg else None

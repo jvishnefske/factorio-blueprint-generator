@@ -120,19 +120,22 @@ def test_headless_instance_runs_and_closes(template):
     )
     try:
         ready = bot.wait_event("ready", 90)
-        assert ready["port"] == port and ready["pids"]["bot"] == bot.proc.pid
+        assert ready["port"] == port
+        assert ready["pids"]["bot"] == bot.proc.pid
         server_pid = ready["pids"]["server"]
         assert not gone(server_pid)
         time.sleep(40)
         ticks = [e for e in bot.events if e["event"] == "tick"]
         assert len(ticks) >= 5
         values = [e["tick"] for e in ticks]
-        assert values == sorted(values) and values[-1] > values[0] + 600
+        assert values == sorted(values)
+        assert values[-1] > values[0] + 600
         close_s = bot.terminate()
         assert close_s < 30
         assert bot.proc.returncode == 0
         assert bot.events[-1]["event"] == "exit"
-        assert gone(server_pid) and gone(bot.proc.pid)
+        assert gone(server_pid)
+        assert gone(bot.proc.pid)
         print(f"headless: close {close_s:.2f}s, ticks {values[0]}..{values[-1]}")
     finally:
         bot.kill()
@@ -157,12 +160,15 @@ def test_x11_instance_runs_and_closes(template):
     try:
         ready = bot.wait_event("ready", 150)
         pids = ready["pids"]
-        assert set(pids) == {"xvfb", "game", "bot"} and not gone(pids["game"])
+        assert set(pids) == {"xvfb", "game", "bot"}
+        assert not gone(pids["game"])
         time.sleep(max(0.0, 90 - (time.monotonic() - t0)))
         ticks = [e for e in bot.events if e["event"] == "tick"]
-        assert ticks and ticks[-1]["autosaves"] >= 1  # autosave-interval 1 minute
+        assert ticks
+        assert ticks[-1]["autosaves"] >= 1
         close_s = bot.terminate()
-        assert close_s < 30 and bot.proc.returncode == 0
+        assert close_s < 30
+        assert bot.proc.returncode == 0
         assert bot.events[-1]["event"] == "exit"
         assert all(gone(p) for p in pids.values())
         assert not Path(f"/tmp/.X11-unix/X{display[1:]}").exists()

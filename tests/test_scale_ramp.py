@@ -51,15 +51,19 @@ def test_cgroup_limits_reads_this_processes_group(tmp_path):
 def test_read_text_and_baseline_facts():
     assert ramp.read_text("/nonexistent/x") is None
     facts = ramp.baseline_facts(procstat.read_sys())
-    assert facts["mem_available_kb"] > 0 and len(facts["load"]) == 3
-    assert "ksm" in facts and "thp" in facts and facts["ncpu"] >= 1
+    assert facts["mem_available_kb"] > 0
+    assert len(facts["load"]) == 3
+    assert "ksm" in facts
+    assert "thp" in facts
+    assert facts["ncpu"] >= 1
     json.dumps(facts, default=str)
 
 
 def test_hog_grows_only_inside_its_safety_margin():
     made = []
     hog = ramp.Hog(stop_kb=9 * GB_KB, chunk_mb=256, alloc=lambda n: made.append(n) or n)
-    assert hog.grow(20 * GB_KB, 9 * GB_KB) is True and hog.held_kb == 256 * 1024
+    assert hog.grow(20 * GB_KB, 9 * GB_KB) is True
+    assert hog.held_kb == 256 * 1024
     assert hog.grow(9 * GB_KB + 100, 5 * GB_KB) is False  # a chunk more would cross the stop line
     assert hog.grow(9 * GB_KB, 9 * GB_KB) is False  # at the target
     assert hog.chunks == [256 * 1024 * 1024]
@@ -80,7 +84,8 @@ def test_current_extra_drops_gone_or_recycled(monkeypatch):
 def test_bot_env_makes_the_checkout_importable(monkeypatch):
     monkeypatch.setenv("PYTHONPATH", "/x")
     env = ramp.bot_env()
-    assert env["PYTHONPATH"].endswith("/x") and "factorio" in env["PYTHONPATH"].split(":")[0]
+    assert env["PYTHONPATH"].endswith("/x")
+    assert Path(env["PYTHONPATH"].split(":")[0]) == Path(ramp.__file__).resolve().parents[2]
     monkeypatch.delenv("PYTHONPATH")
     assert ":" not in ramp.bot_env()["PYTHONPATH"]
 
@@ -100,22 +105,29 @@ def test_selftest_ramp_writes_every_artifact(outdir, capsys):
     summary = json.loads((outdir / "summary.json").read_text())
     assert summary["done"] == "ramp-complete"
     rows = analysis.read_rows(outdir / "steps.csv")
-    assert [r["n"] for r in rows] == [1, 2] and all(r["sum_pss_kb"] > 8 * 1024 for r in rows)
-    assert rows[0]["ups_min"] is not None and rows[0]["ups_min"] > 30
+    assert [r["n"] for r in rows] == [1, 2]
+    assert all(r["sum_pss_kb"] > 8 * 1024 for r in rows)
+    assert rows[0]["ups_min"] is not None
+    assert rows[0]["ups_min"] > 30
     inst = list(csv.DictReader((outdir / "per-instance.csv").open()))
-    assert len(inst) == 3 and inst[0]["id"] == "s000"
+    assert len(inst) == 3
+    assert inst[0]["id"] == "s000"
     events = [json.loads(line) for line in (outdir / "events.jsonl").read_text().splitlines()]
     kinds = [e["event"] for e in events]
-    assert kinds[0] == "begin" and kinds[-1] == "end" and kinds.count("ready") == 2
+    assert kinds[0] == "begin"
+    assert kinds[-1] == "end"
+    assert kinds.count("ready") == 2
     base = json.loads((outdir / "baseline.json").read_text())["mem_available_kb"]
-    assert base > 0 and {r["baseline_available_kb"] for r in rows} == {base}
+    assert base > 0
+    assert {r["baseline_available_kb"] for r in rows} == {base}
     assert "ramp-complete" in capsys.readouterr().out
 
 
 def test_refuses_without_a_memory_cgroup(outdir, monkeypatch, capsys):
     monkeypatch.setattr(ramp, "cgroup_limits", lambda *a, **k: {"memory.max": "max"})
     code = ramp.main(["--mode", "selftest", "--out", str(outdir)])
-    assert code == 2 and "refusing" in capsys.readouterr().out
+    assert code == 2
+    assert "refusing" in capsys.readouterr().out
     assert not (outdir / "summary.json").exists()
 
 
@@ -176,7 +188,8 @@ def test_fakebot_runs_and_exits_on_its_own(capsys):
 
     assert fakebot.main(["--mb", "1", "--seconds", "0.3"]) == 0
     lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
-    assert lines[0]["event"] == "ready" and lines[-1]["event"] == "exit"
+    assert lines[0]["event"] == "ready"
+    assert lines[-1]["event"] == "exit"
     assert any(x["event"] == "tick" for x in lines)
 
 
@@ -206,16 +219,21 @@ def test_prepare_mode_builds_each_modes_argv(monkeypatch, tmp_path):
     monkeypatch.setattr(ns, "PristineServer", FakeServer)
     closers, extra = [], []
     h = ramp.prepare_mode(mode_args("headless", "--ksm"), tmp_path, closers, extra)("h001", 1)
-    assert "live.scale.bot" in h and "headless" in h and "--ksm" in h and closers == []
+    assert "live.scale.bot" in h
+    assert "headless" in h
+    assert "--ksm" in h
+    assert closers == []
     x = ramp.prepare_mode(mode_args("x11", "--size", "800x600"), tmp_path, closers, extra)(
         "x001", 1
     )
-    assert (
-        "live.scale.xbot" in x and "800x600" in x and x[x.index("--display") + 1].startswith(":2")
-    )
+    assert "live.scale.xbot" in x
+    assert "800x600" in x
+    assert x[x.index("--display") + 1].startswith(":2")
     c = ramp.prepare_mode(mode_args("shared"), tmp_path, closers, extra)("s001", 1)
-    assert "client" in c and FakeServer.started[0][0] == "shared"
-    assert len(closers) == 1 and extra[0].pid == __import__("os").getpid()
+    assert "client" in c
+    assert FakeServer.started[0][0] == "shared"
+    assert len(closers) == 1
+    assert extra[0].pid == __import__("os").getpid()
     closers[0]()
     assert FakeServer.started[-1] == "stopped"
 

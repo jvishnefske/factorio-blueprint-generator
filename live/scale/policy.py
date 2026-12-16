@@ -134,6 +134,91 @@ def estimate_new_pss(insts: list[Inst], cfg: Config) -> int:
     return round(sum(seen) / len(seen)) if seen else cfg.est_new_pss_kb
 
 
+def _timed_out_kills(closing: list[Inst], now: float, cfg: Config) -> list[Action]:
+    return [
+        Kill(i.id, "close-timeout")
+        for i in closing
+        if i.closing_since is not None and now - i.closing_since >= cfg.kill_after_s
+    ]
+
+
+def _apply_pss_cap(live: list[Inst], cfg: Config) -> tuple[list[Action], list[Inst]]:
+    if cfg.pss_cap_kb is None:
+        return [], live
+    caps: list[Action] = [
+        Close(i.id, "pss-cap")
+        for i in sorted(live, key=lambda x: -x.started)
+        if i.pss_kb > cfg.pss_cap_kb
+    ]
+    capped = {a.id for a in caps if isinstance(a, Close)}
+    return caps, [i for i in live if i.id not in capped]
+
+
+def _is_spaced(last: float | None, now: float, interval_s: float) -> bool:
+    return last is None or now - last >= interval_s
+
+
+def _has_close(actions: list[Action]) -> bool:
+    return any(isinstance(a, Close) for a in actions)
+
+
+def _decide_pressure(
+    now: float,
+    mem: Memory,
+    live: list[Inst],
+    closing: list[Inst],
+    actions: list[Action],
+    cfg: Config,
+    st: State,
+    *,
+    ram_low: bool,
+    swap_grown: bool,
+) -> Decision:
+    notes: list[str] = []
+    st = replace(st, shedding=True, tripped=True)
+    spaced = _is_spaced(st.last_close, now, cfg.close_interval_s)
+    pending_return = sum(i.pss_kb for i in closing)
+    effective_low = mem.avail_kb + pending_return < cfg.close_floor_kb
+    # ram_low is judged on what the pending closes will return; swap has no such credit
+    still_needed = effective_low or (swap_grown and not closing)
+    if live and spaced and still_needed and not _has_close(actions):
+        v = pick_victim(live, cfg.victim)
+        reason = "guard-swap" if swap_grown and not ram_low else "guard-ram"
+        actions.append(Close(v.id, reason))
+        st = replace(st, last_close=now)
+        notes.append(f"avail={mem.avail_kb} swap_grown={swap_grown}")
+    return Decision(tuple(actions), st, tuple(notes))
+
+
+def _decide_add(
+    now: float,
+    mem: Memory,
+    live: list[Inst],
+    closing: list[Inst],
+    target: int,
+    actions: list[Action],
+    cfg: Config,
+    st: State,
+) -> Decision:
+    notes: list[str] = []
+    wants_more = len(live) < min(target, cfg.max_instances)
+    blocked_by_trip = st.tripped and not cfg.retry_after_trip
+    closing_now = bool(closing) or _has_close(actions)
+    if not (wants_more and not st.shedding and not blocked_by_trip and not closing_now):
+        return Decision(tuple(actions), replace(st, blocked=False), tuple(notes))
+
+    projected = mem.avail_kb - estimate_new_pss(live, cfg)
+    if projected < cfg.add_floor_kb:
+        notes.append(f"add-blocked: projected={projected} < floor")
+        return Decision(tuple(actions), replace(st, blocked=True), tuple(notes))
+
+    starting = sum(1 for i in live if i.state == STARTING)
+    if starting < cfg.max_starting and _is_spaced(st.last_add, now, cfg.add_interval_s):
+        actions.append(Start())
+        st = replace(st, last_add=now)
+    return Decision(tuple(actions), replace(st, blocked=False), tuple(notes))
+
+
 def decide(
     now: float,
     mem: Memory,
@@ -143,71 +228,35 @@ def decide(
     state: State,
     stop: bool = False,
 ) -> Decision:
-    actions: list[Action] = []
-    notes: list[str] = []
     baseline = state.swap_baseline_kb if state.swap_baseline_kb is not None else mem.swap_used_kb
     st = replace(state, swap_baseline_kb=baseline)
 
     closing = [i for i in insts if i.state == CLOSING]
-    for i in closing:
-        if i.closing_since is not None and now - i.closing_since >= cfg.kill_after_s:
-            actions.append(Kill(i.id, "close-timeout"))
+    actions = _timed_out_kills(closing, now, cfg)
     live = [i for i in insts if i.state != CLOSING]
-    pending_return = sum(i.pss_kb for i in closing)
 
     if stop:
-        for i in sorted(live, key=lambda x: -x.started):
-            actions.append(Close(i.id, "stop-file"))
+        actions.extend(Close(i.id, "stop-file") for i in sorted(live, key=lambda x: -x.started))
         return Decision(tuple(actions), replace(st, last_close=now if live else st.last_close))
 
-    if cfg.pss_cap_kb is not None:
-        for i in sorted(live, key=lambda x: -x.started):
-            if i.pss_kb > cfg.pss_cap_kb:
-                actions.append(Close(i.id, "pss-cap"))
-        capped = {a.id for a in actions if isinstance(a, Close)}
-        live = [i for i in live if i.id not in capped]
+    cap_actions, live = _apply_pss_cap(live, cfg)
+    actions.extend(cap_actions)
 
     swap_grown = mem.swap_used_kb - baseline >= cfg.swap_growth_kb
     ram_low = mem.avail_kb < cfg.close_floor_kb
-    effective_low = mem.avail_kb + pending_return < cfg.close_floor_kb
-    pressure = ram_low or swap_grown
-    if pressure:
-        st = replace(st, shedding=True, tripped=True)
-        spaced = st.last_close is None or now - st.last_close >= cfg.close_interval_s
-        # ram_low is judged on what the pending closes will return; swap has no such credit
-        still_needed = effective_low or (swap_grown and not closing)
-        if live and spaced and still_needed and not any(isinstance(a, Close) for a in actions):
-            v = pick_victim(live, cfg.victim)
-            reason = "guard-swap" if swap_grown and not ram_low else "guard-ram"
-            actions.append(Close(v.id, reason))
-            st = replace(st, last_close=now)
-            notes.append(f"avail={mem.avail_kb} swap_grown={swap_grown}")
-        return Decision(tuple(actions), st, tuple(notes))
+    if ram_low or swap_grown:
+        return _decide_pressure(
+            now, mem, live, closing, actions, cfg, st, ram_low=ram_low, swap_grown=swap_grown
+        )
 
     if st.shedding and mem.avail_kb >= cfg.add_floor_kb + cfg.resume_margin_kb and not closing:
         st = replace(st, shedding=False)
 
-    surplus = len(live) - target
-    if surplus > 0 and not any(isinstance(a, Close) for a in actions):
-        spaced = st.last_close is None or now - st.last_close >= cfg.close_interval_s
-        if spaced:
+    if len(live) > target and not _has_close(actions):
+        if _is_spaced(st.last_close, now, cfg.close_interval_s):
             v = pick_victim(live, cfg.victim)
             actions.append(Close(v.id, "target-reduced"))
             st = replace(st, last_close=now)
-        return Decision(tuple(actions), st, tuple(notes))
+        return Decision(tuple(actions), st)
 
-    wants_more = len(live) < min(target, cfg.max_instances)
-    starting = sum(1 for i in live if i.state == STARTING)
-    blocked_by_trip = st.tripped and not cfg.retry_after_trip
-    closing_now = closing or any(isinstance(a, Close) for a in actions)
-    blocked = False
-    if wants_more and not st.shedding and not blocked_by_trip and not closing_now:
-        spaced = st.last_add is None or now - st.last_add >= cfg.add_interval_s
-        projected = mem.avail_kb - estimate_new_pss(live, cfg)
-        blocked = projected < cfg.add_floor_kb
-        if blocked:
-            notes.append(f"add-blocked: projected={projected} < floor")
-        elif starting < cfg.max_starting and spaced:
-            actions.append(Start())
-            st = replace(st, last_add=now)
-    return Decision(tuple(actions), replace(st, blocked=blocked), tuple(notes))
+    return _decide_add(now, mem, live, closing, target, actions, cfg, st)

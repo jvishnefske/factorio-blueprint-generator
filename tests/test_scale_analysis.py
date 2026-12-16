@@ -100,7 +100,8 @@ def test_csv_integral_float_in_int_column(tmp_path):
     path = tmp_path / "f.csv"
     an.write_rows(path, [{"mode": "x", "n": 3.0, "sum_pss_kb": 12.0}])
     (row,) = an.read_rows(path)
-    assert row["n"] == 3 and isinstance(row["n"], int)
+    assert row["n"] == 3
+    assert isinstance(row["n"], int)
     assert row["sum_pss_kb"] == 12
 
 
@@ -262,9 +263,13 @@ def test_markdown_table_missing_values():
     )
     # single step: no marginal cost, no ups, no sharing factor (system delta is 0)
     assert solo[:3] == ["solo", "1", "1"]
-    assert solo[5] == "-" and solo[6] == "-" and solo[9] == "-"
-    assert solo[3] == "1500.0" and solo[4] == "900.0"
+    assert solo[5] == "-"
+    assert solo[6] == "-"
+    assert solo[9] == "-"
+    assert solo[3] == "1500.0"
+    assert solo[4] == "900.0"
     # n = 0: no per-instance figures
     assert base[:3] == ["base", "0", "0"]
-    assert base[3] == "-" and base[4] == "-"
+    assert base[3] == "-"
+    assert base[4] == "-"
     assert none == ["none", "0", "0", "-", "-", "-", "-", "-", "-", "-"]

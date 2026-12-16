@@ -50,9 +50,11 @@ def test_real_prctl_returns_the_libc_result():
 
 def test_parse_args_with_and_without_the_separator():
     a = ksmwrap.parse_args(["--require", "--", "echo", "hi"])
-    assert a.require and a.cmd == ["echo", "hi"]
+    assert a.require
+    assert a.cmd == ["echo", "hi"]
     b = ksmwrap.parse_args(["echo", "hi"])
-    assert not b.require and b.cmd == ["echo", "hi"]
+    assert not b.require
+    assert b.cmd == ["echo", "hi"]
 
 
 def test_parse_args_needs_a_command():
@@ -80,19 +82,22 @@ def test_main_execs_after_a_good_prctl():
 
 def test_main_continues_when_the_prctl_is_refused():
     rc, execs, err = run_main(["--", "true"], fake_prctl(-1, 22))
-    assert rc == 0 and execs == [("true", ["true"])]
+    assert rc == 0
+    assert execs == [("true", ["true"])]
     assert json.loads(err)["ksm_prctl"] == "errno 22: Invalid argument"
 
 
 def test_main_require_stops_when_refused():
     rc, execs, err = run_main(["--require", "--", "true"], fake_prctl(-1, 22))
-    assert rc == ksmwrap.EXIT_REFUSED and execs == []
+    assert rc == ksmwrap.EXIT_REFUSED
+    assert execs == []
     assert "errno 22" in err
 
 
 def test_main_require_runs_when_ok():
     rc, execs, _ = run_main(["--require", "--", "true"], fake_prctl(0))
-    assert rc == 0 and execs == [("true", ["true"])]
+    assert rc == 0
+    assert execs == [("true", ["true"])]
 
 
 def test_main_reports_a_missing_command():
@@ -110,13 +115,16 @@ def test_main_reads_sys_argv_by_default(monkeypatch):
     rc = ksmwrap.main(
         prctl=fake_prctl(0), execvp=lambda f, a: execs.append((f, a)), err=io.StringIO()
     )
-    assert rc == 0 and execs == [("true", ["true"])]
+    assert rc == 0
+    assert execs == [("true", ["true"])]
 
 
 def test_ksm_prefix_names_this_script_and_the_interpreter():
     prefix = ksmwrap.ksm_prefix()
-    assert prefix[0] == sys.executable and prefix[-1] == "--"
-    assert Path(prefix[-2]).name == "ksmwrap.py" and Path(prefix[-2]).exists()
+    assert prefix[0] == sys.executable
+    assert prefix[-1] == "--"
+    assert Path(prefix[-2]).name == "ksmwrap.py"
+    assert Path(prefix[-2]).exists()
 
 
 def test_real_execvp_runs_the_command_and_reports_the_prctl():

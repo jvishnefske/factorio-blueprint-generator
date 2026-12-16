@@ -327,7 +327,7 @@ class Orchestrator:
         sample_pss = now - self._last_pss >= self.ramp.pss_interval_s
         if sample_pss:
             self._last_pss = now
-        for inst in list(self.instances.values()):
+        for inst in tuple(self.instances.values()):
             self._discover(inst)
             if sample_pss:
                 inst.samples = self._sample_pss(inst)
@@ -548,7 +548,7 @@ class Orchestrator:
         while self.instances and self.clock() - t0 < self.ramp.drain_timeout_s:
             self.tick()
             self.sleep(self.ramp.tick_s)
-        for inst in list(self.instances.values()):
+        for inst in self.instances.values():
             self._kill(inst, "drain-timeout")
         self.instances.clear()
 

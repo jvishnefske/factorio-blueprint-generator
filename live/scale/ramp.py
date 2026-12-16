@@ -34,6 +34,8 @@ from live.scale.policy import GB_KB, Config
 from live.scale.rows import INSTANCE_FIELDS, instance_row, step_row
 
 DEFAULT_STEPS = "1,2,4,8,12,16,20,24,28,30,32,36,40,44,48,56,64"
+PROC_ROOT = "/proc"
+MEMORY_MAX = "memory.max"
 
 
 def parse_steps(text: str) -> tuple[int, ...]:
@@ -43,7 +45,7 @@ def parse_steps(text: str) -> tuple[int, ...]:
     return steps
 
 
-def cgroup_limits(proc_root: str = "/proc", cg_root: str = "/sys/fs/cgroup") -> dict[str, str]:
+def cgroup_limits(proc_root: str = PROC_ROOT, cg_root: str = "/sys/fs/cgroup") -> dict[str, str]:
     """memory.max, memory.swap.max and pids.max of this process's cgroup ('max' = no limit)."""
     out: dict[str, str] = {}
     try:
@@ -51,7 +53,7 @@ def cgroup_limits(proc_root: str = "/proc", cg_root: str = "/sys/fs/cgroup") -> 
     except (OSError, IndexError):
         return out
     rel = line.split(":", 2)[-1].lstrip("/")
-    for name in ("memory.max", "memory.swap.max", "pids.max"):
+    for name in (MEMORY_MAX, "memory.swap.max", "pids.max"):
         try:
             out[name] = Path(cg_root, rel, name).read_text().strip()
         except OSError:
@@ -59,12 +61,12 @@ def cgroup_limits(proc_root: str = "/proc", cg_root: str = "/sys/fs/cgroup") -> 
     return out
 
 
-def cgroup_headroom(proc_root: str = "/proc", cg_root: str = "/sys/fs/cgroup") -> int | None:
+def cgroup_headroom(proc_root: str = PROC_ROOT, cg_root: str = "/sys/fs/cgroup") -> int | None:
     """kB left under this scope's memory.max (None when it has no limit or cannot be read)."""
     try:
         line = Path(proc_root, "self", "cgroup").read_text().strip().splitlines()[0]
         rel = line.split(":", 2)[-1].lstrip("/")
-        limit = Path(cg_root, rel, "memory.max").read_text().strip()
+        limit = Path(cg_root, rel, MEMORY_MAX).read_text().strip()
         current = Path(cg_root, rel, "memory.current").read_text().strip()
         return (int(limit) - int(current)) // 1024
     except (OSError, IndexError, ValueError):
@@ -72,7 +74,7 @@ def cgroup_headroom(proc_root: str = "/proc", cg_root: str = "/sys/fs/cgroup") -
 
 
 def memory_capped(limits: dict[str, str]) -> bool:
-    return limits.get("memory.max", "max") not in ("max", "")
+    return limits.get(MEMORY_MAX, "max") not in ("max", "")
 
 
 def read_text(path: str) -> str | None:
@@ -83,7 +85,7 @@ def read_text(path: str) -> str | None:
 
 
 def baseline_facts(
-    sys_: procstat.SysSample, proc_root: str = "/proc", sys_root: str = "/sys"
+    sys_: procstat.SysSample, proc_root: str = PROC_ROOT, sys_root: str = "/sys"
 ) -> dict[str, Any]:
     """Everything worth knowing about the machine before the first instance starts."""
     return {

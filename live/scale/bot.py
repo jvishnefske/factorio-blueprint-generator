@@ -47,7 +47,8 @@ def log_err(*parts) -> None:
 
 
 def new_client(host: str, port: int, name: str) -> NetClient:
-    client = NetClient((host, port), name, log=log_err)
+    addr = L.local_address(host)
+    client = NetClient((addr, int(port)), name, log=log_err)
     client.join()
     client.start_background()
     return client

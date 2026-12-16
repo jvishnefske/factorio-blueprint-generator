@@ -44,18 +44,27 @@ EXCLUDE_LIMIT = 50
 # -- JSON event lines -------------------------------------------------------------
 
 
-def local_address(text: str) -> str:
-    """`text` as a loopback or private-network IP address, else an argparse error.
+_IPV4_RE = re.compile(r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})")
 
-    The bot is pointed at a game server on this machine or its LAN, never at an arbitrary host.
+
+def local_address(text: str) -> str:
+    """`text` as a loopback or private-network IPv4 address, else an argparse error.
+
+    The bot is pointed at a game server on this machine or its LAN (IPv4, matching
+    `NetClient`'s AF_INET socket), never at an arbitrary host. Rebuilt from its
+    integer octets so no raw CLI string reaches ``socket.connect``.
     """
+    m = _IPV4_RE.fullmatch(text)
+    if m is None:
+        raise argparse.ArgumentTypeError(f"not an IPv4 address: {text!r}")
     try:
-        ip = ipaddress.ip_address(text)
+        ip = ipaddress.IPv4Address(text)
     except ValueError:
-        raise argparse.ArgumentTypeError(f"not an IP address: {text!r}") from None
-    if not (ip.is_loopback or ip.is_private):
+        raise argparse.ArgumentTypeError(f"not an IPv4 address: {text!r}") from None
+    is_local = ip.is_loopback or (ip.is_private and not ip.is_link_local and not ip.is_unspecified)
+    if not is_local:
         raise argparse.ArgumentTypeError(f"{text!r} is not a loopback or private address")
-    return str(ip)
+    return f"{int(m.group(1))}.{int(m.group(2))}.{int(m.group(3))}.{int(m.group(4))}"
 
 
 def emit(event: dict, out=None) -> None:
@@ -256,6 +265,39 @@ def walk_leg(
         act(stop, ())
 
 
+def _run_attempt(
+    attempt: Callable[[list[tuple[float, float]]], dict],
+    exclude: list[tuple[float, float]],
+    state: dict,
+) -> dict | None:
+    try:
+        return attempt(exclude)
+    except Stopped:
+        return None
+    except Exception as e:
+        state["errors"] += 1
+        state["last_error"] = f"{type(e).__name__}: {e}"
+        return {"ok": False}
+
+
+def _walk_fallback(
+    leg: Callable[[tuple[float, float]], Stop | None],
+    vector: tuple[float, float],
+    pause: Callable[[float], Stop | None],
+    state: dict,
+    retry_s: float,
+) -> bool:
+    """Walk one fallback leg; return True when the loop should stop."""
+    try:
+        return leg(vector) is not None
+    except Stopped:
+        return True
+    except Exception as e:
+        state["errors"] += 1
+        state["last_error"] = f"{type(e).__name__}: {e}"
+        return pause(retry_s) is not None
+
+
 def tree_loop(
     attempt: Callable[[list[tuple[float, float]]], dict],
     leg: Callable[[tuple[float, float]], Stop | None],
@@ -275,14 +317,9 @@ def tree_loop(
     legs = square_legs()
     state.update(attempts=0, trees=0, errors=0, wood=state.get("wood"))
     while not stopped():
-        try:
-            res = attempt(exclude)
-        except Stopped:
+        res = _run_attempt(attempt, exclude, state)
+        if res is None:
             return
-        except Exception as e:
-            state["errors"] += 1
-            state["last_error"] = f"{type(e).__name__}: {e}"
-            res = {"ok": False}
         state["attempts"] += 1
         wood = res.get("wood")
         if wood:
@@ -300,16 +337,8 @@ def tree_loop(
             continue
         # no tree in reach (or no character yet): walk a square leg and look again
         exclude.clear()
-        try:
-            if leg(next(legs)[1]) is not None:
-                return
-        except Stopped:
+        if _walk_fallback(leg, next(legs)[1], pause, state, retry_s):
             return
-        except Exception as e:
-            state["errors"] += 1
-            state["last_error"] = f"{type(e).__name__}: {e}"
-            if pause(retry_s) is not None:
-                return
 
 
 # -- the GUI bot's cycle -----------------------------------------------------------
@@ -454,6 +483,7 @@ def parse_bot_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--seconds", type=float, default=0.0, help="run this long (0 = forever)")
     ap.add_argument("--ksm", action="store_true", help="start the server through ksmwrap")
     args = ap.parse_args(argv)
+    args.host = local_address(args.host)
     if args.mode == "client" and args.port is None:
         ap.error("--mode client needs --port")
     if args.mode == "headless" and args.root is None:

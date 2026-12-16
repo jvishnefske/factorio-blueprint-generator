@@ -181,15 +181,19 @@ def test_ramp_completes_records_steps_and_drains():
     launcher = FakeLauncher(w)
     orch, steps = make(w, launcher)
     summary = orch.run()
-    assert summary["done"] == "ramp-complete" and not summary["tripped"]
+    assert summary["done"] == "ramp-complete"
+    assert not summary["tripped"]
     assert [s["n"] for s in steps] == [1, 2, 3]
     assert [s["note"] for s in steps] == ["steady"] * 3
     rec = steps[-1]
     assert rec["sys"].mem_available_kb == w.avail_kb() or rec["sys"].mem_available_kb > 0
-    assert len(rec["instances"]) == 3 and rec["instances"][0]["ups"] == 60.0
+    assert len(rec["instances"]) == 3
+    assert rec["instances"][0]["ups"] == 60.0
     assert len(rec["instances"][0]["procs"]) == 2  # leader + server child
-    assert orch.instances == {} and not any(w.alive(p) for p in w.procs)
-    assert kinds(orch).count("ready") == 3 and kinds(orch).count("closed") == 3
+    assert orch.instances == {}
+    assert not any(w.alive(p) for p in w.procs)
+    assert kinds(orch).count("ready") == 3
+    assert kinds(orch).count("closed") == 3
     assert launcher.started == ["i000", "i001", "i002"]
 
 
@@ -200,15 +204,18 @@ def test_closed_event_carries_cost_of_closing():
     (closed,) = [e for e in orch.events.events if e["event"] == "closed"]
     assert closed["reason"] == "stop-file"
     assert 2.0 <= closed["close_s"] <= 4.0
-    assert closed["returned_kb"] > 0 and closed["killed"] is False
+    assert closed["returned_kb"] > 0
+    assert closed["killed"] is False
 
 
 def test_ramp_ends_at_the_add_floor_without_closing_anything():
     w = World(base_used_kb=46 * GB_KB)  # 18 GB free; each instance 2 GB; floor 14
     orch, steps = make(w, FakeLauncher(w, pss=2 * GB_KB), steps=(2, 4, 8, 16))
     summary = orch.run()
-    assert summary["done"] == "add-floor" and not summary["tripped"]
-    assert steps[-1]["note"] == "add-floor" and steps[-1]["n"] == 2
+    assert summary["done"] == "add-floor"
+    assert not summary["tripped"]
+    assert steps[-1]["note"] == "add-floor"
+    assert steps[-1]["n"] == 2
     assert "close" in kinds(orch)  # only the final drain closes
     assert {e["reason"] for e in orch.events.events if e["event"] == "close"} == {
         "stop-file"
@@ -228,9 +235,11 @@ def test_another_job_eating_memory_trips_the_guard():
 
     orch.sleep = sleeper
     summary = orch.run()
-    assert summary["done"] == "guard" and summary["tripped"]
+    assert summary["done"] == "guard"
+    assert summary["tripped"]
     trips = [e for e in orch.events.events if e["event"] == "guard-trip"]
-    assert len(trips) == 1 and trips[0]["avail_kb"] < 10 * GB_KB
+    assert len(trips) == 1
+    assert trips[0]["avail_kb"] < 10 * GB_KB
     closes = [e for e in orch.events.events if e["event"] == "close" and e["reason"] == "guard-ram"]
     assert [c["id"] for c in closes] == sorted(
         (c["id"] for c in closes), reverse=True
@@ -246,10 +255,12 @@ def test_term_ignored_escalates_to_kill():
     orch, _ = make(w, FakeLauncher(w, obeys_term=False), steps=(1,))
     orch.run()
     ev = [e for e in orch.events.events if e["event"] == "kill"]
-    assert ev and ev[0]["reason"] in ("close-timeout", "drain-timeout")
+    assert ev
+    assert ev[0]["reason"] in ("close-timeout", "drain-timeout")
     (closed,) = [e for e in orch.events.events if e["event"] == "closed"]
     assert closed["killed"] is True
-    assert ev[0]["pids"] and all((pid, signal.SIGKILL) in w.sent for pid in ev[0]["pids"])
+    assert ev[0]["pids"]
+    assert all((pid, signal.SIGKILL) in w.sent for pid in ev[0]["pids"])
 
 
 def test_recycled_pid_is_never_signalled():
@@ -313,7 +324,8 @@ def test_repeated_start_failures_end_the_ramp_with_the_hint():
     summary = orch.run()
     assert summary["done"] == "start-failures"
     failed = [e for e in orch.events.events if e["event"] == "start-failed"]
-    assert len(failed) == 3 and "boom" in failed[0]["hint"]
+    assert len(failed) == 3
+    assert "boom" in failed[0]["hint"]
 
 
 def test_os_error_on_launch_counts_as_start_failure():
@@ -465,7 +477,9 @@ def test_handle_without_log_or_partial_lines(tmp_path):
     proc = subprocess.Popen([sys.executable, "-c", "pass"])
     proc.wait()
     h = SubprocessHandle(proc, tmp_path / "missing.jsonl")
-    assert h.ready() is False and h.ups() is None and h.hint() == ""
+    assert h.ready() is False
+    assert h.ups() is None
+    assert h.hint() == ""
     path = tmp_path / "partial.jsonl"
     path.write_bytes(b'{"event":"ready","pids":{"a":')
     h2 = SubprocessHandle(proc, path)
@@ -474,7 +488,8 @@ def test_handle_without_log_or_partial_lines(tmp_path):
         fh.write(
             b'7}}\n{"event":"tick","wall":1,"autosaves":1}\n{"event":"tick","wall":61,"autosaves":2}\n'
         )
-    assert h2.ready() is True and h2.reported_pids() == {"a": 7}
+    assert h2.ready() is True
+    assert h2.reported_pids() == {"a": 7}
     assert h2.ups() == pytest.approx(3600 / 60)
     path.write_bytes(path.read_bytes() + b'[1,2]\n{"event":"tick","wall":62}\n')
     assert h2.ups() == pytest.approx(60.0)
@@ -494,9 +509,11 @@ def test_launcher_gets_session_and_log_files(tmp_path):
     )
     h = launcher.start("i007", 7)
     h.proc.wait()
-    assert seen["argv"] == ["x", "i007", "7"] and seen["start_new_session"] is True
+    assert seen["argv"] == ["x", "i007", "7"]
+    assert seen["start_new_session"] is True
     assert seen["env"] == {"A": "1"}
-    assert (tmp_path / "i007.jsonl").exists() and (tmp_path / "i007.err").exists()
+    assert (tmp_path / "i007.jsonl").exists()
+    assert (tmp_path / "i007.err").exists()
 
 
 def test_real_ops_send_reaches_a_real_child():
@@ -552,7 +569,8 @@ def test_on_tick_sees_fresh_samples():
     for _ in range(5):
         orch.tick()
         w.advance(1.0)
-    assert seen[0] == [0] and seen[-1] == [2]
+    assert seen[0] == [0]
+    assert seen[-1] == [2]
 
 
 def test_probe_close_times_one_close_alone_before_the_drain():
@@ -561,8 +579,10 @@ def test_probe_close_times_one_close_alone_before_the_drain():
     orch.ramp = RampConfig(steps=(2,), settle_s=5.0, tick_s=1.0, probe_close=True)
     orch.run()
     closed = [e for e in orch.events.events if e["event"] == "closed"]
-    assert closed[0]["reason"] == "probe" and closed[0]["id"] == "i001"
-    assert closed[0]["returned_kb"] > 0 and closed[0]["close_s"] >= 2.0
+    assert closed[0]["reason"] == "probe"
+    assert closed[0]["id"] == "i001"
+    assert closed[0]["returned_kb"] > 0
+    assert closed[0]["close_s"] >= 2.0
     assert [e["reason"] for e in closed[1:]] == ["stop-file"]
 
 
