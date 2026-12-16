@@ -212,11 +212,13 @@ better than the previous epoch's net; full numbers in the ledger):
 | aux L3_next_entities | 0.24 / 0.35 / 0.34 | 0.25 / 0.25 / 0.36 | 0.25 / 0.25 / 0.36 | 0.24 / 0.24 / 0.36 |
 | aux L5_step_ticks | 1.00 / 1.13 / 1.13 | 1.04 / 1.04 / 1.18 | 0.96 / 0.99 / 1.14 | 0.90 / 0.90 / 1.11 |
 
-The net improved on the held-out seeds from epoch to epoch for every head that was trained
-(`improved_vs_prev` is true for all heads of epochs 2-6 and 8 except three ties of < 0.5 %: epoch 3
-L3_next_entities, epoch 7 policy +2.8 %, epoch 8 L5_step_ticks), and beat the constant predictor on
-every head except the L5_wall_ratio head in epochs 4-5 (a head that was in the training mix and
-did not generalise: 2.50 vs 2.49).
+Checked against the ledger flags (`improved_vs_prev`, `beats_const`, held-out rows): in epochs 2-8
+every trained head beat the previous epoch's net and the constant predictor on the held-out
+seeds, with three exceptions: epoch 4's L5_wall_ratio head did not beat the constant (2.500 vs
+2.493, it did improve on the previous net), epoch 6's value head was no better than the previous
+net (0.062 vs 0.061), and epoch 7's policy was slightly worse than before (0.108 vs 0.105, still
+far under the constant 3.49). Most epoch-to-epoch gains after epoch 3 are small (1-10 %): the
+large steps are epoch 2 (value, power, entities) and epoch 3 (policy, L1_action).
 
 ### What signal was found, and what was null
 
@@ -237,8 +239,8 @@ Measured on the 6 held-out seeds (seed-block bootstrap, step-index and shuffled 
   episodes (end = the moment of failure) make the end time seed-dependent, and the probe
   overfits to the training seeds.
 * **NULL in every epoch:** L2_to_next_milestone, L2_success (the compiler plan reached M3 in
-  almost every episode; the label is nearly constant), L4_step_recovered (2.7 % positives; the
-  probe never beats the constant).
+  almost every episode; the label is nearly constant), L4_step_recovered (rare positives: the
+  constant's log-loss is 0.027; the probe never beats it).
 * **Epoch 1 is INSUFFICIENT, not a measured null:** one training seed cannot be split by seed
   for the probe's validation, so the test refuses to rule (and the epoch changes no weights).
 
