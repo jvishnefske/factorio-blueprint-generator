@@ -594,3 +594,44 @@ def test_insert_counts_what_moved_once_the_stacks_settle(backend, world):
     world.read_inventory = settling
     detail = backend.do_insert(step("insert", x=3.0, y=0.0, item="coal", count=7))
     assert "moved 7/7x coal" in detail and noisy["left"] == 0
+
+
+def boiler(world, fuel, x=10.0, y=0.0):
+    world.entities.append(EntityView(0, "Boiler", "boiler", x, y, 0, None, {}, dict(fuel)))
+
+
+def test_a_dry_boiler_is_fuelled_with_coal_in_hand(backend, world):
+    boiler(world, {})
+    assert backend.power_guard() == 1
+    assert backend.power_topups == 1
+    assert world.entities[0].contents == {"coal": 7}  # the stack the fake character held
+    assert world.inv.get("coal", 0) == 0
+
+
+def test_a_boiler_with_fuel_or_no_coal_in_hand_is_left_alone(backend, world):
+    boiler(world, {"coal": 12})
+    assert backend.power_guard() == 0 and backend.power_topups == 0
+    world.entities[0].fuel = {}
+    world.inv["coal"] = 2  # not worth a trip
+    assert backend.power_guard() == 0
+    assert not [n for n, _ in world.sent if n == "FastEntityTransfer"]
+
+
+def test_the_guard_runs_before_steps_at_most_once_a_minute_and_after_a_failed_attempt(
+    backend, world
+):
+    boiler(world, {})
+    backend.prepare(step("wait"))
+    assert backend.power_topups == 1
+    boiler(world, {}, x=14.0)
+    world.inv["coal"] = 9
+    backend.prepare(step("wait"))  # within the minute: not looked at again
+    assert backend.power_topups == 1
+    backend.recover(step("wait"), 2)  # a timed-out wait looks at once
+    assert backend.power_topups == 2
+
+
+def test_a_failing_top_up_does_not_fail_the_step(backend, world):
+    boiler(world, {})
+    world.read_inventory = lambda: (_ for _ in ()).throw(OSError("torn"))
+    assert backend.power_guard() == 0  # logged, not raised
