@@ -14,6 +14,7 @@ from pathlib import Path
 
 from az import executor, guide, macro, sites, world
 from az.world import COMPILER_M3_S as COMPILER_S
+from factorio_bot.safepath import SCRATCH_ROOT, confined
 
 
 def macro_time(plan: sites.SitePlan, actions: list[int]) -> float | None:
@@ -50,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
     if src is None:
         ap.error("give a run directory or --plan")
     site_plan = sites.plan_sites(world.real_map(True))
-    found = json.loads(Path(src).read_text())
+    found = json.loads(confined(src, SCRATCH_ROOT).read_text())
     report = {
         "compiler_mission_s": COMPILER_S,
         "reference": judge(site_plan, guide.reference_actions()),
@@ -59,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     print(json.dumps(report, indent=1))
     if args.out:
-        args.out.write_text(json.dumps(report, indent=1))
+        confined(args.out, SCRATCH_ROOT).write_text(json.dumps(report, indent=1))
     return 0 if report["found"]["verified"] else 1
 
 

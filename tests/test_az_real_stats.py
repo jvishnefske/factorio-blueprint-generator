@@ -56,9 +56,9 @@ def test_sign_flip_monte_carlo_agrees_with_the_obvious_cases():
     none = stats.sign_flip_p([(-1.0) ** i * (1 + i * 0.01) for i in range(20)], seed=1)
     assert none > 0.3
     # seeded: same answer twice
-    assert stats.sign_flip_p([1.0] * 10 + [-0.5] * 10, seed=3) == stats.sign_flip_p(
-        [1.0] * 10 + [-0.5] * 10, seed=3
-    )
+    data = [1.0] * 10 + [-0.5] * 10
+    first, again = stats.sign_flip_p(data, seed=3), stats.sign_flip_p(list(data), seed=3)
+    assert first == again
 
 
 def test_sign_flip_rejects_bad_input():

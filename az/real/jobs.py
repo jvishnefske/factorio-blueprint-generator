@@ -110,7 +110,7 @@ def episode_job(spec: Spec, root: Path, lan_root: Path, python: str | None = Non
         raise ValueError(f"unknown agent {spec.agent!r}")
     if spec.shard:
         argv += ["--shard-dir", str(Path(root) / "replay")]
-    if spec.time_scale != 1.0:
+    if abs(spec.time_scale - 1.0) > 1e-9:
         argv += ["--time-scale", str(spec.time_scale)]
     return pool.Job(spec.id, argv, workdir, spec.meta())
 

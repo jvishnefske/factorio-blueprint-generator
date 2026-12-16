@@ -111,6 +111,7 @@ def oracle_map(root: Path, seed: int, say) -> dict:
     fresh save (the very map the server serves), cached under the LAN root."""
     from live import netserver, oracle
 
+    root = confined(root, SCRATCH_ROOT)
     cache = root / "map" / f"map-{seed}-r{MAP_RADIUS}.json"
     if cache.exists():
         return json.loads(cache.read_text())

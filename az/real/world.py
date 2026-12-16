@@ -90,7 +90,7 @@ class RealWorld:
     def inventory(self) -> dict[str, int]:
         return dict(self._inventory())
 
-    def entity_at(self, x: float, y: float, tol: float = 0.6) -> SeenEntity | None:
+    def entity_at(self, x: float, y: float) -> SeenEntity | None:
         got = self._entities_at(x, y)
         if got is None:
             return None
