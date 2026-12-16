@@ -123,3 +123,31 @@ nix develop -c python -m az.traces.run report --root $R
 nix develop -c python -m az.traces.run check --root $R --npz $R/ckpt/epoch-08.npz
 touch $R/STOP    # finish what is running, start nothing new
 ```
+
+## 8. T0: can the LAN bot play a new seed? (measured 2026-12-15, 6 seeds, pristine, 6 concurrent)
+
+Code: this branch merged with PR #43 (lan-m5-stall @ a3a98f1: fragmented heartbeats, dead-session
+rejoin, `crc.bin`), as a throwaway local merge (not pushed). Map extraction = the oracle's read of
+a copy of the seed's fresh save (radius 300); compile = `compile_furthest(..., "M3")`.
+
+| seed | map extract | compile | steps planned | steps verified | recoveries | M1 tick | M3 tick (autosave-stamped) | result |
+|---|---|---|---|---|---|---|---|---|
+| 424242 | 3.3 s | 0.2 s | 221 | 221 | 1 | 8546 | 178045 | complete, wall 2955 s |
+| 222 | 3.4 s | 0.07 s | 227 | 227 | 0 | 7711 | 154442 | complete, wall 2561 s |
+| 11 | 3.7 s | 0.07 s | 222 | 2 | 5 | - | - | stuck at `m1-0003-craft`: the chop found no tree (see below) |
+| 3333 | 3.4 s | 0.03 s | 217 | 2 | 5 | - | - | same |
+| 44444 | 3.2 s | 0.05 s | 227 | 2 | 4 | - | - | same |
+| 555555 | 3.7 s | 0.06 s | 223 | 10 | 4 | - | - | walk `m1-0011` stopped 19.8 tiles short, four recoveries, no way round |
+
+All six compile through M3 (no seed lacked coal/ore near spawn). The three chop failures are one
+cause: the compiler aims the first chop at the tile centre of the nearest tree
+(`mine(x=-51.5, y=-17.5, tol=0.45)`), the tree stands at (-51.06, -17.81), 0.54 tiles away, so
+the executor reports "nothing to mine", the supervisor accepts the step because "the world
+already shows the result" (no tree at the aim point) with no wood gained, and the next step
+(a wooden chest, 2 wood) can never be crafted. Seed 424242 happened to have a tree within 0.45.
+`feasibility.screen_mission` reproduces this offline in under a second per seed and predicts
+all three (and passes 424242, 222 and 555555). Seeds that fail are not hidden: this branch just
+does not spend an epoch on a seed the screen rejects, and logs every rejected draw.
+
+The M3 tick is the supervisor's stamp (the first autosave read after the research finished,
+up to ~190 s late, docs/AZ-REAL.md), so it is used only as a milestone label; step ticks are exact.
