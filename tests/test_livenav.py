@@ -219,6 +219,20 @@ def test_goto_aims_at_the_nearest_free_cell_when_the_target_is_blocked():
     assert any("is blocked" in line for line in logs)
 
 
+def test_goto_asks_for_less_slack_at_an_aim_point_that_is_off_target():
+    """m5-0848 live: the target (tol 1.5) was blocked, the aim 1.37 away, the walker stopped
+    0.2 short of the aim: 1.58 from the target, a failed step. The aim's tolerance now leaves
+    room for the distance between aim and target."""
+    nav, mover, _ = make_nav(entities=[Ent("tree-01", "Tree", 8.5, 0.5, ptr=1)])
+    nav.goto(8.5, 0.5, tol=1.5)
+    gx, gy, aim_tol = mover.calls[0][:3]
+    assert math.hypot(gx - 8.5, gy - 0.5) + aim_tol <= 1.5 + 1e-9
+    assert 0.1 <= aim_tol <= 0.5
+    clear, mover2, _ = make_nav()
+    clear.goto(8.5, 0.5, tol=1.5)
+    assert mover2.calls[0][2] == 0.5  # an unblocked target keeps the old tolerance
+
+
 def test_goto_refuses_a_timed_walk_on_a_dead_tick_sensor():
     nav, mover, _ = make_nav()
     nav.precheck = lambda: False
