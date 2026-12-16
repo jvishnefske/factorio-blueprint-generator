@@ -27,6 +27,7 @@ Furthest milestone reached by a real LAN run: see the table; reports are kept un
 | r1 | M1 | 24/24 steps | 8517 | 0 | yes |
 | r15 (fresh map, seed 424242) | M3 | 221/221 steps, M1+M2+M3 | 8426 / 44502 / 177867 | 0 | yes |
 | r19..r25 (a chain of resumes, `--resume-from`, one fix between each) | M5 | **not reached**: 2210/3130 steps verified, stopped at `m5-2211-wait` (waits 30 min for 24 iron plates the unpowered line cannot make) | M3 at 177867 | 0 / 1 / 12 / 5 / 0 per run (benign: furnaces already full) | yes |
+| r26-m5 (resumed from r25-m5 with power repair, commit `fda13c8`) | M5 | **not reached**: 2210/3130 steps verified, stopped at `m5-2211-wait` (42/42 poles placed bridging 2->1 network + 25 unpowered consumers; 2 boiler top-ups burned last 26 coal; chest still held 0/24 iron plates after 4 recoveries, 9027s / 541314 ticks) | M3 (carried from r25) | 4 | yes |
 | r16 (from the M3 checkpoint of r15) | M5 | **not reached**: 591/3130 steps verified, stopped at m5-0592-wait by the operator (disk below the 8 GB floor, not a failure) | - | 1 (m5-0397, a tree already felled) | yes |
 
 The GUI bot's best ticks for comparison: 10449 / 50163 / 165931 (it ran at the same game speed).
@@ -87,6 +88,20 @@ unpowered. The plan's pole chain from the plant to the patch and the furnace col
 the compiler's layout, not the bot: nothing the executor does fixes it without placing poles the plan
 never asked for. Next step: route the poles (and then belts and fuel) in the compiler, or add an
 executor repair that bridges pole groups with the poles in hand (the character held 36).
+
+**`r26-m5` result (2026-12-15, PR #45 `fda13c8`):** Resumed from `r25-m5` (`_autosave3.zip`, 2210/3130
+verified, tick 1015203). `power_repair` worked: crafted 40 small electric poles (2 in hand) and placed
+all 42 planned poles in ~3.8 min (21:29:56–21:33:43), merging 2 pole groups into 1 network and covering
+all 25 previously unpowered consumers (`deviations.power_repairs`: 42/42 placed, `groups_after: 1`,
+`unjoined: []`). Still stopped at `m5-2211-wait` after 4 recoveries (9027.4 s wall, 541,314 game ticks,
+last tick 1,556,761, pristine):
+- After placing the last pole at `(105.5, -21.5)`, `before_wait` stayed far from `(-30.5, -40.5)`, so
+  attempt 1 timed out with `no entity within 0.6 of (-30.5, -40.5)` until recovery 1 walked back to
+  `m5-2210-walk`.
+- On recovery 1 the boiler at `(-33.0, -27.5)` was dry; `power_guard` fed 20 coal (22:00:21) and 6 coal
+  (22:18:25), exhausting inventory (`0 coal` from 22:26:26 onward). Even with power wired and 26 coal
+  burned, `wooden-chest` at `(-30.5, -40.5)` still held `iron-plate=0<24` (the furnace line has no fuel
+  and the boiler has no automated coal feed; `layout_gaps` still lists coal/ore/power routing).
 
 What cost the time, so it is not rediscovered:
 - the client's heartbeat thread shares the GIL with the bot; heavy Python work stalls it, the
