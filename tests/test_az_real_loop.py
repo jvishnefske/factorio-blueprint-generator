@@ -325,3 +325,24 @@ def test_a_stop_during_plan_screening_records_nothing(tmp_path, monkeypatch):
     lp.play = lambda specs: play([s for s in specs if not s.id.endswith("c01")])  # one missing
     assert lp.plan_round(1) == {}
     assert not (Path(lp.root) / "plans.jsonl").exists()
+
+
+def test_a_restarted_round_plays_the_picks_it_saved_and_does_not_search_again(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(loop.planner, "search_plans", lambda r, n, c: proposals())
+    lp = loop.Loop(plan_cfg(tmp_path), log=lambda m: None)
+    lp.play = stand_in_play(lp)
+    lp.bootstrap()
+    saved = json.loads(lp.plan_round(1) and (Path(lp.root) / "plans" / "round001.json").read_text())
+    assert len(saved["picks"]) == 2
+
+    def boom(*a):
+        raise AssertionError("searched again")
+
+    monkeypatch.setattr(loop.planner, "search_plans", boom)
+    (Path(lp.root) / "plans.jsonl").unlink()  # the round's record was lost, its picks were not
+    again = lp.plan_round(1)
+    assert [c["plan"] for c in again["candidates"]] == [
+        loop.planner.plan_hash(acts) for _t, acts in saved["picks"]
+    ]

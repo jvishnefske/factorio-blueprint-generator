@@ -387,16 +387,23 @@ class Loop:
         a screened winner is then confirmed in `plan_pairs` paired pristine episodes against
         the reference. Returns the round's record (also appended to ``plans.jsonl``)."""
         c = self.cfg
-        residual = self.refit_residual(f"plan{rnd:03d}")
-        game = surrogate.CorrectedGame(sites.plan_sites(world_mod.real_map(True)), residual)
-        ref_actions = guide_mod.reference_actions()
-        ref_pred = planner.predict(game, ref_actions)
-        search = planner.PlanSearch(
-            episodes=c.plan_episodes, workers=c.plan_workers, sims=c.sims, seed=c.seed + rnd
-        )
-        ranked = planner.search_plans(residual, self.state["incumbent"], search)
-        tried = set(self.state.get("tried", []))
-        picks = planner.pick_candidates(ranked, ref_pred, tried, c.plan_k, c.plan_min_gain_s)
+        rpath = self.root / "plans" / f"round{rnd:03d}.json"
+        if rpath.exists():  # a restart plays the round that was decided, not a new search
+            saved = json.loads(rpath.read_text())
+            ref_pred = saved["ref_pred"]
+            picks = [(float(t), [int(a) for a in acts]) for t, acts in saved["picks"]]
+        else:
+            residual = self.refit_residual(f"plan{rnd:03d}")
+            game = surrogate.CorrectedGame(sites.plan_sites(world_mod.real_map(True)), residual)
+            ref_pred = planner.predict(game, guide_mod.reference_actions())
+            search = planner.PlanSearch(
+                episodes=c.plan_episodes, workers=c.plan_workers, sims=c.sims, seed=c.seed + rnd
+            )
+            ranked = planner.search_plans(residual, self.state["incumbent"], search)
+            tried = set(self.state.get("tried", []))
+            picks = planner.pick_candidates(ranked, ref_pred, tried, c.plan_k, c.plan_min_gain_s)
+            rpath.parent.mkdir(parents=True, exist_ok=True)
+            rpath.write_text(json.dumps({"ref_pred": ref_pred, "picks": picks}))
         if not picks:
             rec = {"round": rnd, "ref_pred_s": ref_pred, "candidates": [], "note": "no new plan"}
             self._log_plan(rec)
