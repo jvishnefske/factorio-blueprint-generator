@@ -364,3 +364,20 @@ def test_a_stop_during_confirmation_leaves_the_round_unrecorded(tmp_path, monkey
     lp.play = stop_at_confirmation
     assert lp.plan_round(1) == {}
     assert not (Path(lp.root) / "plans.jsonl").exists()
+
+
+def test_the_control_of_a_round_is_the_best_confirmed_plan_so_far(tmp_path):
+    lp = loop.Loop(plan_cfg(tmp_path), log=lambda m: None)
+    actions, name = lp.base_plan()
+    assert name == "reference" and actions == episode.guide.reference_actions()
+    spec = lp._base_spec("c0", (("role", "ref"),))
+    assert spec.agent == "reference" and spec.plan_file is None
+    lp.state["best_plan"] = {"actions": [3, 4, 5], "hash": "abc", "round": 1}
+    actions, name = lp.base_plan()
+    assert actions == [3, 4, 5] and name == "plan abc"
+    spec = lp._base_spec("c1", (("role", "ref"),))
+    assert spec.agent == "plan" and json.loads(Path(spec.plan_file).read_text())["actions"] == [
+        3,
+        4,
+        5,
+    ]

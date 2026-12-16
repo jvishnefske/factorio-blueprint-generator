@@ -381,6 +381,23 @@ class Loop:
         path.write_text(json.dumps({"actions": [int(a) for a in actions]}))
         return str(path)
 
+    def base_plan(self) -> tuple[list[int], str]:
+        """The plan new candidates must beat: the best confirmed plan so far, else the scripted
+        reference."""
+        best = self.state.get("best_plan")
+        if best:
+            return [int(a) for a in best["actions"]], f"plan {best['hash']}"
+        return guide_mod.reference_actions(), "reference"
+
+    def _base_spec(self, sid: str, tags: tuple) -> jobs.Spec:
+        actions, name = self.base_plan()
+        speed = self.cfg.eval_game_speed
+        if name == "reference":
+            return jobs.Spec(sid, "reference", speed=speed, tags=tags)
+        return jobs.Spec(
+            sid, "plan", plan_file=self._plan_file(actions), speed=speed, shard=True, tags=tags
+        )
+
     def plan_round(self, rnd: int) -> dict:
         """One round: refit the surrogate on the pristine real traces, search plans in it,
         play the best new ones (and a reference control) for real, side by side, pristine;
@@ -395,7 +412,7 @@ class Loop:
         else:
             residual = self.refit_residual(f"plan{rnd:03d}")
             game = surrogate.CorrectedGame(sites.plan_sites(world_mod.real_map(True)), residual)
-            ref_pred = planner.predict(game, guide_mod.reference_actions())
+            ref_pred = planner.predict(game, self.base_plan()[0])
             search = planner.PlanSearch(
                 episodes=c.plan_episodes, workers=c.plan_workers, sims=c.sims, seed=c.seed + rnd
             )
@@ -409,11 +426,9 @@ class Loop:
             self._log_plan(rec)
             return rec
         specs = [
-            jobs.Spec(
+            self._base_spec(
                 f"plan{rnd:03d}-ref",
-                "reference",
-                speed=c.eval_game_speed,
-                tags=(("stage", "plan-screen"), ("round", str(rnd)), ("role", "ref")),
+                (("stage", "plan-screen"), ("round", str(rnd)), ("role", "ref")),
             )
         ]
         ids = []
@@ -491,9 +506,7 @@ class Loop:
                     tags=tags + (("role", "cand"),),
                 )
             )
-            specs.append(
-                jobs.Spec(rid, "reference", speed=c.eval_game_speed, tags=tags + (("role", "ref"),))
-            )
+            specs.append(self._base_spec(rid, tags + (("role", "ref"),)))
         self.play(specs)
         outcome = jobs.paired_outcomes(self._finals(), pairs)
         if outcome is None:
