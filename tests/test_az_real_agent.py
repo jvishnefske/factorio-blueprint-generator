@@ -209,3 +209,36 @@ def test_cli_plays_an_episode_again_after_a_transport_failure(tmp_path):
     res = json.loads((work / "result.json").read_text())
     assert rc == 0 and res["ok"] and res["attempts"] == 2
     assert "ticks never arrived" in res["infra_failures"][0]
+
+
+def test_guide_bonus_pulls_the_search_toward_the_reference_plan(tmp_path, plan):
+    from az import guide
+
+    first = guide.reference_actions()[0]
+    env = make_env(tmp_path, plan)
+    out = env.reset()
+    shares = []
+    for bonus in (0.0, 0.9):
+        settings = agent.SearchSettings(sims=48, noise=False, guide_bonus=bonus)
+        ag = agent.SearchAgent(plan, random_net(4).evaluator, Residual(), settings, seed=0)
+        ag.act(out, env)
+        shares.append(float(ag.samples[0].pi[first]))
+        assert (ag.guide is not None) == (bonus > 0)
+    assert shares[1] > shares[0]
+    env.close()
+
+
+def test_cli_passes_the_exploration_settings(tmp_path):
+    import json
+
+    save_net(tmp_path / "net.npz")
+    work = tmp_path / "wg"
+    rc = episode.main(
+        ["--workdir", str(work), "--root", str(tmp_path), "--port", "1", "--oracle-port", "2"]
+        + ["--net", str(tmp_path / "net.npz"), "--sims", "4", "--noise", "--guide-bonus", "0.5"]
+        + ["--temp-moves", "3", "--temp-high", "0.5", "--dirichlet-frac", "0.1"]
+        + ["--max-game-s", "200"],
+        rig_factory=FakeRig,
+    )
+    res = json.loads((work / "result.json").read_text())
+    assert rc == 1 and not res["ok"]  # cut off at 200 game seconds, no failure

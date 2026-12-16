@@ -47,6 +47,10 @@ class LoopConfig:
     collect: int = 8
     eval_pairs: int = 6
     sims: int = 64
+    guide_bonus: float = 0.5  # collection only: prior weight on the reference plan's action
+    temp_moves: int = 6  # collection: moves sampled from the visit counts (then greedy)
+    temp_high: float = 0.6
+    dirichlet_frac: float = 0.15
     speed: float = 0.0  # collection/bootstrap: 0 = pristine; > 1 = game.speed (non-pristine)
     eval_speed: float = 0.0  # evaluation and confirmation: 0 = pristine (the default)
     time_scale: float = 1.0  # fast-mode collection seconds -> pristine seconds in value targets
@@ -220,6 +224,10 @@ class Loop:
                 residual=residual_path,
                 sims=c.sims,
                 noise=True,
+                guide_bonus=c.guide_bonus,
+                temp_moves=c.temp_moves,
+                temp_high=c.temp_high,
+                dirichlet_frac=c.dirichlet_frac,
                 seed=c.seed * 100000 + it * 100 + i,
                 shard=True,
                 tags=(("stage", "collect"), ("iteration", str(it))),

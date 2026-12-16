@@ -27,6 +27,10 @@ class Spec:
     residual: str | None = None
     sims: int = 64
     noise: bool = False
+    guide_bonus: float = 0.0
+    temp_moves: int = 15
+    temp_high: float = 1.0
+    dirichlet_frac: float = 0.25
     seed: int = 0
     speed: float | None = None  # game.speed through RCON: non-pristine
     shard: bool = False
@@ -40,6 +44,9 @@ class Spec:
             "residual": self.residual,
             "sims": self.sims,
             "noise": self.noise,
+            "guide_bonus": self.guide_bonus,
+            "temp_high": self.temp_high,
+            "temp_moves": self.temp_moves,
             "seed": self.seed,
             "speed": self.speed,
             "time_scale": self.time_scale,
@@ -82,6 +89,17 @@ def episode_job(spec: Spec, root: Path, lan_root: Path, python: str | None = Non
             argv += ["--residual", spec.residual]
         if spec.noise:
             argv += ["--noise"]
+        if spec.guide_bonus:
+            argv += ["--guide-bonus", str(spec.guide_bonus)]
+        if spec.noise:
+            argv += [
+                "--temp-moves",
+                str(spec.temp_moves),
+                "--temp-high",
+                str(spec.temp_high),
+                "--dirichlet-frac",
+                str(spec.dirichlet_frac),
+            ]
     else:
         raise ValueError(f"unknown agent {spec.agent!r}")
     if spec.shard:

@@ -171,6 +171,12 @@ def main(argv: list[str] | None = None, rig_factory=None) -> int:
     ap.add_argument("--residual", type=Path, help="the surrogate's fitted correction (json)")
     ap.add_argument("--sims", type=int, default=64)
     ap.add_argument("--noise", action="store_true", help="root noise + temperature (collection)")
+    ap.add_argument(
+        "--guide-bonus", type=float, default=0.0, help="root prior toward the reference"
+    )
+    ap.add_argument("--temp-moves", type=int, default=15, help="moves sampled at --temp-high")
+    ap.add_argument("--temp-high", type=float, default=1.0)
+    ap.add_argument("--dirichlet-frac", type=float, default=0.25)
     ap.add_argument("--seed-agent", type=int, default=0)
     ap.add_argument("--shard-dir", type=Path, help="write the real-return replay shard here")
     ap.add_argument("--name", default="ep")
@@ -220,7 +226,14 @@ def main(argv: list[str] | None = None, rig_factory=None) -> int:
             site_plan,
             net.evaluator,
             residual or Residual(),
-            SearchSettings(sims=args.sims, noise=args.noise, temp_moves=15 if args.noise else 0),
+            SearchSettings(
+                sims=args.sims,
+                noise=args.noise,
+                temp_moves=args.temp_moves if args.noise else 0,
+                temp_high=args.temp_high,
+                dirichlet_frac=args.dirichlet_frac,
+                guide_bonus=args.guide_bonus,
+            ),
             seed=args.seed_agent,
         )
 
