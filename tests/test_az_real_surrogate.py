@@ -101,3 +101,26 @@ def test_design_rows_and_trace_samples():
         {"ok": True, "goal": False, "label": "take(pair:iron)", "model_dt": None, "dt_real": 3.0},
     ]
     assert su.samples_from_trace(trace) == [("mine", 30.0, 35.0)]
+
+
+def test_fuel_that_would_overflow_a_slot_is_masked(plan):
+    cg = su.CorrectedGame(plan)
+    base = macro.MacroGame(plan)
+    s = macro.initial_state()
+    s.inv[macro.IDX["coal"]] = 200.0
+    s.inv[macro.IDX["burner-mining-drill"]] = 1.0
+    s.inv[macro.IDX["stone-furnace"]] = 1.0
+    s = base.step(s, macro.action_id("build_pair", "iron"))[0]
+    s.inv[macro.IDX["coal"]] = 200.0
+    f20 = macro.action_id("fuel_pairs", "iron", 20)
+    f5 = macro.action_id("fuel_pairs", "iron", 5)
+    assert cg.legal_mask(s)[f20] and base.legal_mask(s)[f20]
+    s = cg.step(s, f20)[0]
+    s = cg.step(s, f20)[0]  # 40 coal in each slot now
+    s.inv[macro.IDX["coal"]] = 200.0
+    assert base.legal_mask(s)[f20] and not cg.legal_mask(s)[f20]  # 60 > 50
+    assert cg.legal_mask(s)[f5] or cg.legal_mask(s)[macro.action_id("fuel_pairs", "iron", 8)]
+    boiler = macro.action_id("fuel_boiler", "", 40)
+    s.power = True
+    s.boiler_j = 20 * macro.consts().coal_j
+    assert base.legal_mask(s)[boiler] and not cg.legal_mask(s)[boiler]

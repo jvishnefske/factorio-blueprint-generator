@@ -67,12 +67,36 @@ class Residual:
         return cls(list(d["alpha"]), list(d["beta"]), int(d.get("n_samples", 0)))
 
 
+#: A burner machine's or boiler's fuel slot holds one stack: 50 coal. The macro-world never
+#: modelled that; the real server refused `fuel_pairs(copper, 20)` on a drill already holding 36
+#: ("moved 14/20"), so the corrected game masks fuelling that would overflow a slot.
+FUEL_SLOT_MAX = 50
+
+
 class CorrectedGame(macro.MacroGame):
-    """MacroGame whose action durations follow a :class:`Residual`."""
+    """MacroGame whose action durations follow a :class:`Residual`, and whose legality knows
+    what the real server taught: a fuel slot takes at most 50 coal."""
 
     def __init__(self, plan, residual: Residual | None = None, overhead: dict | None = None):
         super().__init__(plan, overhead)
         self.residual = residual or Residual()
+
+    def legal_mask(self, s: macro.MacroState):
+        mask = super().legal_mask(s)
+        c = macro.consts()
+        for i, a in enumerate(macro.ACTIONS):
+            if not mask[i]:
+                continue
+            if a.kind == "fuel_pairs":
+                for p in s.pairs:
+                    if p[0] == a.a and (
+                        p[2] / c.drill_s_per_coal + a.b > FUEL_SLOT_MAX
+                        or p[3] / c.furnace_s_per_coal + a.b > FUEL_SLOT_MAX
+                    ):
+                        mask[i] = False
+            elif a.kind == "fuel_boiler" and s.boiler_j / c.coal_j + a.b > FUEL_SLOT_MAX:
+                mask[i] = False
+        return mask
 
     def step(self, s: macro.MacroState, action: int):
         n = s.clone()
