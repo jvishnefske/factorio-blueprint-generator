@@ -154,6 +154,9 @@ class Loop:
             added += 1
         return added
 
+    def _stopped(self) -> bool:
+        return (self.root / "STOP").exists()
+
     def _out_of_time(self) -> bool:
         h = self.cfg.stop_after_h
         return bool(h) and (self.now() - self.t_start) / 3600.0 >= h
@@ -235,6 +238,8 @@ class Loop:
             for i in range(c.collect)
         ]
         self.play(collect)
+        if self._stopped():  # the pool closed its workers: the collection is incomplete
+            return {}
         residual = self.refit_residual(f"it{it:03d}")
         cand_path = self.ckpt / f"it{it:03d}-cand.npz"
         if not cand_path.exists():  # a restart keeps the candidate its evaluation episodes saw
@@ -275,6 +280,8 @@ class Loop:
                 **base,
             )
         self.play([by_id[k] for k in jobs.interleave(pairs)])
+        if self._stopped():
+            return {}
         outcome = jobs.paired_outcomes(self._finals(), pairs)
         if outcome is None:  # stopped (or killed) before every evaluation episode finished
             self.log(f"[loop] iteration {it}: evaluation incomplete; a restart continues it")
@@ -360,11 +367,11 @@ class Loop:
     def run(self) -> None:
         self.bootstrap()
         for it in range(self.state["iteration"] + 1, self.cfg.iterations + 1):
-            if self._out_of_time() or (self.root / "STOP").exists():
+            if self._out_of_time() or self._stopped():
                 break
             if not self.iterate(it):
                 break
-        if not (self.root / "STOP").exists():
+        if not self._stopped():
             self.confirm()
 
 
