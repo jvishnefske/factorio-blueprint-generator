@@ -113,3 +113,44 @@ def test_guide_actions_reach_the_worker_and_point_the_prior_at_that_plan(monkeyp
     task["cfg"]["guide_actions"] = []
     planner._worker(task)
     assert seen == [ref, None]
+
+
+def test_mutations_stay_in_the_action_space_and_change_the_plan():
+    import numpy as np
+
+    rng = np.random.default_rng(0)
+    base = guide.reference_actions()
+    seen_len = set()
+    for _ in range(200):
+        out = planner.mutate(base, rng)
+        assert all(0 <= a < macro.N_ACTIONS for a in out)
+        seen_len.add(len(out) - len(base))
+    assert seen_len == {-1, 0, 1}  # delete, swap/replace, insert
+    assert all(1 <= len(planner.mutate([5], rng)) <= 2 for _ in range(50))  # never emptied
+
+
+def test_local_search_improves_a_plan_with_a_pointless_wait(game):
+    import numpy as np
+
+    base = guide.reference_actions()
+    padded = [*base[:20], macro.action_id("wait", "", 240), *base[20:]]
+    t_padded = planner.predict(game, padded)
+    t_ref = planner.predict(game, base)
+    assert t_padded > t_ref
+    found = planner.local_search(game, padded, 400, np.random.default_rng(1), temp_s=1.0)
+    assert found and found[0][0] < t_padded
+    assert all(planner.predict(game, a) == pytest.approx(t) for t, a in found)
+    assert [t for t, _a in found] == sorted(t for t, _a in found)
+    assert (
+        planner.local_search(game, [macro.action_id("build_power")], 10, np.random.default_rng(0))
+        == []
+    )
+
+
+def test_search_plans_adds_local_proposals_around_the_guide_plan():
+    ref = tuple(guide.reference_actions())
+    cfg = planner.PlanSearch(
+        episodes=0, workers=1, sims=4, guide_bonus=0.0, local_iters=60, guide_actions=ref, seed=2
+    )
+    ranked = planner.search_plans(Residual(), None, cfg)
+    assert all(planner.plan_hash(a) != planner.plan_hash(list(ref)) for _t, a in ranked)

@@ -34,6 +34,8 @@ class PlanSearch:
     seed: int = 0
     #: the plan the guide prior points at (default: the scripted reference)
     guide_actions: tuple[int, ...] = ()
+    #: edits tried by each local-search worker around `guide_actions` (0: none)
+    local_iters: int = 0
 
 
 def plan_hash(actions: list[int]) -> str:
@@ -100,9 +102,83 @@ def search_plans(
         }
         for w in range(cfg.workers)
     ]
+    local = []
+    if cfg.local_iters and cfg.guide_actions:
+        local = [
+            {
+                "residual": tasks[0]["residual"],
+                "base": list(cfg.guide_actions),
+                "iters": cfg.local_iters,
+                "temp_s": 2.0 + 2.0 * (w % 3),
+                "seed": cfg.seed * 1000 + 500 + w,
+            }
+            for w in range(cfg.workers)
+        ]
     with ProcessPoolExecutor(cfg.workers, mp_context=mp.get_context("spawn")) as ex:
         found = [p for batch in ex.map(_worker, tasks) for p in batch]
+        found += [p for batch in ex.map(_local_worker, local) for p in batch]
     return rank_plans(found)
+
+
+_BY_KIND: dict[str, list[int]] = {}
+for _i, _a in enumerate(macro.ACTIONS):
+    _BY_KIND.setdefault(_a.kind, []).append(_i)
+
+
+def mutate(actions: list[int], rng: np.random.Generator) -> list[int]:
+    """One random edit of a plan: delete, insert, swap two neighbours, or replace an action by
+    another of its kind (a different amount). The result may be illegal; ``predict`` says."""
+    out = list(actions)
+    op = int(rng.integers(4))
+    n = len(out)
+    if op == 0 and n > 1:
+        del out[int(rng.integers(n))]
+    elif op == 1:
+        out.insert(int(rng.integers(n + 1)), int(rng.integers(macro.N_ACTIONS)))
+    elif op == 2 and n > 1:
+        i = int(rng.integers(n - 1))
+        out[i], out[i + 1] = out[i + 1], out[i]
+    else:
+        i = int(rng.integers(n))
+        pool = _BY_KIND[macro.ACTIONS[out[i]].kind]
+        out[i] = int(pool[int(rng.integers(len(pool)))])
+    return out
+
+
+def local_search(
+    game: macro.MacroGame,
+    base: list[int],
+    iters: int,
+    rng: np.random.Generator,
+    temp_s: float = 2.0,
+    keep: int = 8,
+) -> list[tuple[float, list[int]]]:
+    """Simulated annealing over edits of `base`, scored by the surrogate's predicted time (a
+    worse plan is accepted with probability exp(-delta / T), T falling from `temp_s` to 0).
+    Returns the `keep` best distinct plans seen (best first), `base` excluded."""
+    cur = list(base)
+    cur_t = predict(game, cur)
+    if cur_t is None:
+        return []
+    seen: dict[str, tuple[float, list[int]]] = {}
+    for k in range(iters):
+        cand = mutate(cur, rng)
+        t = predict(game, cand)
+        if t is None:
+            continue
+        temp = temp_s * (1.0 - k / max(1, iters))
+        if t <= cur_t or (temp > 1e-9 and rng.random() < math.exp(-(t - cur_t) / temp)):
+            cur, cur_t = cand, t
+            h = plan_hash(cand)
+            if h != plan_hash(base):
+                seen[h] = (t, cand)
+    return sorted(seen.values(), key=lambda p: (p[0], len(p[1])))[:keep]
+
+
+def _local_worker(task: dict) -> list[tuple[float, list[int]]]:
+    game = CorrectedGame(sites.plan_sites(world_mod.real_map(True)), Residual(**task["residual"]))
+    rng = np.random.default_rng(task["seed"])
+    return local_search(game, task["base"], task["iters"], rng, task["temp_s"])
 
 
 def rank_plans(found: list[tuple[float, list[int]]]) -> list[tuple[float, list[int]]]:

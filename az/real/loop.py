@@ -76,6 +76,7 @@ class LoopConfig:
     plan_workers: int = 8
     plan_sims: int = 0  # simulations of the plan search (0: `sims`)
     plan_guide_bonus: float = 0.3  # prior weight on the best plan so far during plan search
+    plan_local_iters: int = 0  # edits per local-search worker around the best plan (0: off)
     plan_retrain: bool = True  # retrain the search net on all real shards before each round
 
     @property
@@ -448,6 +449,7 @@ class Loop:
                 guide_bonus=c.plan_guide_bonus,
                 seed=c.seed + rnd,
                 guide_actions=tuple(self.base_plan()[0]),
+                local_iters=c.plan_local_iters,
             )
             ranked = planner.search_plans(residual, self._planning_net(rnd), search)
             tried = set(self.state.get("tried", []))
