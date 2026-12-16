@@ -110,3 +110,11 @@ def test_time_scale_reaches_the_episode_and_the_returns(tmp_path):
     )
     trace = [{"dt_real": 36.0}]
     assert agent.real_returns(trace, True, 0.5)[0] == -18.0 / macro.T_SCALE
+
+
+def test_plan_agent_jobs_need_a_plan_file(tmp_path):
+    job = jobs.episode_job(jobs.Spec("p", "plan", plan_file="x.json"), tmp_path, tmp_path)
+    assert job.argv[job.argv.index("--plan-file") + 1] == "x.json"
+    assert job.meta["plan_file"] == "x.json"
+    with pytest.raises(ValueError):
+        jobs.episode_job(jobs.Spec("p", "plan"), tmp_path, tmp_path)

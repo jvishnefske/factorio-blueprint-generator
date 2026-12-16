@@ -42,6 +42,8 @@ def stand_in_play(lp):
             env = make_env(Path(lp.root) / "episodes" / spec.id, plan())
             if spec.agent == "reference":
                 agent = episode.PlanAgent(episode.guide.reference_actions())
+            elif spec.agent == "plan":
+                agent = episode.PlanAgent(json.loads(Path(spec.plan_file).read_text())["actions"])
             else:
                 res = Residual.load(spec.residual) if spec.residual else Residual()
                 agent = SearchAgent(
@@ -256,3 +258,70 @@ def test_a_stop_during_collection_trains_nothing(tmp_path):
     assert lp.iterate(1) == {}
     assert not (Path(lp.root) / "ckpt" / "it001-cand.npz").exists()
     assert lp.state["iteration"] == 0
+
+
+def proposals():
+    ref = episode.guide.reference_actions()
+    wait = loop.planner.macro.action_id("wait", "", 240)
+    return [(1300.0, ref), (1310.0, [*ref[:-4], wait, wait, wait, wait])]
+
+
+def plan_cfg(tmp_path, **kw):
+    base = dict(
+        iterations=0,
+        plan_rounds=1,
+        plan_k=2,
+        plan_min_gain_s=-1e9,  # accept any proposal: the stand-in's own numbers mean nothing
+        plan_pairs=2,
+        plan_episodes=1,
+        plan_workers=1,
+        min_gain_s=-1e9,
+    )
+    base.update(kw)
+    return tiny_cfg(tmp_path, **base)
+
+
+def test_a_plan_round_searches_in_the_surrogate_and_verifies_for_real(tmp_path, monkeypatch):
+    monkeypatch.setattr(loop.planner, "search_plans", lambda r, n, c: proposals())
+    lp = loop.Loop(plan_cfg(tmp_path), log=lambda m: None)
+    lp.play = stand_in_play(lp)
+    lp.run()
+    rec = json.loads((Path(lp.root) / "plans.jsonl").read_text().splitlines()[0])
+    assert rec["round"] == 1 and len(rec["candidates"]) == 2, rec
+    ids = {c["id"] for c in rec["candidates"]}
+    assert ids <= set(lp._finals()) and "plan001-ref" in lp._finals()
+    assert rec["best"]["real_s"] == min(c["real_s"] for c in rec["candidates"])
+    assert rec["confirmed"] is not None and rec["confirmed"]["n"] == 2
+    assert len(lp.state["tried"]) == 2
+    n = len(lp.ledger.records())
+    lp2 = loop.Loop(plan_cfg(tmp_path), log=lambda m: None)
+    lp2.play = stand_in_play(lp2)
+    lp2.run()  # restart: the round is recorded, nothing is played again
+    assert len(lp2.ledger.records()) == n
+
+
+def test_a_plan_round_with_nothing_new_is_recorded(tmp_path, monkeypatch):
+    monkeypatch.setattr(loop.planner, "search_plans", lambda r, n, c: proposals())
+    lp = loop.Loop(plan_cfg(tmp_path, plan_min_gain_s=1e9), log=lambda m: None)
+    lp.play = stand_in_play(lp)
+    lp.run()
+    rec = json.loads((Path(lp.root) / "plans.jsonl").read_text().splitlines()[0])
+    assert rec["note"] == "no new plan" and rec["candidates"] == []
+
+
+def test_a_stop_during_plan_screening_records_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(loop.planner, "search_plans", lambda r, n, c: proposals())
+    lp = loop.Loop(plan_cfg(tmp_path), log=lambda m: None)
+    play = stand_in_play(lp)
+    lp.play = play
+    lp.bootstrap()
+
+    def stop(specs):
+        (Path(lp.root) / "STOP").write_text("")
+
+    lp.play = stop
+    assert lp.plan_round(1) == {}
+    (Path(lp.root) / "STOP").unlink()
+    lp.play = lambda specs: play([s for s in specs if not s.id.endswith("c01")])  # one missing
+    assert lp.plan_round(1) == {}
+    assert not (Path(lp.root) / "plans.jsonl").exists()
