@@ -54,10 +54,24 @@ class Ledger:
                 out.append(rec)
         return out
 
+    def retract(self, job_id: str, why: str) -> dict:
+        """Take back a job's final record (a failure that was the harness's, not the plan's):
+        the job counts as not done again and a pool will play it once more."""
+        return self.append({"id": job_id, "status": "retracted", "why": why})
+
     def done_ids(self, *, include_failed: bool = True) -> set[str]:
-        """Job ids with a final record (``status`` ok, or failed when `include_failed`)."""
+        """Job ids whose latest final record stands (``status`` ok, or failed when
+        `include_failed`); a later ``retracted`` record takes the id out again."""
         done = {"ok", "failed"} if include_failed else {"ok"}
-        return {r["id"] for r in self.records() if r.get("status") in done and "id" in r}
+        out: set[str] = set()
+        for r in self.records():
+            if "id" not in r:
+                continue
+            if r.get("status") in done:
+                out.add(r["id"])
+            elif r.get("status") == "retracted":
+                out.discard(r["id"])
+        return out
 
     def pending(self, jobs: list[dict], *, include_failed: bool = True) -> list[dict]:
         """`jobs` (dicts with an ``id``) that have no final record yet, in order."""

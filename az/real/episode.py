@@ -33,6 +33,8 @@ INFRA_MARKERS = (
     "disconnected while",
     "skip storm",
     "did not run past the actions",
+    "unpack requires",  # a torn read of the server's memory (struct.error)
+    "too large to convert to C long",
 )
 
 
