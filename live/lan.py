@@ -272,7 +272,7 @@ def run(args) -> int:
         from live.netresearch import NetResearch
 
         research = NetResearch(server.dir, log=say) if args.research else None
-        size_of = gamedata.load().entity_size
+        size_of = building_size(gamedata.load())
         mover = NetMover(session, state.character_position, log=say)
         nav = _Nav(mover, state, water, size_of, say)
         backend = NetBackend(session, verbs, state, nav, research=research, log=say)
@@ -350,6 +350,21 @@ def run(args) -> int:
         stamp_report(report_path, {"pristine": audit_error is None, "pristine_error": audit_error})
     say(f"[lan] report written to {report_path}")
     return 0 if outcome is not None and outcome.complete else 1
+
+
+def building_size(gd):
+    """`name -> (w, h)` for things the player builds; None for everything else.
+
+    The game data answers (1, 1) for a tree and a rock too, which made every tree block a whole
+    tile and a thicket a wall (live, m5-0856: the free cell nearest the target was 1.7 away,
+    past the step's 1.5). Natural things fall back to livenav's per-class guess (a tree is
+    0.4 wide, a rock 2)."""
+
+    def size_of(name: str):
+        info = gd.entities.get(name)
+        return gd.entity_size(name) if info is not None and info.item else None
+
+    return size_of
 
 
 class _Nav(LiveNav):
