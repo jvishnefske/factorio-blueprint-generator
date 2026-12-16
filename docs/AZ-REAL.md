@@ -83,8 +83,10 @@ removes the peer: "wants a heartbeat that we don't have", then rejoins are refus
 14 for 30+ s); **x4** loses about one episode in three to a skip storm (the pool replays such an
 episode, `az/real/episode.py`); **x2** and **x1** lost none. Episodes per hour with four
 workers: x1 ≈ 8 (reference plan) or 5 (compiler plan), x2 ≈ 15, x4 ≈ 28 minus replays.
-Memory is no limit (a worker is ~0.55 GB); the capacity test had not reported a safe N, so the
-cap of 4 held throughout.
+Memory is no limit (a worker is ~0.55 GB). The capacity test (PR #44, open while this ran)
+reports 58 stable headless instances at 60 UPS (stopped by its own 30 GB budget), so the
+allowed half would be 29 workers; **4 were used throughout**, so episodes per hour above are
+for 4 and scale linearly to that many.
 
 ### R2: what to search in (the decision)
 
@@ -292,8 +294,10 @@ targets scaled by the measured pristine/x4 ratio 0.857.
    (`Loop.plan_round`): search in the corrected surrogate, play the best new plans for real,
    confirm a screened winner in 5 paired pristine episodes. Net promotion needs 5-6 pairs
    (exact sign-flip floor) and was therefore never decided; no net was promoted.
-3. **Pool**: the capacity test had not reported, so `az/real/pool.py` is the thin pool behind
-   the same `Job`/`Pool` shape; cap 4 workers throughout (plus the oracle's transient headless runs).
+3. **Pool**: the capacity test (PR #44) was not on main, so `az/real/pool.py` is the thin pool
+   behind the same `Job`/`Pool` shape (its start/close thresholds are that test's); cap 4
+   workers throughout (plus the oracle's transient headless runs); PR #44's orchestrator is
+   the one to swap in once merged.
 4. **Research is observed through autosaves** (the one source the pristine server has): finish
    times are an extrapolation of the research progress between two autosaves, validated by
    lying inside every autosave bracket and by 8 reference runs 3.7 s apart; the supervisor's own M3
