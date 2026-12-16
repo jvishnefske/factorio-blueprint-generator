@@ -25,6 +25,10 @@ class SearchSettings:
     temp_moves: int = 15
     temp_high: float = 1.0
     c_puct: float = 1.5
+    dirichlet_frac: float = 0.25
+    #: weight of the reference plan's next action in the root prior (az/selfplay.ReferenceGuide
+    #: found by nearest on-plan state): keeps exploration near a plan that is known to finish
+    guide_bonus: float = 0.0
 
     def mcts(self) -> mcts.MCTSConfig:
         return mcts.MCTSConfig(
@@ -33,6 +37,8 @@ class SearchSettings:
             temp_moves=self.temp_moves,
             temp_high=self.temp_high,
             temp_low=0.0,
+            dirichlet_frac=self.dirichlet_frac,
+            guide_bonus=self.guide_bonus,
         )
 
 
@@ -55,6 +61,10 @@ class SearchAgent:
 
     def __post_init__(self) -> None:
         self.game = CorrectedGame(self.plan, self.residual)
+        if self.guide is None and self.settings.guide_bonus > 0:
+            from az.selfplay import ReferenceGuide
+
+            self.guide = ReferenceGuide(self.game)
         self.rng = np.random.default_rng(self.seed)
         self.samples: list[Sample] = []
         self.refused_choices = 0

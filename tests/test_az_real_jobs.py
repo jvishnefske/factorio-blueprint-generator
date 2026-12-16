@@ -30,6 +30,13 @@ def test_search_job_options(tmp_path):
     assert job.meta["pristine"] is False
     quiet = jobs.episode_job(jobs.Spec("s2", "search", net="n.npz"), tmp_path, tmp_path)
     assert "--noise" not in quiet.argv and "--residual" not in quiet.argv
+    assert "--guide-bonus" not in quiet.argv and "--temp-moves" not in quiet.argv
+    spec2 = jobs.Spec(
+        "s3", "search", net="n", noise=True, guide_bonus=0.5, temp_moves=6, temp_high=0.6
+    )
+    a2 = jobs.episode_job(spec2, tmp_path, tmp_path).argv
+    assert a2[a2.index("--guide-bonus") + 1] == "0.5" and a2[a2.index("--temp-moves") + 1] == "6"
+    assert a2[a2.index("--temp-high") + 1] == "0.6" and "--dirichlet-frac" in a2
 
 
 def test_bad_specs_are_rejected(tmp_path):
