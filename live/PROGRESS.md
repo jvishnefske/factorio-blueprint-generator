@@ -41,6 +41,26 @@ stopped at m5-0381-wait, which this run passed. Resume with
 `python -m live.lan run --through M5 --from-checkpoint <checkpoints>/M3-r15 --workdir <new dir>`
 when the disk has room (it keeps about 40 MB per run, the host's free space is what ran out).
 
+### The M5 stall (2026-12-15, branch `lan-m5-stall`)
+
+Two runs (r17-m5, r18-m5) stopped at 700/3130 on `m5-0701-insert` (72 copper cable). Cause: that insert is
+72 `DropItem` actions in one closure; the server's heartbeat carrying them is larger than one datagram and
+arrives in fragments (508 + 250 bytes), which the client dropped; it then asked for the same sequence
+number every tick until the server's history had moved past it and it dropped the peer. Fixed by
+reassembling fragments (`netproto.Reassembler`, fixture-driven tests, a live `-m game` test) and by
+noticing dead sessions (the server tick standing still for 10 s ends the session; `NetSession` joins
+again; the engine retries a `SessionLost` after the rejoin). Details and evidence: `live/PROTOCOL.md` 9.1.
+
+Next blockers found by the same run and fixed with evidence first:
+- `m5-0848` walk failed 1.58 > 1.5: the target was blocked, the aim point 1.37 away, the walker stopped 0.2
+  short of it. `LiveNav` now asks the mover for `tol - gap` at an aim point.
+- `m5-0856` walk failed 1.70 > 1.5: the game data says every tree is 1x1, so a thicket blocked whole tiles
+  and the nearest free cell was too far. `live/lan.building_size` hands the grid sizes only for buildable
+  things; trees and rocks use livenav's per-class boxes.
+- `python -m live.lan run --resume-from RUN` continues a run from its newest autosave (journal rolled back
+  to the save), which makes each fix cost minutes instead of an hour.
+- `crc.bin` in each run directory: (tick, server state hash) per tick, a determinism oracle.
+
 What cost the time, so it is not rediscovered:
 - the client's heartbeat thread shares the GIL with the bot; heavy Python work stalls it, the
   server skips ticks, and repeated stalls end in a **skip storm** and a drop. The client now
