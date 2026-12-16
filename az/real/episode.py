@@ -81,7 +81,15 @@ class PlanAgent:
         self.samples.append(Sample(out.features.copy(), pi, action, 0.0))
 
 
-def run_episode(env, agent, *, log=print, shard_dir: Path | None = None, name: str = "ep") -> dict:
+def run_episode(
+    env,
+    agent,
+    *,
+    log=print,
+    shard_dir: Path | None = None,
+    name: str = "ep",
+    time_scale: float = 1.0,
+) -> dict:
     """Reset, let `agent` act until done or it stops, close the env; the result record.
 
     With `shard_dir` and an agent that records ``samples`` (az/real/agent.SearchAgent), the
@@ -128,7 +136,7 @@ def run_episode(env, agent, *, log=print, shard_dir: Path | None = None, name: s
             from az import replay
             from az.real import agent as agent_mod
 
-            values = agent_mod.real_returns(env.trace, bool(result["ok"]))
+            values = agent_mod.real_returns(env.trace, bool(result["ok"]), time_scale)
             f, p, v = agent_mod.samples_arrays(samples, values)
             path = replay.write_shard(Path(shard_dir), name, f, p, v)
             result["shard"] = str(path) if path else None
@@ -166,6 +174,12 @@ def main(argv: list[str] | None = None, rig_factory=None) -> int:
     ap.add_argument("--seed-agent", type=int, default=0)
     ap.add_argument("--shard-dir", type=Path, help="write the real-return replay shard here")
     ap.add_argument("--name", default="ep")
+    ap.add_argument(
+        "--time-scale",
+        type=float,
+        default=1.0,
+        help="multiply the shard's value targets (fast-mode seconds -> pristine seconds)",
+    )
     ap.add_argument("--max-game-s", type=float, default=3000.0, help="cut an episode off here")
     args = ap.parse_args(argv)
     signal.signal(signal.SIGTERM, _interrupt)
@@ -228,7 +242,14 @@ def main(argv: list[str] | None = None, rig_factory=None) -> int:
             )
             env = RealEnv(cfg, site_plan, rig_factory=rig_factory or GameRig)
             env.cfg.max_game_s = args.max_game_s
-            result = run_episode(env, make_agent(), log=log, shard_dir=shard_dir, name=args.name)
+            result = run_episode(
+                env,
+                make_agent(),
+                log=log,
+                shard_dir=shard_dir,
+                name=args.name,
+                time_scale=args.time_scale,
+            )
             if result["ok"] or not is_infra_failure(result["failure"]):
                 break
             infra.append(str(result["failure"]))

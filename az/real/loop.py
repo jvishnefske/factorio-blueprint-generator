@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 import time
 from dataclasses import asdict, dataclass
@@ -46,7 +47,10 @@ class LoopConfig:
     collect: int = 8
     eval_pairs: int = 6
     sims: int = 64
-    speed: float = 0.0  # 0 = pristine; > 1 = game.speed through RCON (non-pristine)
+    speed: float = 0.0  # collection/bootstrap: 0 = pristine; > 1 = game.speed (non-pristine)
+    eval_speed: float = 0.0  # evaluation and confirmation: 0 = pristine (the default)
+    time_scale: float = 1.0  # fast-mode collection seconds -> pristine seconds in value targets
+    fit_fast: bool = False  # also fit the surrogate's correction on fast-mode traces
     alpha: float = 0.05
     min_gain_s: float = 2.0
     steps: int = 400
@@ -62,6 +66,10 @@ class LoopConfig:
     @property
     def game_speed(self) -> float | None:
         return self.speed if self.speed > 1.0 else None
+
+    @property
+    def eval_game_speed(self) -> float | None:
+        return self.eval_speed if self.eval_speed > 1.0 else None
 
 
 class Loop:
@@ -107,18 +115,50 @@ class Loop:
         return jobs.final_records(self.ledger.records())
 
     def _traces(self) -> list[dict]:
+        """Traces the surrogate's correction is fitted on: pristine episodes only (a fast
+        game takes different game seconds for the same action), unless `fit_fast`."""
         out = []
         for rec in self._finals().values():
+            if not self.cfg.fit_fast and not (rec.get("meta") or {}).get("pristine", True):
+                continue
             res = rec.get("result") or {}
             out.extend(res.get("trace") or [])
         return out
+
+    def seed_external(self, dirs: list[Path], shard_dir: Path) -> int:
+        """Adopt finished real episodes played elsewhere (a result.json each, and their replay
+        shard `<shard_dir>/<dir name>.npz`) so the loop starts from what was already measured."""
+        added = 0
+        for d in dirs:
+            rid = f"ext-{Path(d).name}"
+            res_path = Path(d) / "result.json"
+            if rid in self.ledger.done_ids() or not res_path.exists():
+                continue
+            res = json.loads(res_path.read_text())
+            self.ledger.append(
+                {
+                    "id": rid,
+                    "status": "ok" if res.get("ok") else "failed",
+                    "result": res,
+                    "meta": {"stage": "external", "pristine": bool(res.get("pristine"))},
+                }
+            )
+            shard = Path(shard_dir) / f"{Path(d).name}.npz"
+            if shard.exists():
+                self.shards.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(shard, self.shards / f"ext-{shard.name}")
+            added += 1
+        return added
 
     def _out_of_time(self) -> bool:
         h = self.cfg.stop_after_h
         return bool(h) and (self.now() - self.t_start) / 3600.0 >= h
 
-    def _spec(self, sid: str, agent: str, **kw) -> jobs.Spec:
-        return jobs.Spec(sid, agent, speed=self.cfg.game_speed, **kw)
+    def _spec(self, sid: str, agent: str, *, evaluation: bool = False, **kw) -> jobs.Spec:
+        c = self.cfg
+        speed = c.eval_game_speed if evaluation else c.game_speed
+        scale = 1.0 if evaluation or speed is None else c.time_scale
+        return jobs.Spec(sid, agent, speed=speed, time_scale=scale, **kw)
 
     # -- stage 0 --
 
@@ -209,9 +249,23 @@ class Loop:
             base = dict(sims=c.sims, noise=False, residual=res_path, seed=i)
             tags = (("stage", "eval"), ("iteration", str(it)), ("pair", str(i)))
             by_id[cid] = self._spec(
-                cid, "search", net=str(cand_path), tags=tags + (("role", "cand"),), **base
+                cid,
+                "search",
+                evaluation=True,
+                shard=True,
+                net=str(cand_path),
+                tags=tags + (("role", "cand"),),
+                **base,
             )
-            by_id[iid] = self._spec(iid, "search", net=inc, tags=tags + (("role", "inc"),), **base)
+            by_id[iid] = self._spec(
+                iid,
+                "search",
+                evaluation=True,
+                shard=True,
+                net=inc,
+                tags=tags + (("role", "inc"),),
+                **base,
+            )
         self.play([by_id[k] for k in jobs.interleave(pairs)])
         outcome = jobs.paired_outcomes(self._finals(), pairs)
         if outcome is None:  # stopped (or killed) before every evaluation episode finished
@@ -267,6 +321,7 @@ class Loop:
                 jobs.Spec(
                     cid,
                     "search",
+                    speed=self.cfg.eval_game_speed,
                     net=self.state["incumbent"],
                     residual=self.state["residual"],
                     sims=self.cfg.sims,
@@ -274,7 +329,14 @@ class Loop:
                     tags=tags + (("role", "inc"),),
                 )
             )
-            specs.append(jobs.Spec(rid, "reference", tags=tags + (("role", "ref"),)))
+            specs.append(
+                jobs.Spec(
+                    rid,
+                    "reference",
+                    speed=self.cfg.eval_game_speed,
+                    tags=tags + (("role", "ref"),),
+                )
+            )
         self.play(specs)
         outcome = jobs.paired_outcomes(self._finals(), pairs)
         if outcome is None:
@@ -303,11 +365,20 @@ def main(argv: list[str] | None = None) -> int:
     defaults = LoopConfig()
     for name, val in asdict(defaults).items():
         ap.add_argument(f"--{name.replace('_', '-')}", type=type(val), default=val)
+    ap.add_argument("--seed-external", nargs="*", default=[], help="finished episode dirs to adopt")
+    ap.add_argument("--seed-shards", default="", help="where those episodes' shards are")
     ns = ap.parse_args(argv)
-    cfg = LoopConfig(**{k: v for k, v in vars(ns).items()})
+    ext = [Path(d) for d in ns.seed_external]
+    shards = ns.seed_shards
+    cfg = LoopConfig(
+        **{k: v for k, v in vars(ns).items() if k not in ("seed_external", "seed_shards")}
+    )
     if not cfg.root or not cfg.lan_root:
         ap.error("--root and --lan-root are required")
-    Loop(cfg).run()
+    lp = Loop(cfg)
+    if ext:
+        lp.seed_external([confined(d, SCRATCH_ROOT) for d in ext], confined(shards, SCRATCH_ROOT))
+    lp.run()
     return 0
 
 

@@ -8,6 +8,12 @@ headless Factorio 2.0.77 server driven by the LAN protocol bot (`live/lan.py`,
 **search surrogate** that every real transition corrects; it is never the evaluator and never
 a promotion gate.
 
+Machine state while measuring: other jobs of the owner were running (a LAN M5 run, the
+capacity test's instances, QEMU/nix builds). Load average at the start was 69/41/18 (1/5/15 min)
+and fell to ~2 within 30 minutes; during the 4 + 4 + 2 concurrent episodes below the host had
+50-57 GB `MemAvailable` and one of our servers took 5-6 % of a core. The numbers include that
+background.
+
 PLACEHOLDER-RESULTS
 
 ## 3. The real environment (G2): `az/real/env.py`
