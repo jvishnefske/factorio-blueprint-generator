@@ -635,3 +635,41 @@ def test_a_failing_top_up_does_not_fail_the_step(backend, world):
     boiler(world, {})
     world.read_inventory = lambda: (_ for _ in ()).throw(OSError("torn"))
     assert backend.power_guard() == 0  # logged, not raised
+
+
+def tree(world, x, y):
+    world.entities.append(EntityView(0, "Tree", "tree-03", x, y))
+
+
+def test_the_pointer_stays_at_the_centre_when_no_tree_reaches_it(backend, world):
+    backend.do_place(step("place", entity="stone-furnace", x=3.0, y=0.0))
+    assert backend.select_point(3.0, 0.0) == (3.0, 0.0)
+    tree(world, 3.0, 9.0)  # far away
+    assert backend.select_point(3.0, 0.0) == (3.0, 0.0)
+
+
+def test_the_pointer_moves_to_the_side_of_a_building_a_tree_does_not_cover(backend, world):
+    """m5-1374 live: a furnace 2 tiles south of a tree: the tree's tall box won the selection and
+    the insert went nowhere. The southern edge of the furnace is outside the tree's box."""
+    backend.do_place(step("place", entity="stone-furnace", x=7.0, y=-64.0))
+    tree(world, 7.44, -62.0)  # south of the furnace: its box reaches up over the furnace
+    px, py = backend.select_point(7.0, -64.0)
+    assert (px, py) != (7.0, -64.0)
+    assert abs(px - 7.0) <= 1.0 and abs(py + 64.0) <= 1.0  # still inside the furnace
+    assert backend._tree_clearance(px, py, [e for e in world.entities if e.cls == "Tree"]) > 0
+
+
+def test_insert_selects_the_uncovered_point(backend, world):
+    backend.do_place(step("place", entity="stone-furnace", x=7.0, y=-64.0))
+    tree(world, 7.44, -62.0)
+    backend.do_insert(step("insert", x=7.0, y=-64.0, item="coal", count=7))
+    selected = [d for n, d in world.sent if n == "SelectedEntityChanged"]
+    assert selected and selected[-1] != (round(7.0 * 256), round(-64.0 * 256))
+
+
+def test_a_building_wholly_under_a_tree_is_pointed_at_in_the_middle(backend, world):
+    backend.do_place(step("place", entity="stone-furnace", x=7.0, y=-64.0))
+    for dx in (-1.5, -0.5, 0.5, 1.5):  # a wall of trees: nowhere is clear
+        tree(world, 7.0 + dx, -63.0)
+    assert backend.select_point(7.0, -64.0) == (7.0, -64.0)
+    assert backend.select_point(40.0, 40.0) == (40.0, 40.0)  # nothing there at all
