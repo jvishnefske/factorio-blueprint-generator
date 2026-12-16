@@ -172,9 +172,11 @@ def null_losses(train: HeadData, test: HeadData) -> float:
 
 def build_model(ds: dict, settings: Settings, init: Path | None, device) -> TraceNet:
     cfg = NetConfig(
-        n_in=macro.N_FEATURES, n_actions=macro.N_ACTIONS, width=settings.width,
+        n_in=macro.N_FEATURES,
+        n_actions=macro.N_ACTIONS,
+        width=settings.width,
         n_blocks=settings.blocks,
-    )  # fmt: skip
+    )
     torch.manual_seed(settings.seed)
     model = TraceNet(cfg, aux_dims(ds["meta"]))
     if init is not None and Path(init).exists():

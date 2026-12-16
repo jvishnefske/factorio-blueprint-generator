@@ -201,9 +201,13 @@ def test_shuffle_modes(tmp_path):
     with pytest.raises(ValueError, match="shuffle"):
         S.signal_table(train, held, shuffle="rows")
     pool = S._Pool(
-        np.zeros((7, 1)), np.zeros((7, 1)), np.arange(7), np.ones(7, bool),
-        np.zeros(7, int), np.array([0, 0, 0, 1, 1, 2, 2]),
-    )  # fmt: skip
+        np.zeros((7, 1)),
+        np.zeros((7, 1)),
+        np.arange(7),
+        np.ones(7, bool),
+        np.zeros(7, int),
+        np.array([0, 0, 0, 1, 1, 2, 2]),
+    )
     within = S._shuffle_perm(pool, np.random.default_rng(0), "within")
     assert (pool.block[within] == pool.block).all() and sorted(within) == list(range(7))
     across = S._shuffle_perm(pool, np.random.default_rng(0), "traces")
@@ -269,10 +273,14 @@ def test_load_traces_and_cli(tmp_path, capsys, monkeypatch):
     out = tmp_path / "table.json"
     rc = S.main(
         [
-            "--train", str(tmp_path / "tr"), "--heldout", str(tmp_path / "tr"),
-            "--out", str(out),
+            "--train",
+            str(tmp_path / "tr"),
+            "--heldout",
+            str(tmp_path / "tr"),
+            "--out",
+            str(out),
         ]
-    )  # fmt: skip
+    )
     assert rc == 2  # the same seeds on both sides is refused
     # now two disjoint directories
     from shutil import move
@@ -282,21 +290,36 @@ def test_load_traces_and_cli(tmp_path, capsys, monkeypatch):
         move(str(t.dir), str(tmp_path / "held" / t.dir.name))
     rc = S.main(
         [
-            "--train", str(tmp_path / "tr"), "--heldout", str(tmp_path / "held"),
-            "--families", "L4_step_recovered", "--extractors", "raw-counts-v1",
-            "--out", str(out), "--seed", "1",
+            "--train",
+            str(tmp_path / "tr"),
+            "--heldout",
+            str(tmp_path / "held"),
+            "--families",
+            "L4_step_recovered",
+            "--extractors",
+            "raw-counts-v1",
+            "--out",
+            str(out),
+            "--seed",
+            "1",
         ]
-    )  # fmt: skip
+    )
     text = capsys.readouterr().out
     assert rc == 0 and "SIGNAL" in text
     data = json.loads(out.read_text())
     assert data[0]["family"] == "L4_step_recovered" and data[0]["verdict"] == "SIGNAL"
     rc = S.main(
         [
-            "--train", str(tmp_path / "tr"), "--heldout", str(tmp_path / "held"),
-            "--families", "L2_success", "--extractors", "raw-counts-v1",
+            "--train",
+            str(tmp_path / "tr"),
+            "--heldout",
+            str(tmp_path / "held"),
+            "--families",
+            "L2_success",
+            "--extractors",
+            "raw-counts-v1",
         ]
-    )  # fmt: skip
+    )
     assert rc == 1  # nothing passes: the epoch must not train
 
 

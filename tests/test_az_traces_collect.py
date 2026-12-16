@@ -185,10 +185,23 @@ def test_code_info_without_git(monkeypatch):
 
 def test_main_writes_result_and_exit_codes(fake_game, monkeypatch):
     base = [
-        "--kind", "scripted", "--seed", "1", "--root", str(fake_game / "lan"), "--workdir",
-        str(fake_game / "j"), "--trace-dir", str(fake_game / "t"), "--trace-id", "x",
-        "--port", "1", "--oracle-port", "2",
-    ]  # fmt: skip
+        "--kind",
+        "scripted",
+        "--seed",
+        "1",
+        "--root",
+        str(fake_game / "lan"),
+        "--workdir",
+        str(fake_game / "j"),
+        "--trace-dir",
+        str(fake_game / "t"),
+        "--trace-id",
+        "x",
+        "--port",
+        "1",
+        "--oracle-port",
+        "2",
+    ]
 
     def fake_macro(args, log):
         w = fmt.TraceWriter(

@@ -39,10 +39,17 @@ def test_recording_a_real_prefix(lan_root, tmp_path_factory):
 
     def make_recorder(backend):
         header = {
-            "trace_id": "game-test", "seed": 424242, "map_gen": {}, "game": {}, "pristine": True,
-            "speed": 1.0, "plan": {"id": "p", "kind": "scripted", "n_steps": 8}, "code": {},
-            "host": host_load(), "recorder": {},
-        }  # fmt: skip
+            "trace_id": "game-test",
+            "seed": 424242,
+            "map_gen": {},
+            "game": {},
+            "pristine": True,
+            "speed": 1.0,
+            "plan": {"id": "p", "kind": "scripted", "n_steps": 8},
+            "code": {},
+            "host": host_load(),
+            "recorder": {},
+        }
         return Recorder(fmt.TraceWriter(trace_dir, header), hook.readers_for(backend))
 
     tap = hook.Tap(make_recorder)
