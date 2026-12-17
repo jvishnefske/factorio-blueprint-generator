@@ -13,16 +13,20 @@ other box covers.
 from __future__ import annotations
 
 import json
+import math
 from functools import lru_cache
 from pathlib import Path
 
 DATA = Path(__file__).resolve().parent / "data" / "selection-boxes.json"
 DEFAULT_BOX = (-0.5, -0.5, 0.5, 0.5)
-#: Engine classes that never take the pointer from a building (ore under it, fish in water).
-IGNORED_CLASSES = frozenset({"ResourceEntity", "Fish", "Character"})
+#: Engine classes that never take the pointer from a building (ore under it, fish in water, stumps).
+IGNORED_CLASSES = frozenset({"ResourceEntity", "Fish", "Character", "Corpse"})
 #: How far inside a box (and outside the others') a chosen point should be.
 MARGIN = 0.1
 GRID = 5
+#: Furthest a trunk may stand from a tile-centre aim point and still be "the thing in that tile"
+#: (the tile's half-diagonal is 0.71).
+TILE_SNAP = 0.75
 
 
 @lru_cache(maxsize=1)
@@ -79,3 +83,23 @@ def pick_point(target, others) -> tuple[float, float]:
         return min(free, key=lambda p: (p[0] - centre[0]) ** 2 + (p[1] - centre[1]) ** 2)
     best = max(points, key=lambda p: clearance(*p))
     return best if clearance(*best) > 0 else centre
+
+
+def targets_at(x: float, y: float, entities, tol: float = 0.45) -> list:
+    """What a mine step aimed at `(x, y)` should chop.
+
+    Everything mineable within `tol` of the point; failing that the single nearest one whose
+    selection box covers the point, or that stands within `TILE_SNAP` of it. The compiler emits
+    tile centres with `tol = 0.45` but a tree's trunk can stand 0.71 off its tile's centre (seeds
+    11, 3333 and 44444 sat at 0.50-0.54), so a bare distance test finds nothing to chop.
+    """
+    mineable = [e for e in entities if e.cls not in IGNORED_CLASSES]
+    close = [e for e in mineable if math.hypot(e.x - x, e.y - y) <= tol]
+    if close:
+        return close
+    hits = [
+        e
+        for e in mineable
+        if math.hypot(e.x - x, e.y - y) <= TILE_SNAP and gap(x, y, world_box(e)) <= 0.0
+    ]
+    return [min(hits, key=lambda e: math.hypot(e.x - x, e.y - y))] if hits else []
