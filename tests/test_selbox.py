@@ -86,3 +86,28 @@ def test_the_data_file_is_what_the_tool_writes_from_a_dump(tmp_path):
     assert tool.main([]) == 2
     shipped = json.loads(selbox.DATA.read_text())
     assert shipped["stone-furnace"] == [-0.8, -1, 0.8, 1] and len(shipped) > 400
+
+
+def _tree(x, y, cls="Tree"):
+    return EntityView(0, cls, "tree-03", x, y)
+
+
+@pytest.mark.parametrize("dx,dy", [(0.0, 0.0), (0.3, 0.2), (0.5, 0.0), (0.38, 0.38), (-0.5, 0.2)])
+def test_targets_at_finds_a_tree_standing_off_its_tile_centre(dx, dy):
+    # seeds 11, 3333, 44444: the trunk sat 0.50-0.54 from the tile centre, past tol 0.45
+    tree = _tree(10.5 + dx, 4.5 + dy)
+    assert selbox.targets_at(10.5, 4.5, [tree], tol=0.45) == [tree]
+
+
+def test_targets_at_prefers_everything_within_tol_and_ignores_far_or_inert_things():
+    a, b = _tree(10.5, 4.5), _tree(10.7, 4.5)
+    assert selbox.targets_at(10.5, 4.5, [a, b], tol=0.45) == [a, b]
+    assert selbox.targets_at(10.5, 4.5, [_tree(13.0, 4.5)]) == []  # two tiles away
+    assert selbox.targets_at(10.5, 4.5, [_tree(10.6, 4.5, "Corpse")]) == []
+    assert selbox.targets_at(10.5, 4.5, [_tree(10.6, 4.5, "ResourceEntity")]) == []
+    assert selbox.targets_at(10.5, 4.5, []) == []
+
+
+def test_targets_at_picks_the_nearest_when_several_boxes_cover_the_point():
+    near, far = _tree(10.5, 5.0), _tree(10.5, 5.2)  # both within snap, neither within tol
+    assert selbox.targets_at(10.5, 4.5, [far, near], tol=0.3) == [near]

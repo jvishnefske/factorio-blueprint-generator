@@ -846,3 +846,10 @@ def test_a_plan_build_may_remove_one_of_our_bridge_poles(backend, world):
     names = [(e.name, e.x) for e in world.entities]
     assert ("stone-furnace", 3.0) in names and ("small-electric-pole", 3.2) not in names
     assert ("small-electric-pole", 30.5) in names and (3.2, 0.2) not in backend.bridge_poles
+
+
+def test_mine_chops_a_tree_whose_trunk_is_past_the_tolerance_of_the_tile_centre(backend, world):
+    tree(world, 3.04, 0.5)  # 0.54 from the tile centre
+    detail = backend.do_mine(step("mine", x=3.5, y=0.5, tol=0.45))
+    assert "mined out 1" in detail
+    assert world.inv.get("tree-03", 0) == 1

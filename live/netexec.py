@@ -643,7 +643,7 @@ class NetBackend:
         before = {
             _identity(e)
             for e in self._entities_near(x, y, 0.45)
-            if e.cls != "Character" and (only is None or e.name == only)
+            if e.cls not in selbox.IGNORED_CLASSES and (only is None or e.name == only)
         }
         if not before:
             return True
@@ -667,7 +667,7 @@ class NetBackend:
         tol = float(step.params.get("tol", 0.6))
         timeout = float(step.params.get("mine_timeout", step.timeout or 60.0))
         self._clear_hand()  # mining with a building in hand costs ~16 s per entity
-        targets = [e for e in self._entities_near(x, y, tol) if e.cls != "Character"]
+        targets = selbox.targets_at(x, y, self._entities_near(x, y, max(tol, 1.0)), tol=tol)
         if not targets:
             return f"nothing to mine at ({x}, {y})"
         gone = [self._mine_entity(e.x, e.y, timeout, only=e.name) for e in targets]
