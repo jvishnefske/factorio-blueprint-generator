@@ -45,6 +45,17 @@ POWER_LOW = 1
 POWER_CHECK_EVERY = 60.0
 POWER_MIN_COAL = 5
 POWER_FILL = 20
+#: A furnace holding this much fuel or less is dry; a dry one gets this much coal.
+FURNACE_FILL = 5
+FURNACES = ("stone-furnace", "steel-furnace")
+#: Coal mined by hand when the guard finds a dry boiler or furnace and holds too little; the
+#: time it may spend; how long it waits after a trip that brought none (no coal in reach).
+COAL_TRIP = 40
+COAL_TRIP_TIMEOUT = 90.0
+COAL_RETRY_AFTER = 300.0
+COAL_SEARCH_RADIUS = 120.0
+#: After a repair or a top-up the character walks back when it was taken further than this.
+HOME_TOLERANCE = 2.0
 
 
 class NetBackend:
@@ -78,6 +89,8 @@ class NetBackend:
         self.launch_presses = 0
         self.power_topups = 0  # boilers fuelled by power_guard, a deviation from the plan
         self._power_checked = float("-inf")
+        self.coal_mined = 0  # coal the guard mined by hand for boilers and furnaces
+        self._coal_retry_at = float("-inf")
         #: every pole the repair placed that the plan did not ask for, and one record per repair
         self.pole_log: list[dict] = []
         self.repair_log: list[dict] = []
@@ -90,6 +103,7 @@ class NetBackend:
         """What this backend did that the plan did not ask for (report.json ``deviations``)."""
         return {
             "power_topups": self.power_topups,
+            "coal_mined": self.coal_mined,
             "power_poles": list(self.pole_log),
             "power_repairs": list(self.repair_log),
         }
@@ -98,7 +112,10 @@ class NetBackend:
         """For the supervisor's progress lines."""
         if not (self.power_topups or self.pole_log):
             return ""
-        return f"deviations: {len(self.pole_log)} poles, {self.power_topups} boiler top-ups"
+        return (
+            f"deviations: {len(self.pole_log)} poles, {self.power_topups} fuel top-ups, "
+            f"{self.coal_mined} coal mined"
+        )
 
     # -- observation ---------------------------------------------------------------
 
@@ -363,27 +380,76 @@ class NetBackend:
         self.pole_log.append({"step": step.id, "x": x, "y": y})
         return True
 
+    def _go_home(self, home: tuple[float, float]) -> None:
+        """Walk back to where a hook found us: the step that follows checks entities from there
+        (m5-2211: the repair ended 140 tiles away and the wait's chest check failed)."""
+        try:
+            here = self.pose()
+            if math.hypot(here[0] - home[0], here[1] - home[1]) > HOME_TOLERANCE:
+                self.log(f"[netexec] walking back to ({home[0]:.1f}, {home[1]:.1f})")
+                self.mover.goto(home[0], home[1], tol=1.0)
+        except Exception as exc:  # a failed walk back must not fail the step that follows
+            self.log(f"[netexec] walk back: {type(exc).__name__}: {exc}")
+
+    def _gather_coal(self, want: int) -> int:
+        """Mine coal by hand from the nearest patch; returns how many were gained."""
+        if self.clock() < self._coal_retry_at:
+            return 0
+        before = self._count("coal")
+        spot = self._richer_spot("coal", COAL_SEARCH_RADIUS)
+        if spot is None:
+            self.log("[netexec] fuel: no coal patch in the scan; cannot restock")
+        else:
+            self.log(f"[netexec] fuel: out of coal; mining {want} at {spot}")
+            self.do_mine_resource(
+                Step(
+                    id="fuel-mine-coal",
+                    kind="mine_resource",
+                    params={"resource": "coal", "count": want, "x": spot[0], "y": spot[1]},
+                    timeout=COAL_TRIP_TIMEOUT,
+                )
+            )
+        got = self._count("coal") - before
+        self.coal_mined += max(got, 0)
+        if got <= 0:
+            self._coal_retry_at = self.clock() + COAL_RETRY_AFTER
+        return got
+
     def power_guard(self) -> int:
-        """Put coal in boilers that have run dry; returns how many were fuelled.
+        """Put coal in boilers and furnaces that have run dry; returns how many were fuelled.
 
         The compiled plan fuels its first boiler by hand a few times and then assumes a coal
         loop feeds the boilers; live, nothing built so far routes coal to them (the plan's
         "layout gaps"), so the boiler starves and every machine on it stops (m5-1255: eight
-        assemblers, 100 iron plates in, no gear in 150 s, the boiler's fuel slot empty). A
-        reported deviation from the plan (`power_topups`), made only with coal in hand."""
+        assemblers, 100 iron plates in, no gear in 150 s, the boiler's fuel slot empty). At
+        m5-2211 two top-ups emptied the character's coal and the factory sat dry for 541k
+        ticks, so with too little coal in hand it mines some (`coal_mined`) and walks back.
+        Boilers first, then furnaces. A reported deviation from the plan (`power_topups`)."""
         self._power_checked = self.clock()
         fuelled = 0
         try:
+            home = self.pose()
+        except Exception as exc:
+            self.log(f"[netexec] power guard: {type(exc).__name__}: {exc}")
+            return 0
+        try:
             view = self.observe()
-            for e in view.entities:
-                if e.name != "boiler" or sum((e.fuel or {}).values()) > POWER_LOW:
-                    continue
+            dry = [
+                e
+                for names in (("boiler",), FURNACES)
+                for e in view.entities
+                if e.name in names and sum((e.fuel or {}).values()) <= POWER_LOW
+            ]
+            if dry and view.count("coal") < POWER_MIN_COAL:
+                self._gather_coal(COAL_TRIP)
+                view = self.observe()
+            for e in dry:
                 coal = view.count("coal")
                 if coal < POWER_MIN_COAL:
-                    self.log(f"[netexec] boiler at ({e.x}, {e.y}) is dry and I hold {coal} coal")
+                    self.log(f"[netexec] {e.name} at ({e.x}, {e.y}) is dry and I hold {coal} coal")
                     break
-                put = min(coal, POWER_FILL)
-                self.log(f"[netexec] boiler at ({e.x}, {e.y}) is dry: putting {put} coal in")
+                put = min(coal, POWER_FILL if e.name == "boiler" else FURNACE_FILL)
+                self.log(f"[netexec] {e.name} at ({e.x}, {e.y}) is dry: putting {put} coal in")
                 step = Step(
                     id=f"power-guard-{e.x}-{e.y}",
                     kind="insert",
@@ -395,12 +461,16 @@ class NetBackend:
                 view = self.observe()
         except Exception as exc:  # a failed top-up must not fail the step that came after it
             self.log(f"[netexec] power guard: {type(exc).__name__}: {exc}")
+        self._go_home(home)
         return fuelled
 
     def before_wait(self, step: Step) -> None:
-        """A wait is about machines producing: see that they have fuel and power first."""
+        """A wait is about machines producing: see that they have fuel and power first, then
+        stand where the wait's checks expect us (the repair walks the whole factory)."""
         self.power_guard()
+        home = self.pose()
         self.power_repair(step)
+        self._go_home(home)
 
     def settle(self, step: Step) -> None:
         self.session.flush()
