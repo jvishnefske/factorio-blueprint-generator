@@ -854,6 +854,7 @@ def test_mine_chops_a_tree_whose_trunk_is_past_the_tolerance_of_the_tile_centre(
     assert "mined out 1" in detail
     assert world.inv.get("tree-03", 0) == 1
 
+
 def furnace(world, fuel, x=12.0, y=0.0):
     world.entities.append(EntityView(0, "Furnace", "stone-furnace", x, y, 0, None, {}, dict(fuel)))
 
