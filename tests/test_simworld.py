@@ -1307,3 +1307,20 @@ def test_a_fill_to_insert_tops_a_boiler_up_to_the_level_and_no_further():
     boiler.fuel = {}
     act(world, "insert", x=0.5, y=0.0, item="coal", count=20, fill_to=40)
     assert boiler.fuel["coal"] == 20.0  # never more than the step's count
+
+
+def test_a_machine_holding_a_hair_under_one_crafts_worth_still_crafts():
+    """Inputs are fractional rates, so 60 can arrive as 59.99999999999999.
+
+    Floored, that is no craft: the M10 starter pack's assembler stood full and
+    idle for 13 000 s on 59.99999999999999 foundations.
+    """
+    world = sw.SimWorld(researched={"automation"})
+    world.entities.append(sw.SimEntity(name="solar-panel", x=0.5, y=0.5))
+    machine = sw.SimEntity(
+        name="assembling-machine-1", x=10.5, y=10.5, recipe="iron-gear-wheel", connected=True
+    )
+    machine.inputs["iron-plate"] = 2 - 2e-15
+    world.entities.append(machine)
+    world.advance(30)
+    assert world.production.get("iron-gear-wheel", 0) >= 1
