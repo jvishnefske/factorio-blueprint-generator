@@ -126,7 +126,11 @@ class PristineServer:
         run_dir: Path | None = None,
         save: Path | None = None,
         extra_args: list[str] | None = None,
+        scenario: str | None = None,
     ):
+        #: A scenario already written to <run dir>/scenarios/<name> (live/race.py): the server
+        #: loads it instead of a save. Still no console, no mod.
+        self.scenario = scenario
         self.bind = bind
         #: Extra command-line arguments (az/real: ``--rcon-port``/``--rcon-password`` for the
         #: flagged non-pristine fast mode). None keeps the console-free default.
@@ -147,10 +151,13 @@ class PristineServer:
         return self.proc.pid
 
     def start(self, timeout: float = 180.0) -> PristineServer:
-        template = self.start_save or ensure_template(self.root, self.seed)
         (self.dir / "saves").mkdir(parents=True, exist_ok=True)  # a seeded run already has one
         save = self.dir / "saves" / "server.zip"
-        shutil.copyfile(template, save)
+        if self.scenario is None:
+            shutil.copyfile(self.start_save or ensure_template(self.root, self.seed), save)
+        else:
+            mgs = self.dir / "map-gen-settings.json"
+            mgs.write_text(json.dumps({"seed": self.seed}))
         (self.dir / "config.ini").write_text(
             f"[path]\nread-data={oracle.FACTORIO_DATA}\nwrite-data={self.dir}\n"
         )
@@ -159,8 +166,16 @@ class PristineServer:
             str(oracle.FACTORIO_BIN),
             "-c",
             str(self.dir / "config.ini"),
-            "--start-server",
-            str(save),
+            *(
+                ["--start-server", str(save)]
+                if self.scenario is None
+                else [
+                    "--start-server-load-scenario",
+                    self.scenario,
+                    "--map-gen-settings",
+                    str(self.dir / "map-gen-settings.json"),
+                ]
+            ),
             "--server-settings",
             str(self.dir / "server-settings.json"),
             "--port",

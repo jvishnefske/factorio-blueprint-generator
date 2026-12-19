@@ -202,6 +202,7 @@ class ServerState(State):
         vtables: VTableIndex,
         tick=None,
         sleep=time.sleep,
+        hint: tuple[float, float] | None = None,
     ):
         self.mem = mem
         self.surface_map = SurfaceMap(mem)
@@ -218,7 +219,10 @@ class ServerState(State):
         )
         self.sleep = sleep
         self._char = 0
-        self._last_pos: tuple[float, float] | None = None
+        #: Where this player's Character is expected (its spawn). With several players on
+        #: the server (live/race.py) the heap scan holds several Characters; the one nearest
+        #: the last known position is ours, and `hint` is the position before the first read.
+        self._last_pos: tuple[float, float] | None = hint
 
     # -- construction ------------------------------------------------------------
 
@@ -230,6 +234,7 @@ class ServerState(State):
         offsets_cache: Path | None = None,
         log=print,
         sleep=time.sleep,
+        hint: tuple[float, float] | None = None,
     ) -> ServerState:
         """Attach to a running server (our child). `tick` is a sensor with
         ``read()`` (see :class:`ClientTick`) or a plain callable."""
@@ -246,7 +251,7 @@ class ServerState(State):
         mem = ServerMemory(pid)
         if tick is not None and not hasattr(tick, "read"):
             tick = _CallableTick(tick)
-        st = cls(pid, mem, base, offs, VTableIndex.from_json(offs["vtables"]), tick, sleep)
+        st = cls(pid, mem, base, offs, VTableIndex.from_json(offs["vtables"]), tick, sleep, hint)
         try:
             if st._character() is None:
                 raise RuntimeError("no Character on the server (has the player joined?)")
