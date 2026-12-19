@@ -70,6 +70,34 @@ def format_report(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _report(ledger: epochs.EpochLedger) -> int:
+    rows = report_rows(ledger.records())
+    print(format_report(rows))
+    print(json.dumps(rows, indent=1))
+    return 0
+
+
+def _check(root: Path, npz: Path) -> int:
+    from az.traces import check
+
+    cfg = epochs.EpochConfig(root=root, lan_root=root, code_dir=root)
+    train, held = epochs.load_corpus(cfg)
+    print(json.dumps(check.check(confined(npz, SCRATCH_ROOT), train, held), indent=1))
+    return 0
+
+
+def _next_seed(cfg: epochs.EpochConfig, ledger: epochs.EpochLedger) -> int:
+    seed, draws = seeds.choose(ledger.used_seeds(), epochs.default_screen(cfg))
+    print(json.dumps({"seed": seed, "draws": draws}, indent=1))
+    return 0
+
+
+def _epochs(cfg: epochs.EpochConfig, ledger: epochs.EpochLedger, n: int) -> int:
+    epochs.run_epochs(cfg, n)
+    print(format_report(report_rows(ledger.records())))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     ap.add_argument("command", choices=("epochs", "report", "next-seed", "check"))
@@ -85,19 +113,11 @@ def main(argv: list[str] | None = None) -> int:
     root = confined(args.root, SCRATCH_ROOT)
     ledger = epochs.EpochLedger(root / "epochs.jsonl")
     if args.command == "report":
-        rows = report_rows(ledger.records())
-        print(format_report(rows))
-        print(json.dumps(rows, indent=1))
-        return 0
+        return _report(ledger)
     if args.command == "check":
-        from az.traces import check
-
         if args.npz is None:
             ap.error("check needs --npz")
-        cfg = epochs.EpochConfig(root=root, lan_root=root, code_dir=root)
-        train, held = epochs.load_corpus(cfg)
-        print(json.dumps(check.check(confined(args.npz, SCRATCH_ROOT), train, held), indent=1))
-        return 0
+        return _check(root, args.npz)
     if args.lan_root is None or args.code is None:
         ap.error("this command needs --lan-root and --code")
     cfg = epochs.EpochConfig(
@@ -109,12 +129,8 @@ def main(argv: list[str] | None = None) -> int:
         train_steps=args.train_steps,
     )
     if args.command == "next-seed":
-        seed, draws = seeds.choose(ledger.used_seeds(), epochs.default_screen(cfg))
-        print(json.dumps({"seed": seed, "draws": draws}, indent=1))
-        return 0
-    epochs.run_epochs(cfg, args.epochs)
-    print(format_report(report_rows(ledger.records())))
-    return 0
+        return _next_seed(cfg, ledger)
+    return _epochs(cfg, ledger, args.epochs)
 
 
 if __name__ == "__main__":

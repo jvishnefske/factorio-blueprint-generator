@@ -202,3 +202,16 @@ def test_main_writes_checkpoint_npz_and_metrics(tmp_path, monkeypatch):
     init = str(out / "epoch-01.npz")
     rc = T.main([*common, "--name", "epoch-02", "--steps", "10", "--init", init])
     assert rc == 0 and json.loads((out / "epoch-02.metrics.json").read_text())["warm_start"]
+
+
+def test_main_rejects_a_checkpoint_name_that_escapes_the_out_directory(tmp_path, monkeypatch):
+    from az.traces import format as fmt
+    from factorio_bot import safepath
+
+    monkeypatch.setattr(T, "SCRATCH_ROOT", str(tmp_path))
+    monkeypatch.setattr(safepath, "SCRATCH_ROOT", str(tmp_path))
+    ds_path = ds_mod.save(make_ds(), tmp_path / "ds" / "d.npz")
+    argv = ["--dataset", str(ds_path), "--out", str(tmp_path / "out"), "--device", "cpu"]
+    with pytest.raises(fmt.TraceError):
+        T.main([*argv, "--name", "../evil"])
+    assert not (tmp_path / "evil.npz").exists()

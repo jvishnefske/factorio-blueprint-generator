@@ -29,6 +29,7 @@ from torch.nn import functional as F
 from az import macro
 from az.model import AZNet, NetConfig, load_npz_into
 from az.traces import dataset as ds_mod
+from az.traces import format as fmt
 from factorio_bot.safepath import SCRATCH_ROOT, confined
 
 
@@ -310,6 +311,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     ds = ds_mod.load(confined(args.dataset, SCRATCH_ROOT))
     out = confined(args.out, SCRATCH_ROOT)
+    name = fmt.plain_name(args.name)
     out.mkdir(parents=True, exist_ok=True)
     settings = Settings(steps=args.steps, lr=args.lr, seed=args.seed)
     init = confined(args.init, SCRATCH_ROOT) if args.init else None
@@ -327,9 +329,9 @@ def main(argv: list[str] | None = None) -> int:
         "settings": metrics["settings"],
     }
     stats = metrics.pop("stats")
-    export(model, out / f"{args.name}.npz", meta, {k: v for k, v in stats.items()})
-    torch.save({"model": model.state_dict(), "meta": meta}, out / f"{args.name}.pt")
-    (out / f"{args.name}.metrics.json").write_text(
+    export(model, out / f"{name}.npz", meta, {k: v for k, v in stats.items()})
+    torch.save({"model": model.state_dict(), "meta": meta}, out / f"{name}.pt")
+    (out / f"{name}.metrics.json").write_text(
         json.dumps(
             {**metrics, "meta": {k: meta[k] for k in ("epoch", "seed", "families")}}, indent=1
         )
