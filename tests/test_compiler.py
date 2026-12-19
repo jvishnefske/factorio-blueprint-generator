@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT))
 from factorio_bot import gamedata, techstate  # noqa: E402
 from live import compiler as co  # noqa: E402
 from live.engine import Engine  # noqa: E402
+from live.mission import Step  # noqa: E402
 from live.simworld import (  # noqa: E402
     FACING,
     SimMap,
@@ -395,8 +396,9 @@ def test_the_m3_mission_places_the_pump_facing_the_lake_and_the_engine_turned():
 
 
 def test_power_module_grows_the_plant_away_from_the_water():
-    """From M5 on: more boilers and engines, behind the first plant."""
-    comp = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD)
+    """The legacy pool (belt_logistics off): more boilers and engines, behind
+    the first plant. With belts, a belt-fed row instead (test_beltnet)."""
+    comp = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD, config=co.Config(belt_logistics=False))
     comp.researched.update({"steam-power", "electronics"})
     comp.power_module(3.0e6)
     plant = comp.power_plant
@@ -749,8 +751,16 @@ def test_smeltery_is_sized_for_the_whole_plan_not_per_pack():
     """
     comp = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD)
     mission = comp.compile(through="M6")
-    iron = [m for m in mission.meta["modules"] if m["name"].startswith("smelting-iron-plate")]
+    # The bus smeltery: red science's own belted column (smelting-*-red,
+    # campaign C3b) feeds only red science, never the shared pool.
+    iron = [
+        m
+        for m in mission.meta["modules"]
+        if m["name"].startswith("smelting-iron-plate") and not m["name"].endswith("-red")
+    ]
     assert len(iron) == 1, "more than one iron smeltery was built"
+    red = [m["name"] for m in mission.meta["modules"] if m["name"].endswith("-red")]
+    assert sorted(red) == ["smelting-copper-plate-red", "smelting-iron-plate-red"]
     # The research plan needs about 4.9 iron ore/s; the smeltery carries that
     # plus a hand-crafting allowance, and the installed rate is tracked so a
     # later consumer only adds the shortfall.
@@ -793,6 +803,21 @@ def test_hand_mining_never_names_ore_under_a_building_or_out_of_reach():
         c.mining_tile("stone")
 
 
+def test_hand_mining_keeps_out_of_a_placed_drills_mining_area():
+    """Offline C3b (m5-4055): an electric drill mines a 5x5 square, a tile
+    past its 3x3 body; the hands named such a tile, the drill had emptied it,
+    and the game (and the simulator) went to ore out of reach instead."""
+    tiles = {(x, 0): "copper-ore" for x in range(12)}
+    c = co.Compiler(terrain=SimMap(resources=tiles), gd=GD, config=co.Config())
+    c.stock["electric-mining-drill"] = 1
+    c.pos = (0.5, 3.5)
+    c.place("electric-mining-drill", (1, -1), direction=4)  # body x 1..3, area x 0..4
+    assert c.mining_tile("copper-ore") == (5, 0)
+    c.pos = (4.5, 3.5)
+    c.mine_resource("copper-ore", 3)
+    assert c.steps[-1].params["x"] == 5.5
+
+
 def test_hand_mining_skips_ore_walled_in_by_buildings():
     """The nearest free copper tile can be a gap between electric drills: no
     ground within reach of it can be walked to, so a farther tile is used."""
@@ -824,3 +849,192 @@ def test_hand_mining_goes_where_the_order_fits_on_finite_ore():
     # More than the whole map: the nearest reachable tile, with a note.
     assert c.mining_tile("copper-ore", 500) == (0, 0)
     assert any("has 500 ore" in n for n in c.notes)
+
+
+def test_later_power_grows_behind_the_first_row_not_along_new_shore():
+    """The model map's lake has room for few rows (M8 ran out of shore with
+    one new row per milestone): later rows are laid behind a row already
+    built, on its pump's pipe column, and only then on new shore."""
+    comp = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD)
+    comp.compile(through="M8")
+    assert comp.power_rows and max(p["rows"] for p in comp.power_rows) > 1
+    pumps = [s for s in comp.steps if s.kind == "place" and s.params["entity"] == "offshore-pump"]
+    assert len(pumps) == 1 + len(comp.power_rows)  # M3's plant + one per row plant
+    assert sum(len(p["boilers"]) for p in comp.power_rows) * 1.8e6 + 0.9e6 >= 0.99 * (
+        comp.power_capacity
+    )
+
+
+def test_a_chop_aims_at_the_tree_when_its_tile_centre_misses_the_tree():
+    """Live m5-0397-chop (every run since iter 6; oracle on a copy of
+    run-20261214-072119 at tick 1325234: the tree still stands): the chop
+    aimed at the tile centre (-30.5, -42.5), outside the box of the tree at
+    (-30.69, -43.0) (y -43.40..-42.60), mined nothing, and its own check
+    (no tree within 0.45 of the aim) passed, so the plan counted 4 wood
+    that never came and m5-0562's third pole craft starved."""
+    db = {
+        "trees": [
+            # The live tree: its tile centre misses it.
+            {
+                "x": -30.6875,
+                "y": -43.0,
+                "x0": -31.0859,
+                "y0": -43.3984,
+                "x1": -30.2890,
+                "y1": -42.6016,
+            },
+            # m1-0002's tree: its tile centre hits it, so that step is unchanged.
+            {
+                "x": 19.1875,
+                "y": -42.375,
+                "x0": 18.789,
+                "y0": -42.7734,
+                "x1": 19.5859,
+                "y1": -41.9766,
+            },
+        ]
+    }
+    terrain = SimMap.from_oracle(db)
+    assert terrain.aim((-31, -43)) == (-30.6875, -43.0)
+    assert terrain.aim((19, -43)) == (19.5, -42.5)
+    comp = co.Compiler(terrain=terrain, gd=GD)
+    comp.pos = (-30.0, -40.0)
+    comp.chop_wood(8)
+    aims = [(s.params["x"], s.params["y"]) for s in comp.steps if s.kind == "mine"]
+    assert (-30.6875, -43.0) in aims and (19.5, -42.5) in aims
+    # The simulator refuses what the game refused: beside the tree is nothing.
+    world = SimWorld(gd=GD, sim_map=SimMap.from_oracle(db))
+    world.x, world.y = -30.5, -41.0
+    miss = Step(id="a", kind="mine", params={"x": -30.5, "y": -42.5, "tol": 0.45})
+    assert "nothing to mine" in world.do_mine(miss)
+    hit = Step(id="b", kind="mine", params={"x": -30.6875, "y": -43.0, "tol": 0.45})
+    assert "mined" in world.do_mine(hit) and world.inventory.get("wood", 0) == 4
+
+
+def test_a_chop_aims_clear_of_the_tree_drawn_in_front_of_it():
+    """Live m5-0724-chop (run-20261214-090852, frame 41:10): the cursor on the
+    trunk of the tree-04 at (116.94, -11.31) was inside the selection box of
+    the tree-04 in front of it at (116.375, -9.625) (a tree's box reaches 2.2
+    tiles above its trunk). The game selected that one (out of reach), 3 x
+    90 s of mining got no wood, and the check (no *tree-01* there) passed
+    because the map dump names no tree."""
+
+    def tree(x, y):
+        return {
+            "x": x,
+            "y": y,
+            "x0": x - 0.3984,
+            "y0": y - 0.3984,
+            "x1": x + 0.3984,
+            "y1": y + 0.3984,
+        }
+
+    db = {"trees": [tree(116.9375, -11.3125), tree(116.375, -9.625)]}
+    terrain = SimMap.from_oracle(db)
+    back, front = (116, -12), (116, -10)
+    ax, ay = terrain.aim(back)
+    # Inside its own selection box, clear of the front tree's by the margin.
+    assert 116.9375 - 0.9 < ax < 116.9375 + 0.9 and -11.3125 - 2.2 < ay < -11.3125 + 0.6
+    assert not (116.375 - 1.05 <= ax <= 116.375 + 1.05 and -9.625 - 2.35 <= ay <= -9.625 + 0.75)
+    assert terrain.selected((ax, ay)) == back
+    assert terrain.selected((116.9375, -11.3125)) == front  # what the old aim hit
+    assert terrain.aim(front) == (116.5, -9.5)  # its tile centre, as live m5-0728 mined it
+
+    comp = co.Compiler(terrain=terrain, gd=GD)
+    comp.pos = (117.4, -13.1)
+    comp.chop_wood(4)
+    (chop,) = [s for s in comp.steps if s.kind == "mine"]
+    assert (chop.params["tx"], chop.params["ty"]) == (116.9375, -11.3125)
+    assert (chop.params["x"], chop.params["y"]) == (ax, ay)
+    gone = chop.expect[0]
+    assert gone.kind == "no_entity_at" and "name" not in gone.args
+    assert (gone.args["x"], gone.args["y"]) == (116.9375, -11.3125)
+
+    # The simulator refuses what the game refused, and mines the new aim.
+    world = SimWorld(gd=GD, sim_map=SimMap.from_oracle(db))
+    world.x, world.y = 117.4, -13.1
+    old = Step(id="a", kind="mine", params={"x": 116.9375, "y": -11.3125, "tol": 0.45})
+    assert "is selected there" in world.do_mine(old)
+    assert world.inventory.get("wood", 0) == 0
+    new = Step(id="b", kind="mine", params=dict(chop.params))
+    assert "mined" in world.do_mine(new) and world.inventory.get("wood", 0) == 4
+    assert back not in world.map.trees and front in world.map.trees
+
+
+def test_a_ring_of_belts_is_no_wall_but_no_place_to_stand():
+    """CI of PR #26/#27 (model map, m5-4311-walk): a stand spot between two
+    belt columns and two underground ends counted as walled in. The game's
+    character walks across belts (their collision mask has no "player"
+    layer), and the live navigator reads those masks and does. Standing on
+    a belt stays out: it carries the character away."""
+    c = co.Compiler(terrain=SimMap(resources={}, water=set()), gd=GD)
+    ring = {(x, y) for x in range(-3, 4) for y in range(-3, 4)} - {
+        (x, y) for x in range(-2, 3) for y in range(-2, 3)
+    }
+    for x, y in sorted(ring):
+        c.place("transport-belt", (x, y), direction=4)
+    c.pos = (10.5, 10.5)
+    assert c.can_reach(0.5, 0.5)
+    assert not c.can_stand(-2.5, 0.5)  # on the ring itself
+    # A wall of chests is still a wall.
+    c2 = co.Compiler(terrain=SimMap(resources={}, water=set()), gd=GD)
+    c2.built |= ring
+    c2.pos = (10.5, 10.5)
+    assert not c2.can_reach(0.5, 0.5)
+
+
+def test_a_tree_whose_box_reaches_into_a_tile_is_cleared_before_building_there():
+    """Live m5-0848-belt-coal (run-20261214-095729, frame 46:09): the game
+    refused the coal belt at (101.5, -19.5) with "Dead grey trunk is in the
+    way". The trunk stood at (100.69, -18.94), so the map filed it under tile
+    (100, -19), but its collision box (oracle: x 100.09..101.29, y
+    -19.54..-18.34) reaches into the belt's tile (101, -20). clear_block only
+    looked at the trees filed under the block's own tiles and mined nothing;
+    the simulator, checking the same way, placed the belt."""
+    trunk = {
+        "name": "dead-grey-trunk",
+        "x": 100.6875,
+        "y": -18.9375,
+        "x0": 100.08984375,
+        "y0": -19.53515625,
+        "x1": 101.28515625,
+        "y1": -18.33984375,
+    }
+    # Beside it, a tree whose box only grazes the tile's edge (inside the 0.1
+    # a belt's own box stops short of its tile) is not in the way.
+    graze = {"x": 102.45, "y": -18.45, "x0": 102.05, "y0": -18.85, "x1": 102.85, "y1": -18.05}
+    db = {"trees": [trunk, graze]}
+    terrain = SimMap.from_oracle(db)
+    assert terrain.covering((101, -20)) == [(100, -19)]
+    assert terrain.covering((100, -19)) == [(100, -19)]
+    assert terrain.covering((102, -20)) == []
+
+    comp = co.Compiler(terrain=terrain, gd=GD)
+    comp.pos = (104.9, -18.6)
+    comp.clear_block(101, -20, 1, 1)
+    (clear,) = [s for s in comp.steps if s.kind == "mine"]
+    assert clear.expect[0].args["x"] == 100.6875 and clear.expect[0].args["y"] == -18.9375
+    # Live m5-0847-clear (run-20261214-113419): aimed at the tile centre
+    # (100.5, -18.5) with tol 0.45, the action looked for the trunk within
+    # 0.45 of the aim; it stands 0.48 off, so "nothing to mine" x 3. The step
+    # names the trunk, and the simulator refuses the old one.
+    assert (clear.params["tx"], clear.params["ty"]) == (100.6875, -18.9375)
+    world = SimWorld(gd=GD, sim_map=SimMap.from_oracle(db))
+    world.x, world.y = 101.6, -17.9
+    old = Step(id="o", kind="mine", params={"x": 100.5, "y": -18.5, "tol": 0.45})
+    assert "further off" in world.do_mine(old)
+
+    # The simulator refuses what the game refused, until the trunk is mined.
+    world = SimWorld(gd=GD, sim_map=SimMap.from_oracle(db), inventory={"transport-belt": 1})
+    world.x, world.y = 104.9, -18.6
+    belt = Step(
+        id="b",
+        kind="place",
+        params={"entity": "transport-belt", "x": 101.5, "y": -19.5, "direction": 12},
+    )
+    assert "blocked by a dead-grey-trunk" in world.do_place(belt)
+    assert world.inventory["transport-belt"] == 1
+    world.x, world.y = 101.6, -17.9
+    assert "mined" in world.do_mine(Step(id="m", kind="mine", params=dict(clear.params)))
+    world.x, world.y = 104.9, -18.6
+    assert "placed transport-belt" in world.do_place(belt)

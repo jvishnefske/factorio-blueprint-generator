@@ -387,6 +387,20 @@ def test_craft_searches_the_recipe_clicks_and_waits_for_the_items():
     assert ("close_guis",) in session.calls
 
 
+def test_craft_clicks_the_result_slot_the_step_names():
+    """Live m5-0556 (run-20261214-064456): "inserter" lists the burner
+    inserter first, and clicking the first result crafted burner inserters.
+    The step's slot (column, row) moves the click by the grid pitch (30 px
+    on the video)."""
+    state = crafting_state("inserter")
+    live, session, _ = backend(state=state)
+    detail = live.do_craft(step("craft", item="inserter", count=2, slot=[1, 0], timeout=60.0))
+    at = (actions.FIRST_RECIPE_SLOT[0] + 30, actions.FIRST_RECIPE_SLOT[1])
+    assert session.calls.count(("click", *at, 1)) == 2
+    assert ("click", *actions.FIRST_RECIPE_SLOT, 1) not in session.calls
+    assert "crafted 2x inserter" in detail
+
+
 def test_a_one_item_craft_spends_under_two_seconds_in_fixed_pauses():
     """Measured live: 3.05 s of the 4.9 s a craft took were fixed sleeps
     (live/runs/m3/timing-before.json). The pauses are named constants now;
@@ -632,6 +646,29 @@ def test_mine_stops_when_the_tree_is_gone_even_though_a_stump_took_its_place():
     detail = live.do_mine(step("mine", x=3.5, y=0.5, tol=0.5, mine_timeout=60.0))
     assert "mined out" in detail
     assert calls["n"] == 3  # it did not wait out the timeout
+
+
+def test_mine_aimed_off_the_trunk_watches_the_trunk():
+    """A tree whose trunk lies in the box of the tree in front is clicked
+    higher up (live m5-0724): the cursor goes to x/y, the tree watched is the
+    one at tx/ty, even though nothing stands within tol of the cursor."""
+    tree = EntityView(ptr=1, cls="Tree", name="tree-04", x=3.5, y=0.5)
+    state = FakeState(pose=(0.0, 0.0), entities=[tree])
+    live, session, _ = backend(state=state)
+    original = state.entities_near
+    calls = {"n": 0}
+
+    def felled(x, y, radius, contents=False):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            state.entities = []
+        return original(x, y, radius, contents)
+
+    state.entities_near = felled
+    detail = live.do_mine(step("mine", x=4.0, y=-1.0, tx=3.5, ty=0.5, tol=0.45, mine_timeout=10.0))
+    assert "mined out" in detail
+    assert ("move", *live.screen((4.0, -1.0))) in session.calls
+    assert ("move", *live.screen((3.5, 0.5))) not in session.calls
 
 
 def test_mine_with_nothing_there_does_not_hold_the_button():
@@ -1612,6 +1649,32 @@ def test_a_step_that_failed_twice_is_tried_from_another_side_each_time():
     for spot in mover.trips:
         state.pose.xy = spot
         assert live.clickable(live.screen((14.0, 10.0)))  # the target is on the world from there
+
+
+def test_reapproach_does_not_stand_on_a_belt():
+    """Live m5-0848-belt-coal (run-20261214-095729): building a west-running
+    coal belt from its east end, the third attempt walked to the spot east of
+    the target, (104.5, -19.5), which was on the belt just laid. The belt
+    carried the character to its end at (101.98, -19.6), onto the tile it
+    was to build on; three walks back ended 2.53 short. The next side whose
+    spot is off every belt is taken instead."""
+    belts = [
+        EntityView(ptr=i, cls="TransportBelt", name="transport-belt", x=x, y=-19.5, direction=12)
+        for i, x in enumerate((102.5, 103.5, 104.5, 105.5))
+    ]
+    state = FakeState(pose=(105.27, -18.58), entities=belts)
+    mover = TeleportMover(state)
+    live, _, _ = backend(state=state, mover=mover)
+    place = step("place", entity="transport-belt", x=101.5, y=-19.5, direction=12)
+    keep = 0.5 + actions.APPROACH_DISTANCE
+    assert live.reapproach(place, 3) == (101.5, -19.5 - keep)  # north, not east
+    assert mover.trips == [(101.5, -19.5 - keep)]
+    # West of the belt's end is free ground: attempt 5 goes there as before.
+    assert live.reapproach(place, 5) == (101.5 - keep, -19.5)
+    # A splitter turned east covers two tiles across the line.
+    split = EntityView(ptr=9, cls="Splitter", name="splitter", x=104.5, y=-20.0, direction=4)
+    state.entities = [split]
+    assert live._on_belt((104.5, -20.6)) and not live._on_belt((104.5, -18.4))
 
 
 def test_reapproach_keeps_clear_of_big_things_and_leaves_other_steps_alone():

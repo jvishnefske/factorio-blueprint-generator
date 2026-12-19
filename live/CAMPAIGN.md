@@ -27,15 +27,90 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
 - [x] C2 FINITE ORE: carry per-tile ore amounts into the compiler and simworld; drills are placed/relocated on
       remaining ore and the bootstrap pairs hand over before depletion (the live m5-0381 stall: drill at (65,15) exhausted).
       Sim M5 on the real map with finite ore must pass; then prove it live from the M3 checkpoint.
-- [ ] C3 LOGISTICS v1 (M5): route belts from electric drills to the smelter columns and between blocks (smelters ->
+- [~] C3 LOGISTICS v1 (M5): split. C3a DONE (iter 3), C3b DONE (iter 5, PR #23: smelters -> red lanes, drills
+      -> smelters, coal on its own drilled lane, plate taps gone). Left: C3c live check, BLOCKED on C4's m5-0223
+      (no live M5 gets past its first step); do it as part of C4's next live run (labs' green/blue taps stay).
+      Original text: route belts from electric drills to the smelter columns and between blocks (smelters ->
       red science -> labs), power poles reaching every block; emit them as ordinary place steps with a sim that models
       belt/inserter flow and REFUSES what the game refuses. No more "connected pool" for M5's chain. Verify live: items
       actually move (plates counted at the far end by memory reads), red packs reach the labs.
-- [ ] C4 LIVE M5 at x10 from the M3 checkpoint: iterate (reproduce failure -> fix cause with a test -> rerun) until
+- [~] C4 LIVE M5 at x10 from the M3 checkpoint: iterate (reproduce failure -> fix cause with a test -> rerun) until
       `m5-red-automated` is reached in a report.json. Verify assembler-cell steps (set_recipe, insert/take on assemblers,
+      [iter 4: set_recipe new+change fixed (PR #22); iter 6: m5-0223 resume pose (PR #24), m5-0454 boiler,
+      m5-0558 wait out of sight, m5-0224 dead tick mirror, m5-0617 bad inventory pointer (PR #25); live M5
+      now 752/5121; iter 7: m5-0753 fixed offline (belt-fed boiler rows, PR #26), NOT run live;
+      next: live run from the M3 checkpoint, and the x10-sim stall at m5-4345 (row coal column runs dry);
+      iter 8: m5-4345 fixed offline (x10 sim M5 passes), m5-0556/m5-0397/m5-0609 fixed live (PR #27),
+      first boiler row built live; next: carry the live x10 run on past m5-0616;
+      iter 9: m5-0724 (chop into the tree in front) fixed + verified live, belts walkable (model m5-4311),
+      PR #31, live 840/5893; next: m5-0848 (carried along its own belt) and model M8/M10 m8-10034 pipe;
+      iter 10: m5-0848 (tree box one tile over) + m5-0847 + m5-0890/1034 (belt as goal) verified live,
+      m8-10034 pipes + LP m5-1481 fixed offline, m5-1037 boot coal fixed offline, PR #32, live 1040/5941;
+      next: m5-1037 live, sim fuel-slot cap (model m5-0873 furnace overfuel)]
       memory reads of assembler contents) and record which are real.
 - [ ] C5 M6 (green science, growing mining/smelting) the same way, from the M5 checkpoint.
 - [ ] C6 M7 (oil) and M8 (blue science) as far as the time allows: pipes/fluids layout is the next router.
+- [ ] C8 TICK TRACE + STALL DETECTOR (owner asked for it; do it ALONGSIDE live runs, not instead of C2b/C4). Step 1,
+      cheap, do first: a per-tick trace recorder for live runs, built on the merged live/tickstream.py + live/events.py
+      (B1 core): one compact file per run (e.g. trace.jsonl.gz / npz in the run dir, NOT the video archive) with, per game tick
+      or per N ticks: tick, pose, inventory deltas, entity-content/fuel diffs, held keys/clicks sent, current step id, gui
+      state. Reads only (memory read-only), runs in the recorder thread so it can never slow the run, off by default
+      cost: < 1 % of a tick; flag `--trace`/default on if cheap. Tests with a fake tick source. Step 2: a rule-based STALL
+      detector over the event stream (no net yet): "no progress" = no inventory/entity-content change, no pose change
+      during a wait/craft/mine for T game ticks, boiler/furnace fuel running out, ore under a drill reaching 0 (the
+      m5-0381 class). It raises an engine event within seconds instead of the 960 s wait timeout; the engine reacts by
+      refuelling/re-planning or failing the step early with the reason. Replay it over every saved journal/run in
+      ~/.hermes/cache/scratch/fbot/runs to measure false positives/negatives against the known stalls (m5-0381, m5-0753).
+      A small learned model (numpy MLP on CPU per tick; torch+ROCm GPU for training is available via
+      `nix-shell --impure -p "python3.withPackages(p:[p.torchWithRocm])"`, Vega gfx900, probe in
+      ~/.hermes/cache/scratch/rocm-probe) is a LATER step. OWNER DECISION (overrides "advisory"): the neural model is a
+      FEATURE-FLAGGED controller (`--neural PATH`, default OFF; off = today's deterministic path, byte-identical, a test
+      asserts it and that no torch/ROCm import happens) with FULL AUTHORITY over the action space, including BUILDING
+      and DELETING structures (place, rotate, pick up/mine any entity, insert/take, set recipe, walk), not just advice.
+      Authority is not restricted; engineering guardrails around it are required and are not authority limits:
+        (a) every neural action is logged with tick, features, action, outcome, so any run is replayable;
+        (b) TEARING DOWN ITS OWN FACTORY IS A LEGAL, INTENDED MOVE (owner: the point is the model and the metric so the
+            optimiser (Adam) finds the most efficient input sequence to win; demolishing and rebuilding is part of the
+            optimum). Nothing may penalise deletion per se, and no episode is "discarded because it deleted things".
+            Checkpoints (C1) exist only so live trials can be resumed/compared, never to veto the policy;
+        (f) THE METRIC IS THE WHOLE PROJECT; design it first, in live/neural/metric.py with tests:
+            - terminal objective: game ticks to rocket launch (the one number that matters), measured on the
+              calibrated sim; unreached = max horizon + penalty proportional to the goals-DAG distance remaining;
+            - dense shaping by a POTENTIAL FUNCTION Phi(state) built from live/goals.py (progress along the
+              prerequisite DAG: techs researched, goal predicates met, sustained production rates weighted by what they
+              unlock), reward r_t = gamma*Phi(s') - Phi(s) - tick_cost, so shaping cannot change the optimum
+              (potential-based, Ng et al.); no reward for entity counts, packs in chests or anything the policy can farm;
+            - a resource-discounted term only through real time (ticks), since tick is the true cost of everything:
+              walking, crafting, waiting, GUI overhead from the calibration constants;
+            - held-out checks against reward hacking: replay the top policies' action sequences through the unmodified
+              simulator variants (different seeds/ore layouts, calibrated GUI overhead +-20 %), and live from a checkpoint
+              at --fast; record sim-vs-live metric gap per replay in live/CALIBRATION.md (the sim is the metric: any gap is
+              a metric bug to fix, e.g. belts/trains not modelled);
+        (g) the optimiser: Adam on the parameters of either (i) a policy over MACRO actions (the verified primitives and
+            the compiler/LP build actions: "build module M at site S", "demolish entity set X", "walk", "wait", "research T"),
+            trained by policy gradient / evolution strategies with a baseline on the sim, or (ii) a learned differentiable
+            dynamics surrogate of the sim (trained on millions of sim rollouts on the ROCm GPU), then Adam directly on the
+            action sequence through the surrogate, re-checked in the exact sim. Raw per-tick keypresses are NOT the action
+            space (credit assignment over ~10^6 ticks is hopeless); the primitives already verify themselves.
+        (c) the engine's read-back verification still runs on every action (the neural layer decides WHAT, the
+            existing actions decide HOW and verify), and failed placements are fed back as training signal;
+        (d) train in the calibrated sim first (live/simworld.py with finite ore and belt flow), imitation from the
+            compiler's plans as the starting policy, then RL on sim time-to-milestone; only then a live trial from a
+            checkpoint at --fast, flagged non-pristine;
+        (e) the reports record `neural: PATH, actions N, builds N, deletes N`; the run never counts a milestone the
+            neural policy reached unless the live report lists it.
+      Rule fallback (the compiler's mission) takes over if the policy stalls (C8 step 2 detector fires) and the neural
+      episode is rolled back. The bot's default path stays numpy-only; torch is for offline training tools only.
+- [ ] C9 SIMULATOR UPDATES BY DEPENDENCY ORDER (owner: "add simulator updates to queue"; agy is writing the pure core
+      live/simdag.py on branch agy/task-5, review and merge it first). Then integrate into live/simworld.py: build the
+      production graph from the traced belt/inserter/drill/furnace/assembler/lab network (live/beltnet.py from C3) and
+      update upstream-before-downstream in `_step` instead of list order; edges that read previous-step state are
+      `delayed` (the coal->boiler->power->drill->coal loop is an SCC run with a one-step delay). Prove order
+      independence with a test that shuffles the entity list (results identical), keep the calibrated M1-M3 tolerances
+      (tests/test_calibration.py) green and re-fit if the gate moves, and measure the slow-suite wall time. Second
+      step: next-event jumps (earliest_completion) to skip idle substeps where the graph allows it, with an exactness
+      test against the fixed-step result on the same mission. Third step: a mission-step dependency DAG (read/write
+      sets: inventory items, entity ids, position, tech) so walk/craft/research can overlap in the sim as in the game.
 - [ ] C7 Calibration refresh: re-run `python -m live.calibrate` with the new live runs, extend the dataset beyond M3,
       re-check the sim tolerances, and use the calibrated clock for planner decisions.
 
@@ -68,3 +143,207 @@ by iterating on specific milestones from saved checkpoints. Sim is a tool, the l
   --from-checkpoint ~/.hermes/cache/scratch/fbot/checkpoints/M3-run-20261213-223312 --through M5 --fast 10.
   Next blocker: m5-0333-recipe (assembler recipe GUI: recipe stays None after every click), C3/C4 material; live
   depletion past M5 unverified until then.
+- 2026-12-14 iter 3, C3a DONE (C3 split: too large for one iteration). Branch campaign/c3-logistics-v1, commits
+  3fcf52c 42fe517 3ca8ed2 (stacked on #16/#17). live/beltnet.py traces belts/undergrounds (paired by placement order)/
+  splitters/inserters/drill outputs; simworld moves `belted` items only downstream along them (15/s per network, 8
+  items/belt tile, inserters only with a wired pole). live/beltroute.py: A* belts with underground hops (35 tests).
+  Compiler (Config.belt_logistics, default on): M5 red science + a 12-lab row belted, red packs on a routed belt into
+  the lab row's chest, which the M5 wait/checkpoint now read. Poles are chained to the plant by _wire_chain. Plates
+  into the red lanes and green/blue into the labs still come off the bus through 4 taps (layout gaps; live, they
+  are chests nobody fills). Offline: real map + finite ore M5 0 failures, 12239 s (was 11891 s). Model-map M5, M8 and
+  LP pass after two fixes the slow suite found (the chain spent the module's poles; tapped packs jammed the red belt,
+  m8-7281). M10 m9-13126-take fails on the baseline 0015bec too (pre-existing, not C3). Fast suite 1347 passed,
+  cov 95.52%. The M3-run-20261213-223312 checkpoint still resumes (222 steps kept). NO live run: a live M5 stops at
+  m5-0333-recipe before any belted module is built. Unverified in the game: the inserter direction convention, the
+  facing an underground exit reads back with, taps. Next blocker: m5-0333-recipe (C4's first bug) gates every live
+  C3 check, so the next iteration should take C3b offline or C4's recipe GUI.
+- 2026-12-14 iter 4, C4 started (C3b left for later: C4's recipe GUI gated every live check). PR
+  https://github.com/jvishnefske/factorio-blueprint-generator/pull/22 (branch campaign/c4-recipe-picker off main,
+  commits 053a54b 3927e38 42eddfc 9a1d7d9; on `campaign`: dba8d59 3099982 c424109 858924e). set_recipe had three
+  pixel bugs, each measured on the game's screen: (1) m5-0333: a recipe-less assembler opens the picker directly;
+  FIRST_RECIPE_SLOT (the crafting grid) is the picker's "Intermediate products" tab -> RECIPE_PICKER_SLOT (505,315).
+  (2) m5-0444 (change recipe): RECIPE_BUTTON (560,250) was inventory slot 7 of the machine GUI -> gear (938,357),
+  clicked only if memory says the machine has a recipe. (3) the dark burner-drill icon fails slot_filled ->
+  driver.icon_present (luminance spread on a 5x5 grid; empty 0-36, icons 130+). 9 new tests, each fails on the old code;
+  fast suite 1288 passed cov 95.94% (PR branch), ruff clean. Live x10 non-pristine from M3-run-20261213-223312:
+  run-20261214-020339 and -022904 verified all 8 red-pack set_recipes first try (443/3678 M5 steps, 0 recoveries
+  up to there), stopped at m5-0444 (fixes 2, 3). Fix 2 seen working on screenshots (gear -> picker); fix 3 NOT live-
+  verified: run-20261214-025002 died at m5-0223-mine_resource (its first M5 step). Next blocker (m5-0223): the
+  M3 checkpoint resumes with the character at a different x each run (37.86 / 36.08 / 39.49 at y 103.89; the save is
+  the same, so the character is likely mid-walk in it and keeps walking until the bot takes over); at 39.49 the copper
+  tile (25.5,105.5) is 14 tiles off and resource_tiles' `tiles or [center]` aims off-screen (xdotool mousemove -33).
+  Fix: settle/re-walk to the mission pose on resume and walk into reach instead of falling back to an unreachable
+  tile; then rerun to verify m5-0444. Dev-shell gap: reactivex (main's [rx] extra) is not in the flake; tests ran with
+  PYTHONPATH=/tmp/rxlib (uv pip --target).
+- 2026-12-14 iter 5, C3b DONE (offline). PR https://github.com/jvishnefske/factorio-blueprint-generator/pull/23
+  (branch campaign/c3-logistics-v1 = C3a + C3b, stacked on #16/#17; on `campaign`: 1835715 36237dc faec2ac).
+  Red science's plates no longer come through taps: each plate lane gets a belted stone-furnace column sized for red
+  alone (smelting-*-red), its plates routed into the lane; electric drill columns (SiteBook.drill_column: drills
+  facing east onto one collector, poles beside, chained to the plant) belt ore and coal into its lanes; the column
+  sits at the geometric median of port/ore/coal (coal is 60-90 tiles from both ore patches; beside the ore it cost
+  250 more belt pieces). Sim: belted burners' inserters load fuel off the belt (before: a belted furnace never
+  burned). Found + fixed: hand mining named a tile inside a feeder drill's 5x5 area that the drill had emptied
+  (m5-4055 out of reach) -> Compiler.drilled. Offline real map + finite ore: M5 0 failures, 5099 steps, 15807 s
+  (12239 s with taps), 735 red packs, all 5 belted furnaces + 4 red assemblers working. 7 new tests (all fail on
+  old code). Fast suite 1482 passed (2 test_perf fails: matplotlib missing from the dev shell, CI has it),
+  cov 95.48%, ruff clean; slow: both real-map M5, model M5, model M8 (43.5 min), M5 goal window, calibration pass. M3-run-20261213-223312
+  still resumes (222 kept; 4878 M5 steps on the live map, was ~3678: ~500 extra belt pieces = live time).
+  Also merged fbg/main into #16/#17 (PROGRESS.md doc conflict, both sides kept, fast suite green) - all of
+  #16 #17 #23 now MERGEABLE. NO live run. Next blocker: C4 m5-0223 resume pose (see iter 4), then C3c live check.
+- 2026-12-14 iter 6, C4 (not done; 5 blockers fixed). PRs https://github.com/jvishnefske/factorio-blueprint-generator/pull/24
+  (campaign/c4-resume-pose) and /pull/25 (campaign/c4-m5-power-sight), both off main; on `campaign`: f4de93e c5b08e9
+  42b7c5e ad963ef b91838b 025acbc ffd796b. All live runs x10 from M3-run-20261213-223312, NON-PRISTINE.
+  (1) m5-0223: the M3 save holds the character at x 24.80 (oracle on a copy), boots read 36-39.5: walkmem's harvest
+  wiggle stopped mid-step on wall time (one step ~13 tiles at x10) -> balanced_wiggle evens D/A; Engine.run(resume)
+  replays the last skipped walk first; mine_resource walks into reach. run-20261214-041136: boot 24.05, m5-0223 ok,
+  m5-0444 (iter 4's gear/dark-icon fixes) verified first try. (2) m5-0454: oracle on its last autosave: boiler
+  empty, every machine no_power. M3's 40 coal was never topped up (projection ignores idle drain over x10 game time;
+  calibrated x10 sim reproduced it at m5-0540) -> insert fill_to (live+sim read the boiler, put in the difference,
+  at most count), Compiler.boiler_topup before cell collects/research waits; WorldView.holds counts fuel once (live
+  contents include fuel: a 34-coal boiler read 68). (3) m5-0224 (run-20261214-043846): the tick mirror froze while
+  the game ran on; wait() held the walk key 30 s, character 34 tiles off in a forest -> after 30 ms without a tick
+  wait() switches to a quorum of counting mirrors. (4) m5-0558 (run-20261214-044820, which verified the old
+  m5-0454 wait at tick 1046875): a cell wait 137 tiles from its assembler (live view 24) -> wait_for walks within
+  sight. (5) m5-0617 (run-20261214-051756): an inventory cell >= 2**63, OverflowError killed the run -> not a
+  pointer = no inventory. Best run: run-20261214-051756 (+ --resume after the crash, same dir) 752/5121 M5 steps,
+  top-ups 6/8/22 coal measured, m5-0559 verified; stopped at m5-0753-wait (was 453 at iter start). Offline: real map
+  finite M5 0 failures (16073 s; calibrated x10: 133259 s, was m5-0540). 22 new tests (each fails on the old
+  code, guards aside), fast suite 1502 passed, cov 95.51%, ruff clean; slow x10-sim test passes here, not on main
+  (main's tap plan misses the red rate at m5-3098). M1-M3 steps unchanged: the M3 checkpoint still resumes.
+  NEXT BLOCKER m5-0753 (oracle, tick 1685108): after power_module places the wired boilers (m5-0562) the compiler
+  sets grid_fed and stops hand-fuelling, but nothing feeds those boilers live (the sim's "connected" pool fuels them
+  by magic): all 3 boilers no_fuel, every machine no_power. Fix: grid_fed only once a real coal belt reaches the
+  plant, keep topping up every boiler until then, and make the sim refuse unbelted boiler fuel (C3 "no connected
+  pool"). Also seen: m5-0397-chop names a tree already gone every run (accepted from the world). Unverified: the
+  OverflowError after a tick re-lock in run5, and the CAMPAIGN live checks of C3c.
+
+- 2026-12-14 (hermes, between iterations) PRIORITY before any new item: PR #17 (campaign/c2-finite-ore) FAILS CI's slow job:
+  tests/test_speedrun_sim.py::test_the_lp_build_order_launches_a_rocket_sooner_than_the_default fails with ['m9-13126-take']
+  (the rocket-sim PR #13 passed it on unbounded-ore model maps; finite ore stops M9 on a plate shortfall, as rocket-sim
+  predicted). Iteration 3 called m9-13126-take "pre-existing on baseline 0015bec": that baseline predates #13's fixes, so
+  re-check on fbg/main. Fix the CAUSE (M9 plate supply under finite ore: more drills/patch hand-over in the planner), do NOT
+  xfail/skip/loosen the test. Also #17/#23 now CONFLICT after #16 was squash-merged: rebase the stack (git rebase --onto
+  fbg/main <old-c1-tip> <branch>) and re-push with --force-with-lease only to your own campaign/* branches.
+  Do this as C2b before continuing with m5-0753 (boilers unfuelled live after the wired plant is placed).
+- 2026-12-14 iter 7, C4 (not done; m5-0753 fixed offline, no live run). PR
+  https://github.com/jvishnefske/factorio-blueprint-generator/pull/26 (branch campaign/c4-power-rows = `campaign`
+  HEAD, stacked on #17/#23/#24/#25: needs C3's belted_feed/route_into). Commits 2871483 (code+tests), 39948a0
+  (PROGRESS). The rebase onto fbg/main dropped C1/#22 commits (squash-merged as #16/#22); PROGRESS.md conflict
+  resolved, both sides kept. Cause of m5-0753: power_module placed M5's extension boilers/engines `connected`,
+  scattered, no pump/pipe/wire, coal from the sim's pool. It then set grid_fed, so the first boiler was never topped
+  up again. Fix: with belt_logistics, Compiler.power_row builds real rows: own offshore pump, pipe column, boilers
+  end to end (pipes between), 2 engines each, a coal belt + inserter per boiler, poles chained to the network, and an
+  electric coal drill column belted into each row's head. 50 boot coal per boiler goes in AFTER the feed belt
+  (before it, the coal burnt out at x10 during ~150 belt placements: calibrated x10 sim stalled at m5-0954). Later
+  power extends a row backwards on its pipe column (growth land held, routes kept off it), then takes new shore (the
+  model lake ran out at M8). Sim: belted boilers are fed only by inserters; hand-placed engines count only when a pole
+  covers them. Router: belts keep off the approach tile of a module's other ports (model-map coal lane walled the ore
+  port). 9 new tests (the behavioural ones fail on old code), fast suite 1511 passed (2 test_perf: matplotlib not in the
+  dev shell), cov 95.57%, ruff clean; model M10 compiles. Offline real map finite M5 speed 1: 0 failures, 16852 s,
+  row boilers working on belt coal. Calibrated x10 sim: stops at m5-4345 (game 115335 s), all boilers dry. Likely
+  cause (not confirmed): the row's 2 coal drills (109.5,-22.5)/(109.5,-19.5) stand on ~54k coal (overlapping areas),
+  and 0.9/s for 115k game s needs ~115k. M5 steps from m5-0575 on changed (M1-M3 unchanged: the M3 checkpoint
+  still resumes). NEXT: (1) size or relocate the row's coal drills for ore over the run (C2-style, e.g. a coal
+  column on the richest site or more drills as the patch depletes), re-run the calibrated x10 sim to the end;
+  (2) live x10 from checkpoints/M3-run-20261213-223312 --through M5 to check the row's pump/pipe/boiler/
+  inserter geometry in the game (the fluid connections follow M3's checked drawing but have never run live).
+- 2026-12-14 iter 8, C4 (not done; 4 blockers fixed, 3 live-verified). PR
+  https://github.com/jvishnefske/factorio-blueprint-generator/pull/27 (branch campaign/c4-feed-craft = `campaign`,
+  stacked on #26/#25/#23/#17); code commits c94a17f ef6c276 af8a1a2 328ee97, PROGRESS dcc5795 1d0bf6e 6e04498 (+1).
+  All live runs x10 from checkpoints/M3-run-20261213-223312, NON-PRISTINE. (1) m5-4345 (offline): the calibrated
+  x10 sim reproduced it on old code (game 115335 s, the first row's 2 coal drills at 0 left of 37531/16909, on the
+  patch edge; the next row's column on top of the first one's area) -> SiteBook.find_column: nearest column holding
+  Config.feed_horizon_s (200000 s) of the consumer's rate and sharing no ore with other drills, else richest within
+  32 tiles; belted_feed grows a short column (up to 2n+2). The x10 sim now finishes M5 with 0 failures (game 152207 s).
+  (2) m5-0556-craft (run-20261214-064456, 555/5515): the search "inserter" lists burner inserter first, bot made
+  burner inserters (journal +2 burner-inserter, frame 26:41) -> live/craftsearch.py + live/data/craft-search.json
+  (tools/craft_search.py from the raw dump + locale); craft steps carry `slot` when it isn't the first result,
+  do_craft clicks 30 px per slot, sim crafts what is at the clicked slot. Live-verified in run-20261214-072119
+  (+2 inserter first try). (3) m5-0562 (run-20261214-072119, 561/5882): wood short because m5-0397-chop aimed at the
+  tile centre outside the tree's box (tree at (-30.69,-43.0), oracle on a copy at tick 1325234: still standing), and
+  its check passed -> SimMap.boxes/aim aim at the tree when the centre misses; sim refuses a click beside a box.
+  Live-verified in run-20261214-075355 (wood +4 first try). That run built the FIRST BELT-FED BOILER ROW LIVE
+  (m5-0575..0598: pump, pipes, 2 boilers, 4 engines, belt, inserters, all first try), then (4) m5-0609-walk: m5-0607
+  stood the character in the 1-tile gap between the engine columns and m5-0608's pole sealed it (stopped by hand
+  after 2 recoveries, m5 verified through m5-0608) -> place() passes its footprint as `seal` and a stand spot must
+  still lead out once it stands. Live-verified in run-20261214-083517 (328ee97): m5-0604..0616 first try,
+  0 recoveries in the whole run, M5 verified through m5-0616 (396 M5 steps, tick 1370775); stopped by hand at the time budget. 9 new tests (each fails on the
+  old code), fast suite 1473 passed (2 test_perf: matplotlib not in the dev shell), cov 95.55%, ruff clean. The M3
+  checkpoint still resumes (222 kept; checked offline after each fix). NEXT: rerun live from the M3 checkpoint
+  past m5-0616 (row coal feed column m5-0682.., boot coal, does the row make power, then m5-0753-type waits);
+  C3c live check rides along. Unverified: the row's boilers burning belt coal live; the 200000 s horizon under
+  real load; the "search opens the first matching group" assumption for multi-group results (no M5 craft hits it).
+  PR #27 shows CONFLICTING: it carries the unmerged #17/#23/#25/#26 stack, which conflicts with squash-merged main;
+  merge the stack in order or rebase it (only --force-with-lease on campaign/* branches) before #27 can land.
+
+
+- 2026-12-14 (hermes, between iterations) CI: PRs #26 (campaign/c4-power-rows) and #27 (campaign/c4-feed-craft) FAIL the slow
+  job `Whole-mission simulator runs`: tests/test_goals.py:380 (M5 goal predicate on the real map) -> "speedrun-m5: 4305 verified, 1
+  failed, aborted at m5-4306-walk" (#26) / "m5-4311-walk" (#27). The sim walks to a target it cannot reach late in M5 (after the
+  boiler rows/belts go down: likely a walled-in or belt-blocked stand spot, same family as m5-0361 / m5-0609). Fix the CAUSE
+  (stand spot reachability after the plan's own belts/rows are placed; the reachability check must see belts as obstacles
+  and the compiler must keep a path out), do not skip/xfail/loosen the test. #17 and #23 are still in CI; merge order is
+  #17 -> #23 -> #26 -> #27 (stack). Rebase with `git rebase --onto fbg/main <old-base> <branch>` and push with
+  --force-with-lease to your own campaign/* branches only. Do this before new live work.
+- 2026-12-14 iter 9, C4 (not done; 2 blockers fixed, 1 verified live). PR
+  https://github.com/jvishnefske/factorio-blueprint-generator/pull/31 (branch campaign/c4-chop-walkover = `campaign`,
+  stacked on #27). Commits cee9e8b 353aaf8 (chop), a430cf0 (walk-over), 58e0d4e (PROGRESS), plus a test-model commit.
+  First rebased the stack onto fbg/main (#25 had merged) and pushed #17/#23/#26/#27 with --force-with-lease; all four
+  are MERGEABLE now. Live x10, NOT pristine, from checkpoints/M3-run-20261213-223312:
+  run-20261214-090852 (old code) passed iter 8's m5-0616 with no stop. The coal feed column was built. Then
+  m5-0724-chop: 3 x 90 s, wood +0, and the supervisor accepted it. Frame 41:10: the aim (the tree-04 trunk at
+  (116.94,-11.31)) lies in the selection box of the tree-04 in front at (116.375,-9.625), since tree boxes are
+  [-0.9,-2.2]..[0.9,0.6]. The game selected that tree (red box, exactly its box). The check "no tree-01 there" passed
+  because map.json names no tree. Fix: SimMap.selected/occluded; aim moves off covered points (0.15 margin); the mine
+  carries the trunk as tx/ty; checks read the trunk by no name and ignore stumps; the sim refuses clicks that select
+  another tree. 16/87 M5 mines move, none in M1-M3 (the checkpoint resumes, 222 kept).
+  run-20261214-095729 (353aaf8): m5-0724 verified first try (wood +4, tree gone in memory), 840/5893 verified, last
+  tick 1794937. The CI slow failure on #26/#27 (model m5-4306/4311-walk) was a spot walled in by belts only. The game's
+  collision masks say the character walks over belts, undergrounds, splitters and pipe-to-ground: their mask has no
+  `player` layer, and live/livenav already walks across them from the masks in memory. So the hermes note's guess
+  "reachability must see belts as obstacles" is the opposite of the game. Fix: simworld.walk_over, compiler
+  reachability (can_stand still keeps off belts). Model M5 in the sim now 0 failures (5174 steps); real-map M5 +40
+  walks (not run live). 5 new tests (each fails on the old code), fast suite 1478 passed (2 test_perf: matplotlib),
+  ruff clean. Slow (local, a430cf0): real-map M5 finite+unbounded and model M5 pass. Model M8/M10 FAIL at
+  m8-10034-power "no pipe in the inventory": a power row grows without crafting its pipes (from #26, hidden behind
+  m5-4311 until now). test_the_lp_build_order... still fails (CI showed m5-1472-wait).
+  NEXT BLOCKERS: (1) the CI slow job: m8-10034 pipe stock when a power row extends, and the LP m5-1472-wait;
+  (2) live m5-0848-belt-coal (run-20261214-095729, frame 46:09): placing the west end of the row's coal belt, the
+  character ended up on its own west-running belt at (101.98,-19.62). The re-approach east ended 2.53 short 3x (the
+  belt holds it), and it then blocked its own target tile. Stand spots and walks must keep off belts that are moving,
+  and a stuck walk on a belt must step off sideways. Unverified: the walk-over plan live (+40 walks from m5-0601 on),
+  m5-0597's one-off placement retry.
+- 2026-12-14 iter 10, C4 (not done; 6 blockers fixed, 3 verified live). PR
+  https://github.com/jvishnefske/factorio-blueprint-generator/pull/32 (branch campaign/c4-trunk-belt-goal =
+  `campaign`, stacked on #31). Commits: c2e5d87 (m8-10034), bebbc66 (tree boxes), bb431ba (re-approach), c88b165
+  (LP), 98b6ce9 (trunk tx/ty), 051eaed (livenav), b4f5bda (boot coal), 6ec7343 (PROGRESS).
+  (1) m8-10034, CI slow job, reproduced by a fast test (34 of 64 pipes): the steam-engine cell order's
+  second round spent the pipe order's pipes. Fix: supply() hides the rest of its list from each order
+  while it is emptied.
+  (2) m5-0848: frames 46:07-46:10 of run-20261214-095729 show "Dead grey trunk is in the way". The trunk at
+  (100.69, -18.94) has a box reaching into tile (101, -20). Iter 9's "carried by the belt" was only attempt
+  3: the re-approach spot was on the belt. Fixes: SimMap.covering (clear_block + sim place), and the
+  re-approach skips belts.
+  (3) LP slow test m5-1481-wait: the red pack wait was emitted before the copper column. Fix:
+  milestone_ready also needs the pack's plates on the bus. The LP mission's M5 now passes in the sim.
+  (4) m5-0847-clear, live: the trunk was 0.48 from the aim, tol 0.45. Fix: tx/ty when the trunk is beyond
+  tol.
+  (5) m5-0890/m5-1034-walk, live: livenav's nearest_free aimed onto the moving coal belt. Fix: belt cells
+  are never the fallback goal.
+  (6) m5-1037-insert, live: the boiler already held 5 coal from its inserter, and only 45 of 50 went in.
+  Fix: boot coal uses fill_to.
+  Live, all x10, NOT pristine:
+  - run-20261214-113419, from M3-run-20261213-223312: 846 verified.
+  - Mid-M5 checkpoints cut from autosaves with checkpoint.write_checkpoint (a new technique):
+    M3-run-20261214-113419 (845 kept) and M3-run-20261214-122215 (1033 kept).
+  - run-20261214-122215: m5-0847 and m5-0849 (the old 0848 belt) verified first try, 1030 verified, 3
+    recoveries.
+  - run-20261214-124344: m5-1034 verified first try, 1040/5941 verified, tick 2315337, then stopped at
+    m5-1037 (old code).
+  Fast suite 1486 passed, cov 95.56%, ruff clean.
+  NEXT: (a) live from checkpoints/M3-run-20261214-122215 --through M5 --fast 10 to verify m5-1037 (b4f5bda).
+  Note: b4f5bda changes the row's boot-insert steps, so resume keeps only up to the first changed one; check
+  with prepare_resume. (b) The sim must cap a burner's fuel slot at one stack. With the cap, model M5 stops at
+  m5-0873-insert (stone furnace overfuelled): give every fuel insert into a possibly fuelled burner a fill_to.
+  UNVERIFIED: local slow suite (started on c2e5d87, unfinished at hand-off, 1 F seen early, likely the LP test
+  fixed later in c88b165); full LP M10 on c88b165 unfinished; m5-1037 fix not run live.

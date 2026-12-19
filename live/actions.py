@@ -60,6 +60,10 @@ INV_SLOT0 = (341, 241)  # first main-inventory slot, character screen open
 INV_PITCH = 31
 INV_COLUMNS = 10
 FIRST_RECIPE_SLOT = (668, 272)  # first result with the crafting search active
+# Result to result in the crafting grid. Measured on the video of
+# run-20261214-064456 (m5-0556-craft, 26:41): "inserter" showed burner
+# inserter, inserter and long-handed inserter centred at x 668, 698, 728.
+CRAFT_PITCH = 30
 # An assembler that has a recipe opens its machine GUI: the character's
 # inventory on the left (the same grid as INV_SLOT0), the machine on the
 # right with a gear button beside the recipe name that opens the picker.
@@ -135,6 +139,9 @@ REAPPROACH_KINDS = frozenset({"place", "insert", "take", "mine", "rotate", "set_
 STEP_CLEARANCE = {"set_recipe": 2.5, "launch": 5.5, "insert": 1.5, "take": 1.5}
 HAND_SETTLE = 1.5  # seconds for a pick-up or a put-back to show in memory
 APPROACH_DISTANCE = 2.5  # tiles from a target when walking closer to click it
+#: What carries a character standing on it (pipe-to-ground is walked over too,
+#: but does not move).
+MOVING_BELTS = ("transport-belt", "underground-belt", "splitter", "loader")
 
 
 def inv_slot_px(index: int) -> tuple[int, int]:
@@ -552,12 +559,19 @@ class LiveBackend:
         if self.mover is None or step.kind not in REAPPROACH_KINDS or "x" not in step.params:
             return None
         target = (float(step.params["x"]), float(step.params["y"]))
+        if "tx" in step.params:  # a mine aimed off the trunk: go round the trunk
+            target = (float(step.params["tx"]), float(step.params["ty"]))
         clearance = STEP_CLEARANCE.get(step.kind, 1.0)
         if step.kind == "place":
             clearance = max(_entity_size(step.params["entity"])) / 2
         keep = clearance + APPROACH_DISTANCE
-        dx, dy = REAPPROACH_SIDES[(attempt - ESCALATE_FROM) % len(REAPPROACH_SIDES)]
-        spot = (target[0] + dx * keep, target[1] + dy * keep)
+        first = (attempt - ESCALATE_FROM) % len(REAPPROACH_SIDES)
+        sides = [REAPPROACH_SIDES[(first + k) % len(REAPPROACH_SIDES)] for k in range(4)]
+        spots = [(target[0] + dx * keep, target[1] + dy * keep) for dx, dy in sides]
+        # Not onto a belt: it carries the character off (live m5-0848, the
+        # spot east of a belt's end was on the belt, which took the character
+        # to its end, onto the very tile it was to build on).
+        spot = next((p for p in spots if not self._on_belt(p)), spots[0])
         self.log(f"[actions] {step.id}: trying from another side, walking to {spot}")
         try:
             self.mover.goto(spot[0], spot[1], tol=0.7)
@@ -565,6 +579,23 @@ class LiveBackend:
             self.log(f"[actions] could not re-approach {step.id}: {exc!r}")
             return None
         return spot
+
+    def _on_belt(self, point: tuple[float, float]) -> bool:
+        """Is `point` on a belt, splitter or loader (the things that move a
+        character standing on them), as memory has them now?"""
+        try:
+            near = self.state.entities_near(point[0], point[1], 2.0)
+        except Exception:  # a read that fails must not end the recovery
+            return False
+        for e in near:
+            if not e.name.endswith(MOVING_BELTS):
+                continue
+            w, h = _entity_size(e.name)
+            if e.direction in (4, 12):  # a splitter turned east/west is 1 x 2
+                w, h = h, w
+            if abs(point[0] - e.x) <= w / 2 and abs(point[1] - e.y) <= h / 2:
+                return True
+        return False
 
     def settle(self, step: Step) -> None:
         self.sleep(float(step.params.get("settle", STEP_SETTLE)))
@@ -641,11 +672,15 @@ class LiveBackend:
         self.sleep(CRAFT_SEARCH_SETTLE)
         self.session.type_text(name)
         self.sleep(CRAFT_FILTER_SETTLE)
-        if not self.session.slot_filled(*FIRST_RECIPE_SLOT):
+        # Not always the first result: "inserter" lists the burner inserter
+        # first (m5-0556). The compiler names the slot when it is another.
+        col, row = step.params.get("slot") or (0, 0)
+        at = (FIRST_RECIPE_SLOT[0] + col * CRAFT_PITCH, FIRST_RECIPE_SLOT[1] + row * CRAFT_PITCH)
+        if not self.session.slot_filled(*at):
             self.gui.close_all()
-            return f"recipe search for {name!r} showed no result"
+            return f"recipe search for {name!r} showed no result at slot {(col, row)}"
         for _ in range(clicks):
-            self.session.click(*FIRST_RECIPE_SLOT)
+            self.session.click(*at)
             self.sleep(CRAFT_CLICK_GAP)
         self.gui.close_all()
         return self._await_crafted(item, before, count, clicks, float(step.timeout or 600.0))
@@ -786,7 +821,12 @@ class LiveBackend:
         Closed loop on memory rather than a duration: mining times vary with
         the entity and the game's UPS (DESIGN.md lesson 7).
         """
-        center = (float(step.params["x"]), float(step.params["y"]))
+        aim = (float(step.params["x"]), float(step.params["y"]))
+        # A tree whose trunk lies in the box of the tree in front of it is
+        # aimed at higher up (live m5-0724); what is mined stands at tx/ty.
+        center = (
+            (float(step.params["tx"]), float(step.params["ty"])) if "tx" in step.params else aim
+        )
         tol = float(step.params.get("tol", 0.6))
         timeout = float(step.params.get("mine_timeout", step.timeout or 60.0))
         self.clear_hand()  # mining with a building in hand costs ~16 s per entity
@@ -797,7 +837,7 @@ class LiveBackend:
         targets = {t for t in targets if t[0] != "character"}
         if not targets:
             return f"nothing to mine at {center}"
-        sx, sy = self.aim(center, clearance=1.0)
+        sx, sy = self.aim(aim, clearance=1.0)
         self.session.mouse_move(sx, sy)
         self.sleep(DWELL)
         self.session.mouse_down(3)
