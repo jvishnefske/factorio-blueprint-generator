@@ -41,6 +41,10 @@ nix develop -c python tools/netbot_spike.py --stay 20 --walk 1.0
 nix develop -c python -m live.lan run --through M3 --bind lan --port 34297
 #    outputs: <root>/runs/run-<stamp>/{run.log,report.json,journal.jsonl,mission.json,game/}
 
+# several runs at once: each needs its own --port AND --oracle-port (the research oracle's
+# headless run binds a fixed UDP port; shared, every research read after the first fails)
+#    nix develop -c python -m live.lan run --through M3 --bind 127.0.0.1 --port 36001 --oracle-port 36101
+
 # the fast gate (no game needed)
 nix develop -c python -m pytest -m "not game and not slow" --cov --cov-fail-under=93 -q
 nix develop -c ruff check . && nix develop -c ruff format --check .

@@ -1,0 +1,25 @@
+family                extractor      rows tr/te seeds   probe   const    step shuf p5   skill boot lo model  verdict      reason                                      
+--------------------- ------------- ----------- ----- ------- ------- ------- ------- ------- ------- ------ ------------ --------------------------------------------
+L1_action             raw-counts-v1   5227/1937   6/6   1.230   1.968   1.781   1.854   0.309   0.284 mlp    SIGNAL       skill 0.309 vs the step-index null (mlp prob
+L1_action             az172-v1        5227/1937   6/6   1.205   1.968   1.779   1.915   0.323   0.295 mlp    SIGNAL       skill 0.323 vs the step-index null (mlp prob
+L1_macro              raw-counts-v1    1123/254   6/6   0.457   3.501   2.281   0.565   0.800   0.741 mlp    SIGNAL       skill 0.800 vs the step-index null (mlp prob
+L1_macro              az172-v1         1123/254   6/6   0.162   3.501   2.300   0.245   0.930   0.909 mlp    SIGNAL       skill 0.930 vs the step-index null (mlp prob
+L2_to_next_milestone  raw-counts-v1   2640/1369   6/6   0.225   1.029   0.219   0.265  -0.024  -0.191 mlp    NO-SIGNAL    skill -0.024 <= margin 0.02 vs the step-inde
+L2_to_next_milestone  az172-v1        2640/1369   6/6   0.265   1.029   0.178   0.274  -0.492  -0.780 mlp    NO-SIGNAL    skill -0.492 <= margin 0.02 vs the step-inde
+L2_to_end             raw-counts-v1   5227/1937   6/6   0.420   1.049   0.374   1.107  -0.122  -0.549 mlp    NO-SIGNAL    skill -0.122 <= margin 0.02 vs the step-inde
+L2_to_end             az172-v1        5227/1937   6/6   0.321   1.027   0.384   0.832   0.165   0.055 linear SIGNAL       skill 0.165 vs the step-index null (linear p
+L2_success            raw-counts-v1   5227/1937   6/6   0.280   0.419   0.275   0.548  -0.020  -0.344 linear NO-SIGNAL    skill -0.020 <= margin 0.02 vs the step-inde
+L2_success            az172-v1        5227/1937   6/6   0.295   0.414   0.272   0.284  -0.086  -0.133 mlp    NO-SIGNAL    skill -0.086 <= margin 0.02 vs the step-inde
+L3_next_inventory     raw-counts-v1   5227/1937   6/6   0.573   1.192   0.984   1.184   0.417   0.332 mlp    SIGNAL       skill 0.417 vs the step-index null (mlp prob
+L3_next_inventory     az172-v1        5227/1937   6/6   0.858   1.301   1.088   1.282   0.212   0.178 mlp    SIGNAL       skill 0.212 vs the step-index null (mlp prob
+L3_next_entities      raw-counts-v1   5227/1937   6/6   0.270   1.130   1.004   1.085   0.731   0.638 mlp    SIGNAL       skill 0.731 vs the step-index null (mlp prob
+L3_next_entities      az172-v1        5227/1937   6/6   0.498   1.206   1.048   1.176   0.525   0.431 mlp    SIGNAL       skill 0.525 vs the step-index null (mlp prob
+L3_next_power         raw-counts-v1   5227/1937   6/6   0.090   0.871   0.780   0.967   0.885   0.774 mlp    SIGNAL       skill 0.885 vs the step-index null (mlp prob
+L3_next_power         az172-v1        5227/1937   6/6   0.219   0.816   0.739   0.781   0.703   0.523 mlp    SIGNAL       skill 0.703 vs the step-index null (mlp prob
+L4_step_recovered     raw-counts-v1   5227/1937   6/6   0.024   0.027   0.024   0.024   0.002  -0.374 mlp    NO-SIGNAL    skill 0.002 <= margin 0.02 vs the step-index
+L4_step_recovered     az172-v1        5227/1937   6/6   0.021   0.027   0.022   0.023   0.036  -0.205 mlp    NO-SIGNAL    bootstrap lower bound -0.205 <= 0           
+L5_wall_ratio         raw-counts-v1   4990/1827   6/6   2.454   2.495   2.489   2.484   0.014   0.014 linear NO-SIGNAL    skill 0.014 <= margin 0.02 vs the step-index
+L5_wall_ratio         az172-v1        4990/1827   6/6   1.788   2.500   2.475   2.403   0.278   0.208 mlp    SIGNAL       skill 0.278 vs the step-index null (mlp prob
+L5_step_ticks         raw-counts-v1   5227/1937   6/6   0.222   1.108   0.665   1.270   0.666   0.621 mlp    SIGNAL       skill 0.666 vs the step-index null (mlp prob
+L5_step_ticks         az172-v1        5227/1937   6/6   0.240   1.095   0.645   0.922   0.628   0.588 mlp    SIGNAL       skill 0.628 vs the step-index null (mlp prob
+# 14 of 22 pairs have a signal on held-out seeds

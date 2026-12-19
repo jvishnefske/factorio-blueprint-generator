@@ -117,6 +117,17 @@ What cost the time, so it is not rediscovered:
 - resuming from a checkpoint whose journal runs ahead of the save replays steps against a
   world that does not have them yet; resume through `--from-checkpoint`, never by hand.
 
+## AZ against the real server (branch `az-real`, 2026-12-15): see `docs/AZ-REAL.md`
+
+`az/real/` plays macro actions of the AZ harness on real headless servers (the LAN bot) and
+learns from real returns; the simulator is only a search surrogate corrected by real
+transitions. Measured on this host: the compiler's M3 takes **2762 s** on a real server (SimWorld
+says 2000), run-to-run std 6 s with one +125 s tail event in eight runs; restarting a server
+from a checkpoint costs 4.3 s; fast mode (`game.speed` through RCON) is flagged non-pristine and
+only x2/x4 are usable. Real pristine numbers for the scripted reference plan: 1681 s.
+Next blocker: M5 needs a macro-world (belts, inserters, assemblers) and the research-confirm wait
+(about 57 s per queued technology) shortened; see the "unverified" list in the doc.
+
 ## The default command
 
 ```sh
@@ -927,3 +938,18 @@ Owner's request: "increase video storage to delete only when the harddrive is ne
 - **Heads-up**: if the disk is already above 90% when a run finishes, the new default starts
   deleting then. Run `python -m live.video prune --dry-run` first to see the list; set
   `FBOT_VIDEO_PRUNE_ABOVE=1` to switch it off until you have copied out what you want.
+
+## AZ harness: self-play + MCTS on a macro-world (docs/AZ.md)
+
+Owner's request: an AlphaZero-style guided self-play and MCTS training harness (ROCm, Adam),
+a custom ANN that infers in under 10 ms p90, stateless first. Everything is in `az/` and
+`live/azinfer.py`; the design, the measured latency table, the ROCm recipe and the results
+are in `docs/AZ.md`. The default runtime path stays numpy-only: `tests/test_az_runtime_imports.py`
+asserts no runtime module loads torch.
+
+- A0: SimWorld is too slow to search (40-51 ms to clone, 20-30 ms per primitive), so search runs
+  on `az/macro.py` (108 actions, ~40 us per step) calibrated against SimWorld (`az/calib.py`:
+  0 refusals in 6068 actions, plan-time error -0.05% mean, 0.45% worst) and every plan is
+  judged by replay (`az/executor.py`, `az/validate.py`).
+- Baseline: the compiler's M1-M3 mission finishes both technologies at 1999.9 s of SimWorld
+  game time on the real map (`world.COMPILER_M3_S`, pinned by a test).
