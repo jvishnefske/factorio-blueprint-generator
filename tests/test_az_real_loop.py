@@ -68,6 +68,12 @@ def stand_in_play(lp):
     return play
 
 
+@pytest.fixture(autouse=True)
+def _cwd_is_tmp(tmp_path, monkeypatch):
+    """Run roots must lie in the cwd, the checkout or the scratch tree (safepath)."""
+    monkeypatch.chdir(tmp_path)
+
+
 def tiny_cfg(tmp_path, **kw):
     base = dict(
         root=str(tmp_path / "run"),
