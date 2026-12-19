@@ -370,3 +370,76 @@ def test_every_wait_on_an_entity_is_made_from_within_sight_of_it():
             if cond.kind != "near" and "x" in cond.args and "y" in cond.args:
                 far = math.hypot(cond.args["x"] - here[0], cond.args["y"] - here[1])
                 assert far <= co.Compiler.VIEW, (step.id, round(far, 1))
+
+
+def test_no_two_coal_feed_columns_mine_the_same_ore():
+    """C4 iter 8 (calibrated x10 sim, m5-4345, every boiler dry): each power
+    row's coal column went nearest its row, the second one on top of the
+    first one's mining area and the first on the patch edge (~54000 coal
+    for two drills). Columns now keep clear of ore other drills mine and
+    stand on what their row burns over cfg.feed_horizon_s, growing longer
+    where one column of the planned length cannot."""
+    mission = compile_real("M5", finite=True)
+    terrain = real_map(finite=True)
+    columns: list[list[tuple[float, float]]] = []
+    last = None
+    for i, step in enumerate(mission.steps):
+        if step.kind != "place" or step.params["entity"] != "electric-mining-drill":
+            continue
+        if "-feed-coal" not in step.id:
+            continue
+        pos = (step.params["x"], step.params["y"])
+        # A column's drills are placed one after another (its belt follows).
+        if last is not None and i - last <= 2 and columns[-1][-1][0] == pos[0]:
+            columns[-1].append(pos)
+        else:
+            columns.append([pos])
+        last = i
+    assert len(columns) >= 2
+    areas = [
+        {t for x, y in col for t in mining_area("electric-mining-drill", x, y)} for col in columns
+    ]
+    for a in range(len(areas)):
+        for b in range(a + 1, len(areas)):
+            shared = {t for t in areas[a] & areas[b] if terrain.resources.get(t) == "coal"}
+            assert not shared, (columns[a], columns[b])
+    first = sum(terrain.amount(t) for t in areas[0] if terrain.resources.get(t) == "coal")
+    assert first > 150_000, (columns[0], first)
+
+
+def test_inserter_crafts_name_the_second_search_result_and_m3_has_no_slots():
+    """Live m5-0556: the first result of "inserter" is the burner inserter.
+    The compiler names the slot; M1-M3 crafts are all first results, so the
+    M3 checkpoint's steps are unchanged."""
+    mission = compile_real("M5", finite=True)
+    crafts = [s for s in mission.steps if s.kind == "craft"]
+    inserters = [s for s in crafts if (s.params.get("recipe") or s.params["item"]) == "inserter"]
+    assert inserters and all(s.params.get("slot") == [1, 0] for s in inserters)
+    assert not [s.id for s in crafts if s.milestone in ("M1", "M2", "M3") and "slot" in s.params]
+
+
+def test_no_placement_walls_in_the_character_that_placed_it():
+    """Live run-20261214-075355, m5-0608: a power-row pole went into the
+    one-tile gap between two engine columns while the character stood in
+    that gap; the poles above and below sealed it and m5-0609-walk failed
+    from inside four times. After every placement, the spot it was made
+    from must still lead out (not a pocket)."""
+    from live.simworld import walled_in
+
+    mission = compile_real("M5", finite=True)
+    built: set[tuple[int, int]] = set()
+    pos = (0.0, 0.0)
+    trapped = []
+    for step in mission.steps:
+        p = step.params
+        if step.kind == "walk":
+            pos = (p["x"], p["y"])
+        elif step.kind == "place":
+            w, h = GD.entity_size(p["entity"], p.get("direction", 0))
+            x0, y0 = math.floor(p["x"] - w / 2 + 0.01), math.floor(p["y"] - h / 2 + 0.01)
+            built.update((x0 + i, y0 + j) for i in range(w) for j in range(h))
+            if step.milestone == "M5" and walled_in(lambda t: t in built, pos, (1e9, 1e9)):
+                trapped.append((step.id, pos))
+        elif step.kind == "mine":
+            built.discard((math.floor(p["x"]), math.floor(p["y"])))
+    assert not trapped, trapped[:5]

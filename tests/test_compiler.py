@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT))
 from factorio_bot import gamedata, techstate  # noqa: E402
 from live import compiler as co  # noqa: E402
 from live.engine import Engine  # noqa: E402
+from live.mission import Step  # noqa: E402
 from live.simworld import (  # noqa: E402
     FACING,
     SimMap,
@@ -395,8 +396,9 @@ def test_the_m3_mission_places_the_pump_facing_the_lake_and_the_engine_turned():
 
 
 def test_power_module_grows_the_plant_away_from_the_water():
-    """From M5 on: more boilers and engines, behind the first plant."""
-    comp = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD)
+    """The legacy pool (belt_logistics off): more boilers and engines, behind
+    the first plant. With belts, a belt-fed row instead (test_beltnet)."""
+    comp = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD, config=co.Config(belt_logistics=False))
     comp.researched.update({"steam-power", "electronics"})
     comp.power_module(3.0e6)
     plant = comp.power_plant
@@ -749,8 +751,16 @@ def test_smeltery_is_sized_for_the_whole_plan_not_per_pack():
     """
     comp = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD)
     mission = comp.compile(through="M6")
-    iron = [m for m in mission.meta["modules"] if m["name"].startswith("smelting-iron-plate")]
+    # The bus smeltery: red science's own belted column (smelting-*-red,
+    # campaign C3b) feeds only red science, never the shared pool.
+    iron = [
+        m
+        for m in mission.meta["modules"]
+        if m["name"].startswith("smelting-iron-plate") and not m["name"].endswith("-red")
+    ]
     assert len(iron) == 1, "more than one iron smeltery was built"
+    red = [m["name"] for m in mission.meta["modules"] if m["name"].endswith("-red")]
+    assert sorted(red) == ["smelting-copper-plate-red", "smelting-iron-plate-red"]
     # The research plan needs about 4.9 iron ore/s; the smeltery carries that
     # plus a hand-crafting allowance, and the installed rate is tracked so a
     # later consumer only adds the shortfall.
@@ -793,6 +803,21 @@ def test_hand_mining_never_names_ore_under_a_building_or_out_of_reach():
         c.mining_tile("stone")
 
 
+def test_hand_mining_keeps_out_of_a_placed_drills_mining_area():
+    """Offline C3b (m5-4055): an electric drill mines a 5x5 square, a tile
+    past its 3x3 body; the hands named such a tile, the drill had emptied it,
+    and the game (and the simulator) went to ore out of reach instead."""
+    tiles = {(x, 0): "copper-ore" for x in range(12)}
+    c = co.Compiler(terrain=SimMap(resources=tiles), gd=GD, config=co.Config())
+    c.stock["electric-mining-drill"] = 1
+    c.pos = (0.5, 3.5)
+    c.place("electric-mining-drill", (1, -1), direction=4)  # body x 1..3, area x 0..4
+    assert c.mining_tile("copper-ore") == (5, 0)
+    c.pos = (4.5, 3.5)
+    c.mine_resource("copper-ore", 3)
+    assert c.steps[-1].params["x"] == 5.5
+
+
 def test_hand_mining_skips_ore_walled_in_by_buildings():
     """The nearest free copper tile can be a gap between electric drills: no
     ground within reach of it can be walked to, so a farther tile is used."""
@@ -824,3 +849,63 @@ def test_hand_mining_goes_where_the_order_fits_on_finite_ore():
     # More than the whole map: the nearest reachable tile, with a note.
     assert c.mining_tile("copper-ore", 500) == (0, 0)
     assert any("has 500 ore" in n for n in c.notes)
+
+
+def test_later_power_grows_behind_the_first_row_not_along_new_shore():
+    """The model map's lake has room for few rows (M8 ran out of shore with
+    one new row per milestone): later rows are laid behind a row already
+    built, on its pump's pipe column, and only then on new shore."""
+    comp = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD)
+    comp.compile(through="M8")
+    assert comp.power_rows and max(p["rows"] for p in comp.power_rows) > 1
+    pumps = [s for s in comp.steps if s.kind == "place" and s.params["entity"] == "offshore-pump"]
+    assert len(pumps) == 1 + len(comp.power_rows)  # M3's plant + one per row plant
+    assert sum(len(p["boilers"]) for p in comp.power_rows) * 1.8e6 + 0.9e6 >= 0.99 * (
+        comp.power_capacity
+    )
+
+
+def test_a_chop_aims_at_the_tree_when_its_tile_centre_misses_the_tree():
+    """Live m5-0397-chop (every run since iter 6; oracle on a copy of
+    run-20261214-072119 at tick 1325234: the tree still stands): the chop
+    aimed at the tile centre (-30.5, -42.5), outside the box of the tree at
+    (-30.69, -43.0) (y -43.40..-42.60), mined nothing, and its own check
+    (no tree within 0.45 of the aim) passed, so the plan counted 4 wood
+    that never came and m5-0562's third pole craft starved."""
+    db = {
+        "trees": [
+            # The live tree: its tile centre misses it.
+            {
+                "x": -30.6875,
+                "y": -43.0,
+                "x0": -31.0859,
+                "y0": -43.3984,
+                "x1": -30.2890,
+                "y1": -42.6016,
+            },
+            # m1-0002's tree: its tile centre hits it, so that step is unchanged.
+            {
+                "x": 19.1875,
+                "y": -42.375,
+                "x0": 18.789,
+                "y0": -42.7734,
+                "x1": 19.5859,
+                "y1": -41.9766,
+            },
+        ]
+    }
+    terrain = SimMap.from_oracle(db)
+    assert terrain.aim((-31, -43)) == (-30.6875, -43.0)
+    assert terrain.aim((19, -43)) == (19.5, -42.5)
+    comp = co.Compiler(terrain=terrain, gd=GD)
+    comp.pos = (-30.0, -40.0)
+    comp.chop_wood(8)
+    aims = [(s.params["x"], s.params["y"]) for s in comp.steps if s.kind == "mine"]
+    assert (-30.6875, -43.0) in aims and (19.5, -42.5) in aims
+    # The simulator refuses what the game refused: beside the tree is nothing.
+    world = SimWorld(gd=GD, sim_map=SimMap.from_oracle(db))
+    world.x, world.y = -30.5, -41.0
+    miss = Step(id="a", kind="mine", params={"x": -30.5, "y": -42.5, "tol": 0.45})
+    assert "nothing to mine" in world.do_mine(miss)
+    hit = Step(id="b", kind="mine", params={"x": -30.6875, "y": -43.0, "tol": 0.45})
+    assert "mined" in world.do_mine(hit) and world.inventory.get("wood", 0) == 4

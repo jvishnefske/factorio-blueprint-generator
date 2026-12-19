@@ -610,10 +610,10 @@ def mark_milestones(c: co.Compiler) -> None:
     """Tag every module the default compiler builds with its milestone (in place)."""
     original = c.build_module
 
-    def build_module(mod, near=None):
+    def build_module(mod, near=None, belted=False):
         mod.milestone = c._milestone
         mod.researched = frozenset(c.researched)
-        return original(mod, near=near)
+        return original(mod, near=near, belted=belted)
 
     c.build_module = build_module
 

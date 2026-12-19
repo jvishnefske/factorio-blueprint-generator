@@ -535,6 +535,10 @@ def test_steam_chain_makes_900kw_per_engine():
         assert "placed" in act(
             world, "place", entity=name, x=center[0], y=center[1], direction=facing
         )
+    # A hand-placed engine delivers only where a pole covers it (the game's
+    # rule, C4): one on the engine's centre.
+    engine = GD.entity_center("steam-engine", shore[0] + 8, shore[1])
+    world.entities.append(sw.SimEntity("small-electric-pole", *engine))
     boiler = GD.entity_center("boiler", shore[0] + 4, shore[1])
     act(world, "insert", x=boiler[0], y=boiler[1], item="coal", count=50)
     world.advance(10)
@@ -883,8 +887,9 @@ def test_hand_craft_queues_missing_intermediates():
         researched={"steam-power", "electronics"},
     )
     # An inserter needs a circuit and a gear; neither is in the inventory, but
-    # both are hand-craftable from the plates that are.
-    detail = act(world, "craft", item="inserter", count=1)
+    # both are hand-craftable from the plates that are. The inserter is the
+    # second result of its own search (the compiler names the slot).
+    detail = act(world, "craft", item="inserter", count=1, slot=[1, 0])
     assert "crafted 1x inserter" in detail
     assert world.inventory["inserter"] == 1
     assert world.inventory["iron-plate"] < 10 and world.inventory["copper-plate"] < 10
