@@ -749,8 +749,16 @@ def test_smeltery_is_sized_for_the_whole_plan_not_per_pack():
     """
     comp = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD)
     mission = comp.compile(through="M6")
-    iron = [m for m in mission.meta["modules"] if m["name"].startswith("smelting-iron-plate")]
+    # The bus smeltery: red science's own belted column (smelting-*-red,
+    # campaign C3b) feeds only red science, never the shared pool.
+    iron = [
+        m
+        for m in mission.meta["modules"]
+        if m["name"].startswith("smelting-iron-plate") and not m["name"].endswith("-red")
+    ]
     assert len(iron) == 1, "more than one iron smeltery was built"
+    red = [m["name"] for m in mission.meta["modules"] if m["name"].endswith("-red")]
+    assert sorted(red) == ["smelting-copper-plate-red", "smelting-iron-plate-red"]
     # The research plan needs about 4.9 iron ore/s; the smeltery carries that
     # plus a hand-crafting allowance, and the installed rate is tracked so a
     # later consumer only adds the shortfall.
@@ -791,6 +799,21 @@ def test_hand_mining_never_names_ore_under_a_building_or_out_of_reach():
     c.built.update(tiles)
     with pytest.raises(co.CompileError, match="no stone"):
         c.mining_tile("stone")
+
+
+def test_hand_mining_keeps_out_of_a_placed_drills_mining_area():
+    """Offline C3b (m5-4055): an electric drill mines a 5x5 square, a tile
+    past its 3x3 body; the hands named such a tile, the drill had emptied it,
+    and the game (and the simulator) went to ore out of reach instead."""
+    tiles = {(x, 0): "copper-ore" for x in range(12)}
+    c = co.Compiler(terrain=SimMap(resources=tiles), gd=GD, config=co.Config())
+    c.stock["electric-mining-drill"] = 1
+    c.pos = (0.5, 3.5)
+    c.place("electric-mining-drill", (1, -1), direction=4)  # body x 1..3, area x 0..4
+    assert c.mining_tile("copper-ore") == (5, 0)
+    c.pos = (4.5, 3.5)
+    c.mine_resource("copper-ore", 3)
+    assert c.steps[-1].params["x"] == 5.5
 
 
 def test_hand_mining_skips_ore_walled_in_by_buildings():
