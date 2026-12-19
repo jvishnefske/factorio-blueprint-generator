@@ -59,14 +59,10 @@ def test_handshake(decoded):
     (req_d, req), (rep_d, rep), (conf_d, conf), (acc_d, acc) = decoded[:4]
     assert isinstance(req.body, P.ConnectionRequest)
     assert req.body.version == P.GAME_VERSION
-    assert req.header.msg_id == 0
-    assert not req.header.fragmented
+    assert req.header.msg_id == 0 and not req.header.fragmented
     # The reply is a one-fragment reliable message that acks the request's id 0.
-    assert rep.header.fragmented
-    assert rep.header.last_fragment
-    assert rep.header.fragment_id == 0
-    assert rep.header.msg_id == 0
-    assert rep.header.confirms == [0]
+    assert rep.header.fragmented and rep.header.last_fragment and rep.header.fragment_id == 0
+    assert rep.header.msg_id == 0 and rep.header.confirms == [0]
     assert rep.body.client_request_id == req.body.client_request_id
     assert rep.body.max_payload == 508
     assert conf.header.msg_id == 1
@@ -200,8 +196,7 @@ def test_client_closures_echoed_by_server(decoded):
         for a in c.actions
         if a.player != P.SERVER_PLAYER
     }
-    assert c2s
-    assert c2s <= s2c
+    assert c2s and c2s <= s2c
 
 
 def test_steady_state_client_heartbeat_is_one_empty_closure(decoded):
@@ -231,8 +226,7 @@ def test_build_start_walking_heartbeat_bytes():
 
 def test_segments_round_trip(decoded):
     segs = [s for _d, hb in heartbeats(decoded, C2S) for c in hb.closures for s in c.segments]
-    assert segs
-    assert segs[0].type == P.ACTION["UpdateBlueprintShelf"]
+    assert segs and segs[0].type == P.ACTION["UpdateBlueprintShelf"]
     seg = P.Segment(7, b"xy")
     w = P.Writer()
     seg.write(w)
@@ -276,8 +270,7 @@ def test_header_fragment_and_confirm_round_trip():
     )
     b = P.encode_header(h)
     h2, n = P.parse_header(b)
-    assert n == len(b)
-    assert h2 == h
+    assert n == len(b) and h2 == h
     # a fragment that is not a whole message stays raw
     g = P.decode(b + b"payload")
     assert g.body == b"payload"
@@ -394,65 +387,59 @@ def test_property_tree_depth_limit():
     assert P.read_property_tree(P.Reader(shallow)) == shallow
 
 
-def _accept_payload(decoded):
-    """The captured ConnectionAcceptOrDeny, as (message type, its body bytes, parsed body)."""
-    d, g = next((d, g) for d, g in decoded if isinstance(g.body, P.ConnectionAcceptOrDeny))
-    _h, pos = P.parse_header(d.data)
-    return g.header.type, d.data[pos:], g.body
+FRAGMENTED = Path(__file__).parent / "fixtures" / "netcap-fragmented-heartbeat.fcap"
 
 
-def _fragments(mtype, payload, size, msg_id=9):
-    chunks = [payload[i : i + size] for i in range(0, len(payload), size)]
-    return [
-        P.decode(
-            P.encode_header(
-                P.Header(
-                    mtype,
-                    fragmented=True,
-                    last_fragment=i == len(chunks) - 1,
-                    msg_id=msg_id,
-                    fragment_id=i,
-                )
-            )
-            + chunk
-        )
-        for i, chunk in enumerate(chunks)
+def _fragment_fixture():
+    from live.udpproxy import read_capture
+
+    return [P.decode(d.data) for d in read_capture(FRAGMENTED)]
+
+
+def test_reassembler_puts_back_the_captured_split_heartbeat():
+    """[CAPTURE live] a server heartbeat with 72 actions in one closure: 508 + 250 bytes."""
+    datagrams = _fragment_fixture()
+    parts = [d for d in datagrams if d.header.fragmented]
+    assert [(len(p.body), p.header.fragment_id, p.header.last_fragment) for p in parts] == [
+        (504, 0, False),
+        (246, 1, True),
     ]
+    r = P.Reassembler()
+    out = [x for x in (r.add(d) for d in datagrams) if x is not None]
+    big = [
+        m for m in out if isinstance(m.body, P.Heartbeat) and len(m.body.closures[0].actions) > 50
+    ]
+    assert len(big) == 1
+    hb = big[0].body
+    assert len(hb.closures[0].actions) == 73  # 72 of ours and the server's CRC check
+    assert {a.name for a in hb.closures[0].actions} == {
+        "SelectedEntityChanged",
+        "CheckCRCHeuristic",
+    }
+    assert r.completed == 1
 
 
-def test_reassembler_joins_fragments_in_any_order_and_ignores_duplicates(decoded):
-    mtype, payload, parsed = _accept_payload(decoded)
-    frags = _fragments(mtype, payload, 40)
-    assert len(frags) > 3
-    assert all(isinstance(f.body, bytes) for f in frags)
-    for order in (frags, frags[::-1], frags[1:] + frags[:1]):
-        ra = P.Reassembler()
-        got = [ra.add(f) for f in order + order[:2]]  # two duplicates after completion
-        done = [g for g in got if g is not None]
-        assert done[0].body == parsed
-        assert done[0].header.msg_id == 9
-        assert not done[0].header.fragmented
-        assert all(g is None for g in got[: len(frags) - 1])  # nothing before the last piece
+def test_reassembler_takes_the_pieces_in_any_order_and_ignores_repeats():
+    datagrams = _fragment_fixture()
+    parts = [d for d in datagrams if d.header.fragmented]
+    r = P.Reassembler()
+    assert r.add(parts[1]) is None  # the last piece first
+    assert r.add(parts[1]) is None  # a repeat changes nothing
+    whole = r.add(parts[0])
+    assert whole is not None and whole.header.fragmented is False
+    assert r.add(parts[0]) is None  # a straggler of a finished message waits for its partner
 
 
-def test_reassembler_passes_whole_datagrams_and_waits_for_missing_pieces(decoded):
-    mtype, payload, _parsed = _accept_payload(decoded)
-    whole = decoded[3][1]
-    ra = P.Reassembler()
-    assert ra.add(whole) is whole
-    frags = _fragments(mtype, payload, 40)
-    assert ra.add(frags[0]) is None
-    assert ra.add(frags[-1]) is None
-    other = _fragments(mtype, payload, 40, msg_id=11)  # another message does not mix in
-    assert ra.add(other[1]) is None
-
-
-def test_reassembler_drops_the_oldest_incomplete_message_when_full(decoded):
-    mtype, payload, _parsed = _accept_payload(decoded)
-    ra = P.Reassembler()
-    first = _fragments(mtype, payload, 40, msg_id=1)
-    ra.add(first[0])
-    for mid in range(2, 2 + P.Reassembler.MAX_PENDING):
-        ra.add(_fragments(mtype, payload, 40, msg_id=mid)[0])
-    assert (mtype, 1) not in ra._parts
-    assert len(ra._parts) == P.Reassembler.MAX_PENDING
+def test_reassembler_passes_whole_messages_and_forgets_old_partials():
+    datagrams = _fragment_fixture()
+    whole = [d for d in datagrams if not d.header.fragmented]
+    r = P.Reassembler(keep=2)
+    assert all(r.add(d) is d for d in whole)
+    first = next(d for d in datagrams if d.header.fragmented)
+    for mid in range(10, 15):  # five messages that never complete
+        h = P.Header(first.header.type, True, False, False, mid, 0)
+        assert r.add(P.Datagram(h, b"x")) is None
+    assert r.dropped == 3
+    # the oldest partial is gone, so its last piece alone no longer completes anything
+    h = P.Header(first.header.type, True, True, False, 10, 1)
+    assert r.add(P.Datagram(h, b"y")) is None

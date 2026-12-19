@@ -28,6 +28,7 @@ import time
 import zlib
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from live import netproto as P
 
@@ -54,12 +55,58 @@ MAX_SYNC_PER_HEARTBEAT = 32
 #: this long mean the closure stream and the server's schedule have come apart (seen live
 #: after repeated stalls: the client confirms one skip per tick and never sends a closure
 #: again, until the server drops it). The only way out is to rejoin.
+#: A server that runs sends one heartbeat with a new tick every 1/60 s. This long without the
+#: newest tick moving, while we keep sending, is a dead session: the server dropped us (its
+#: PeerDisconnect never reached us), the link is gone, or our sequence stalled (a heartbeat
+#: the server no longer holds; live r17/r18-m5). The longest legitimate silence is a blocking
+#: autosave, well under this.
+DEAD_SECONDS = 10.0
 SKIP_STORM_SECONDS = 3.0
 SKIP_STORM_MIN_NOTICES = 90
 
 
 #: Actions that appear in the closures under our player's index without our having sent them.
 SERVER_WRITTEN = frozenset({"PlayerJoinGame", "PlayerLeaveGame", "StopMovementInTheNextTick"})
+
+
+class CrcLog:
+    """Appends (tick, crc) records to a file: 12 bytes each (u64 tick, u32 crc, little-endian).
+
+    One record per server tick is about 2.6 MB per game hour. Ticks are written once, in order:
+    a tick seen again (a resent heartbeat, a rejoin) is skipped. Records are buffered and
+    appended every `flush_every` ticks and by `close`."""
+
+    RECORD = struct.Struct("<QI")
+
+    def __init__(self, path, flush_every: int = 600):
+        self.path = Path(path)
+        self._last = -1
+        self._buffer = bytearray()
+        self._flush_every = flush_every
+        self.count = 0
+
+    def __call__(self, tick: int, crc: int) -> None:
+        if tick <= self._last:
+            return
+        self._last = tick
+        self._buffer += self.RECORD.pack(tick, crc)
+        self.count += 1
+        if len(self._buffer) >= self._flush_every * self.RECORD.size:
+            self.flush()
+
+    def flush(self) -> None:
+        if self._buffer:
+            with self.path.open("ab") as fh:
+                fh.write(self._buffer)
+            self._buffer.clear()
+
+    close = flush
+
+    @classmethod
+    def read(cls, path) -> list[tuple[int, int]]:
+        raw = Path(path).read_bytes()
+        n = cls.RECORD.size
+        return [cls.RECORD.unpack_from(raw, i) for i in range(0, len(raw) - n + 1, n)]
 
 
 class JoinError(RuntimeError):
@@ -95,7 +142,15 @@ class NetClient:
         username: str = "netbot",
         log=print,
         download_map: bool = True,
+        dead_after: float = DEAD_SECONDS,
+        crc_sink=None,
     ):
+        #: Called with (tick, crc) for every CheckCRCHeuristic the server broadcasts. The hash
+        #: is the server's own state hash: two runs of one plan are identical iff their
+        #: sequences match (a determinism oracle, see CrcLog).
+        self.crc_sink = crc_sink
+        self.dead_after = dead_after
+        self._progress_at: float | None = None  # when last_server_tick last moved
         self.server = server
         self.username = username.encode()
         self.download_map = download_map
@@ -105,9 +160,9 @@ class NetClient:
         self.sock.bind(("0.0.0.0", 0))  # connect() below picks the source address by route
         self.sock.connect(server)
         self.sel = selectors.DefaultSelector()
-        self.reassembler = P.Reassembler()
         self.sel.register(self.sock, selectors.EVENT_READ)
         self.stats = Stats()
+        self.reassembler = P.Reassembler()  # server messages larger than one datagram
         # set by the handshake
         self.peer_id: int | None = None
         self.accept: P.ConnectionAcceptOrDeny | None = None
@@ -269,12 +324,15 @@ class NetClient:
                 self.stats.resent_on_request += 1
                 self._trace("resend", q)
         for c in hb.closures:
-            self.last_server_tick = (
-                c.tick if self.last_server_tick is None else max(self.last_server_tick, c.tick)
-            )
+            newest = c.tick if self.last_server_tick is None else max(self.last_server_tick, c.tick)
+            if newest != self.last_server_tick:
+                self._progress_at = time.monotonic()
+            self.last_server_tick = newest
             for a in c.actions:
                 if a.type in (P.ACTION["CheckCRCHeuristic"], P.ACTION["CheckCRC"]):
                     self.stats.crc_actions_seen += 1
+                    if self.crc_sink is not None and a.type == P.ACTION["CheckCRCHeuristic"]:
+                        self.crc_sink(a.data[1], a.data[0])  # (the tick it checks, the hash)
                 elif a.player != P.SERVER_PLAYER:
                     self.stats.echoed_actions.append((c.tick, a.player, a.name, a.data))
                     # the server also writes actions for our player (PlayerJoinGame; a
@@ -479,6 +537,24 @@ class NetClient:
             if time.monotonic() >= end:
                 break
         self._send_heartbeat()
+        self.check_alive()
+
+    def check_alive(self, now: float | None = None) -> bool:
+        """End the session (set `disconnected_reason`) when the server's tick has stood still
+        for `dead_after` seconds. True while the session looks alive."""
+        if self.disconnected_reason is not None:
+            return False
+        if self._progress_at is None:
+            return True
+        now = time.monotonic() if now is None else now
+        if now - self._progress_at > self.dead_after:
+            stuck = now - self._progress_at
+            self.disconnected_reason = (
+                f"no server tick for {stuck:.0f} s (stuck at {self.last_server_tick})"
+            )
+            self.log(f"[net] {self.disconnected_reason}")
+            return False
+        return True
 
     def run_for(self, seconds: float) -> None:
         end = time.monotonic() + seconds

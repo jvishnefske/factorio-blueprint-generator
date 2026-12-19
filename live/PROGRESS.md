@@ -26,6 +26,8 @@ Furthest milestone reached by a real LAN run: see the table; reports are kept un
 |---|---|---|---|---|---|
 | r1 | M1 | 24/24 steps | 8517 | 0 | yes |
 | r15 (fresh map, seed 424242) | M3 | 221/221 steps, M1+M2+M3 | 8426 / 44502 / 177867 | 0 | yes |
+| r19..r25 (a chain of resumes, `--resume-from`, one fix between each) | M5 | **not reached**: 2210/3130 steps verified, stopped at `m5-2211-wait` (waits 30 min for 24 iron plates the unpowered line cannot make) | M3 at 177867 | 0 / 1 / 12 / 5 / 0 per run (benign: furnaces already full) | yes |
+| r26-m5 (resumed from r25-m5 with power repair, commit `fda13c8`) | M5 | **not reached**: 2210/3130 steps verified, stopped at `m5-2211-wait` (42/42 poles placed bridging 2->1 network + 25 unpowered consumers; 2 boiler top-ups burned last 26 coal; chest still held 0/24 iron plates after 4 recoveries, 9027s / 541314 ticks) | M3 (carried from r25) | 4 | yes |
 | r16 (from the M3 checkpoint of r15) | M5 | **not reached**: 591/3130 steps verified, stopped at m5-0592-wait by the operator (disk below the 8 GB floor, not a failure) | - | 1 (m5-0397, a tree already felled) | yes |
 
 The GUI bot's best ticks for comparison: 10449 / 50163 / 165931 (it ran at the same game speed).
@@ -35,11 +37,71 @@ ore, a placed building), craft, hold an item, place with direction, insert (whol
 exact count), take, rotate, research (started and confirmed from the autosave), plus the
 set-recipe and launch verbs are written but not yet exercised. See the table in `live/LAN.md`.
 
-Next blocker: none seen yet. M5 is 2500 steps of mostly game-time waits (about 5 verified steps a
+Next blocker (see "The M5 plan's logistics" below): none from the bot's side; the plan. M5 is 2500 steps of mostly game-time waits (about 5 verified steps a
 minute at game speed 1, so roughly 8 hours); the GUI bot's furthest step was m5-0456 and it
 stopped at m5-0381-wait, which this run passed. Resume with
 `python -m live.lan run --through M5 --from-checkpoint <checkpoints>/M3-r15 --workdir <new dir>`
 when the disk has room (it keeps about 40 MB per run, the host's free space is what ran out).
+
+### The M5 stall (2026-12-15, branch `lan-m5-stall`)
+
+Two runs (r17-m5, r18-m5) stopped at 700/3130 on `m5-0701-insert` (72 copper cable). Cause: that insert is
+72 `DropItem` actions in one closure; the server's heartbeat carrying them is larger than one datagram and
+arrives in fragments (508 + 250 bytes), which the client dropped; it then asked for the same sequence
+number every tick until the server's history had moved past it and it dropped the peer. Fixed by
+reassembling fragments (`netproto.Reassembler`, fixture-driven tests, a live `-m game` test) and by
+noticing dead sessions (the server tick standing still for 10 s ends the session; `NetSession` joins
+again; the engine retries a `SessionLost` after the rejoin). Details and evidence: `live/PROTOCOL.md` 9.1.
+
+Next blockers found by the same run and fixed with evidence first:
+- `m5-0848` walk failed 1.58 > 1.5: the target was blocked, the aim point 1.37 away, the walker stopped 0.2
+  short of it. `LiveNav` now asks the mover for `tol - gap` at an aim point.
+- `m5-0856` walk failed 1.70 > 1.5: the game data says every tree is 1x1, so a thicket blocked whole tiles
+  and the nearest free cell was too far. `live/lan.building_size` hands the grid sizes only for buildable
+  things; trees and rocks use livenav's per-class boxes.
+- `python -m live.lan run --resume-from RUN` continues a run from its newest autosave (journal rolled back
+  to the save), which makes each fix cost minutes instead of an hour.
+- `crc.bin` in each run directory: (tick, server state hash) per tick, a determinism oracle.
+
+- `m5-1255-wait`: the plan feeds its first boiler by hand a few times and then assumes a coal loop;
+  nothing routes coal, so the boiler ran dry and eight assemblers stood still. `NetBackend.power_guard`
+  fuels a dry boiler from the coal in hand (before steps once a minute, and after a failed attempt); the
+  report counts these as `deviations.power_topups`.
+- `m5-1374-seed` and `m5-1591-seed`: the insert into a furnace beside a tree went nowhere. The pointer
+  selects the entity whose *selection box* is under it; a tree's is 1.8 x 2.8 and reaches 2.2 tiles up, a
+  furnace's is 1.6 wide. `live/selbox.py` (boxes from the game's data dump, `tools/selection_boxes.py`)
+  picks a point inside the wanted box that no other box covers. Confirmed live: centre fails, the
+  uncovered point inserts.
+- `m5-1379`: a long-handed inserter site overlapped by a tree's collision box (0.8 wide) the plan never
+  cleared; `do_place` now mines the trees and rocks that overlap its footprint.
+
+### The M5 plan's logistics (the next blocker, found at m5-2211, 2026-12-15)
+
+The compiled mission itself says `layout_gaps: labs, mining-coal, mining-copper-ore, mining-iron-ore,
+power` ("logistics not routed, will not flow live"). Step `m5-2211-wait` waits up to 30 minutes for 24
+iron plates in the chest at (-30.5, -40.5), the end of an iron line the plan has built (16 electric
+drills on the iron patch, 12 furnaces, 163 belts, 38 inserters). Read from the server's memory at that
+step: the chest holds 100 coal and no plate; every furnace holds the one seed ore and no fuel; the
+power poles form 12 separate groups, and only 5 of 58 are connected to the steam engines (a pole graph
+with the small pole's 7.5-tile wire reach), so 25 of the 26 drills and all 50 inserters in range are
+unpowered. The plan's pole chain from the plant to the patch and the furnace column is missing. This is
+the compiler's layout, not the bot: nothing the executor does fixes it without placing poles the plan
+never asked for. Next step: route the poles (and then belts and fuel) in the compiler, or add an
+executor repair that bridges pole groups with the poles in hand (the character held 36).
+
+**`r26-m5` result (2026-12-15, PR #45 `fda13c8`):** Resumed from `r25-m5` (`_autosave3.zip`, 2210/3130
+verified, tick 1015203). `power_repair` worked: crafted 40 small electric poles (2 in hand) and placed
+all 42 planned poles in ~3.8 min (21:29:56–21:33:43), merging 2 pole groups into 1 network and covering
+all 25 previously unpowered consumers (`deviations.power_repairs`: 42/42 placed, `groups_after: 1`,
+`unjoined: []`). Still stopped at `m5-2211-wait` after 4 recoveries (9027.4 s wall, 541,314 game ticks,
+last tick 1,556,761, pristine):
+- After placing the last pole at `(105.5, -21.5)`, `before_wait` stayed far from `(-30.5, -40.5)`, so
+  attempt 1 timed out with `no entity within 0.6 of (-30.5, -40.5)` until recovery 1 walked back to
+  `m5-2210-walk`.
+- On recovery 1 the boiler at `(-33.0, -27.5)` was dry; `power_guard` fed 20 coal (22:00:21) and 6 coal
+  (22:18:25), exhausting inventory (`0 coal` from 22:26:26 onward). Even with power wired and 26 coal
+  burned, `wooden-chest` at `(-30.5, -40.5)` still held `iron-plate=0<24` (the furnace line has no fuel
+  and the boiler has no automated coal feed; `layout_gaps` still lists coal/ore/power routing).
 
 What cost the time, so it is not rediscovered:
 - the client's heartbeat thread shares the GIL with the bot; heavy Python work stalls it, the

@@ -614,3 +614,32 @@ def test_the_supervisor_asks_for_the_escalated_recovery_and_records_what_it_did(
     assert out.recoveries[0].action == (
         f"retry (world view, empty hand, re-approached (attempt {1 + sv.ESCALATION}))"
     )
+
+
+def _noted_run(tmp_path, note):
+    lines = []
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    steps = [place_step("m1-0001-place", milestone="M1")]
+    engine = Engine(
+        World({"stone-furnace": 1}), journal=tmp_path / "j.jsonl", log=quiet, sleep=quiet
+    )
+    sup = sv.Supervisor(
+        engine, m.Mission(name="t", steps=steps), log=lines.append, progress_note=note
+    )
+    sup.run(resume=False)
+    return sup, lines
+
+
+def test_progress_note_is_appended_to_the_progress_lines(tmp_path):
+    _sup, lines = _noted_run(tmp_path / "a", lambda: "2 deviations")
+    assert any(
+        "[progress] MILESTONE M1 REACHED" in ln and ln.endswith(", 2 deviations") for ln in lines
+    )
+
+
+def test_a_progress_note_that_raises_or_is_empty_is_dropped(tmp_path):
+    sup, lines = _noted_run(tmp_path / "b", lambda: 1 / 0)
+    assert sup._note() == ""  # the run went on
+    assert any("MILESTONE M1 REACHED" in ln for ln in lines)
+    sup2, _ = _noted_run(tmp_path / "c", lambda: "")
+    assert sup2._note() == ""

@@ -185,7 +185,7 @@ The server's reliable replies (ConnectionRequestReply, ConnectionAcceptOrDeny) a
 single-fragment messages (`0xc3`/`0xe5`: fragmented + last) that carry the id they
 confirm. The real client never sends confirms. Heartbeats and block transfers carry
 no id. [CAPTURE] Reassembly of multi-fragment messages
-(`TransmissionControlHelper::receive` 0x28ca690) was not needed and is not decoded.
+(`TransmissionControlHelper::receive` 0x28ca690) was needed once a heartbeat outgrew a datagram: see 9.
 
 NetworkMessageType ids (emulated `NetworkMessageType::str` 0x28cd650,
 `tools/ghidra/enumstr.py`) [DECOMP], those marked ✓ seen [CAPTURE]:
@@ -477,3 +477,35 @@ not mind. [CAPTURE]
 - Selection: the bot sends `SelectedEntityChanged` (87, exact position); the real client only
   sends the relative variants. Both select the entity under the position; a tree's selection box
   can win over a neighbouring building (live/LAN_VERBS.md traps).
+
+### 9.1 Fragmented server heartbeats (the M5 stall, 2026-12-15)
+
+- **What** [CAPTURE live, `tests/fixtures/netcap-fragmented-heartbeat.fcap`]: a server-to-client
+  heartbeat whose tick closure carries many actions does not fit one datagram. With 72 input
+  actions in one closure (our own `SelectedEntityChanged` / `DropItem`, echoed back by the server)
+  it arrives as two datagrams of type 7 with the `fragmented` bit: fragment 0 (508 bytes, not
+  last) and fragment 1 (250 bytes, last), same message id, `fragment_id` 0 and 1. Their bodies
+  concatenated are exactly one heartbeat body (sequence 4301, closure tick 4295, 73 actions).
+- **Why it stalled the client**: the datagram decoder kept fragments as raw bytes and the client
+  ignored them. The heartbeat never arrived, so the client's next expected server sequence stayed
+  there, it asked for it again in every heartbeat (`requests`), and the server's reply is the same
+  oversized heartbeat again. Once the server had moved about 1270 heartbeats past it, its history no
+  longer held it: server log `peer(1) wants a heartbeat(N) that we don't have` every tick, then
+  `Disconnect notification for peer (1)`. Old client, live: tick frozen, 1278 heartbeats pending, drop
+  within about 80 s. [CAPTURE live, runs r17-m5 / r18-m5 server logs and a lab reproduction]
+- **Trigger in the plan**: `m5-0701-insert`, 72 copper cable into an assembler, which the executor
+  does as 72 `DropItem` actions in one closure.
+- **Fix**: `netproto.Reassembler` joins fragments by message id (any order, repeats ignored,
+  incomplete messages forgotten after 64); `NetClient` feeds every datagram through it. After the
+  fix the same 72 actions give one reassembled message and the tick keeps running at 60 per second.
+- Whether the server expects a confirm for a fragmented heartbeat is not known; none is sent and
+  none was needed. [CAPTURE live]
+
+### 9.2 A dead session
+
+The server drops a peer silently as far as the client can tell (its disconnect heartbeat may be
+one of the undecodable ones). The client now ends the session when the newest server tick has not
+moved for 10 s (`NetClient.dead_after`); `NetSession.ensure` joins again. The same `CheckCRCHeuristic`
+actions that the client ignores are logged by the LAN runner as `crc.bin`: (u64 tick, u32 crc) per
+server tick, a state hash to compare two runs of one plan. [CAPTURE: every tick carries one, 4035 in
+a 67 s session, section 0.1]

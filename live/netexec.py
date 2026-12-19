@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 import time
 
+from live import netpower, selbox
 from live.actions import (
     SELF_ORIENTING,
     _entity_size,
@@ -24,6 +25,7 @@ from live.actions import (
 )
 from live.engine import BackendError
 from live.mission import EntitySpec, Step, WorldView
+from live.netsession import SessionLost
 
 #: Tiles. Placing and item transfers reach 10 in the game; stay well inside it.
 BUILD_REACH = 8.0
@@ -38,6 +40,22 @@ MINE_RELOCATIONS = 3
 INSERT_ROUNDS = 4
 RESEARCH_CONFIRM = 400.0
 OBSERVE_TRIES = 3
+#: A boiler holding this much fuel or less is dry; the guard looks every this many seconds.
+POWER_LOW = 1
+POWER_CHECK_EVERY = 60.0
+POWER_MIN_COAL = 5
+POWER_FILL = 20
+#: A furnace holding this much fuel or less is dry; a dry one gets this much coal.
+FURNACE_FILL = 5
+FURNACES = ("stone-furnace", "steel-furnace")
+#: Coal mined by hand when the guard finds a dry boiler or furnace and holds too little; the
+#: time it may spend; how long it waits after a trip that brought none (no coal in reach).
+COAL_TRIP = 40
+COAL_TRIP_TIMEOUT = 90.0
+COAL_RETRY_AFTER = 300.0
+COAL_SEARCH_RADIUS = 120.0
+#: After a repair or a top-up the character walks back when it was taken further than this.
+HOME_TOLERANCE = 2.0
 
 
 class NetBackend:
@@ -53,7 +71,11 @@ class NetBackend:
         sleep=time.sleep,
         clock=time.monotonic,
         wall=time.time,
+        water=frozenset(),
+        game_data=None,
     ):
+        self.water = water  # (tx, ty) tiles of water: the oracle's, for pole placement
+        self.game_data = game_data  # factorio_bot.gamedata; loaded when first needed
         self.session = session
         self.verbs = verbs
         self.state = state
@@ -65,6 +87,35 @@ class NetBackend:
         self.clock = clock
         self.wall = wall
         self.launch_presses = 0
+        self.power_topups = 0  # boilers fuelled by power_guard, a deviation from the plan
+        self._power_checked = float("-inf")
+        self.coal_mined = 0  # coal the guard mined by hand for boilers and furnaces
+        self._coal_retry_at = float("-inf")
+        #: every pole the repair placed that the plan did not ask for, and one record per repair
+        self.pole_log: list[dict] = []
+        self.repair_log: list[dict] = []
+        self.bridge_poles: set[tuple[float, float]] = set()
+        #: tiles a pole was refused on this run; the next plan avoids them
+        self._refused: set[tuple[int, int]] = set()
+
+    @property
+    def deviations(self) -> dict:
+        """What this backend did that the plan did not ask for (report.json ``deviations``)."""
+        return {
+            "power_topups": self.power_topups,
+            "coal_mined": self.coal_mined,
+            "power_poles": list(self.pole_log),
+            "power_repairs": list(self.repair_log),
+        }
+
+    def deviation_note(self) -> str:
+        """For the supervisor's progress lines."""
+        if not (self.power_topups or self.pole_log):
+            return ""
+        return (
+            f"deviations: {len(self.pole_log)} poles, {self.power_topups} fuel top-ups, "
+            f"{self.coal_mined} coal mined"
+        )
 
     # -- observation ---------------------------------------------------------------
 
@@ -130,6 +181,296 @@ class NetBackend:
 
     def prepare(self, step: Step) -> None:
         self.session.ensure()
+        if self.clock() - self._power_checked >= POWER_CHECK_EVERY:
+            self.power_guard()
+
+    # -- wiring up the plan's missing pole chain -------------------------------------------
+
+    #: Poles the repair keeps in hand at most, and where it looks for them (tiles around us).
+    POWER_SCAN_RADIUS = 170.0
+    POLE_ITEM = "small-electric-pole"
+    #: A repair that fails to place a planned pole replans this often (new obstacle, refusal).
+    POWER_REPLANS = 2
+
+    def _gd(self):
+        if self.game_data is None:
+            from factorio_bot import gamedata
+
+            self.game_data = gamedata.load()
+        return self.game_data
+
+    def _power_model(self):
+        """(poles, sources, consumers, blocked tiles, reach, supply) read from the world."""
+        gd = self._gd()
+        here = self.pose()
+        entities = self._entities_near(here[0], here[1], self.POWER_SCAN_RADIUS)
+        small = gd.raw["poles"][self.POLE_ITEM]
+        generators = set(gd.raw["generators"])
+        electric = {
+            n
+            for n, i in gd.entities.items()
+            if i.energy == "electric" and n != self.POLE_ITEM and n not in generators
+        }
+
+        def footprint(e, shrink: float):
+            w, h = gd.entity_size(e.name)
+            if e.direction in (4, 12):
+                w, h = h, w
+            return (
+                e.x - w / 2 + shrink,
+                e.y - h / 2 + shrink,
+                e.x + w / 2 - shrink,
+                e.y + h / 2 - shrink,
+            )
+
+        poles = [(e.x, e.y) for e in entities if e.name == self.POLE_ITEM]
+        sources = [footprint(e, 0.15) for e in entities if e.name in generators]
+        consumers = [footprint(e, 0.1) for e in entities if e.name in electric]
+        blocked = netpower.blocked_tiles(entities, netpower.building_size(gd), self.water)
+        return poles, sources, consumers, blocked, small["wire_reach"], small["supply_area"]
+
+    def _pole_budget(self) -> tuple[int, int]:
+        """(poles in hand, poles that could still be crafted from wood and copper cable/plate)."""
+        inv = self.state.read_inventory()
+        have = inv.get(self.POLE_ITEM, 0)
+        crafts = min(
+            inv.get("wood", 0),
+            (inv.get("copper-cable", 0) + 2 * inv.get("copper-plate", 0)) // 2,
+        )
+        return have, 2 * crafts
+
+    def power_repair(self, step: Step) -> int:
+        """Wire the plan's disconnected pole groups to the generators; returns poles placed.
+
+        The compiled plan lays its poles in clusters and never the chain between them (its
+        ``layout_gaps`` say "power"): at m5-2211, 58 poles in two wire groups, 5 of them at the
+        steam engines, and 25 drills with no pole at all, so a wait on plates could not end.
+        This reads the poles, generators and consumers from the server's memory, plans the
+        fewest extra poles (live/netpower.py), crafts what it needs from wood and copper cable
+        and places them. A reported deviation (`pole_log`, `repair_log`); never touches a plan
+        entity; says so, with numbers, when it cannot finish and does not retry in a loop."""
+        placed_total = 0
+        for _attempt in range(self.POWER_REPLANS + 1):
+            try:
+                model = self._power_model()
+            except Exception as exc:  # a failed look must not fail the step that follows
+                self.log(f"[netexec] power repair: {type(exc).__name__}: {exc}")
+                return placed_total
+            poles, sources, consumers, blocked, reach, supply = model
+            have, craftable = self._pole_budget()
+            budget = have + craftable
+            plan = netpower.plan_bridges(
+                poles,
+                sources,
+                consumers,
+                reach,
+                supply,
+                lambda tx, ty, b=blocked: (tx, ty) in b or (tx, ty) in self._refused,
+                budget,
+            )
+            if plan.reason:
+                self.log(f"[netexec] power repair: {plan.reason}")
+                return placed_total
+            if not plan.new_poles:
+                if plan.unjoined:
+                    self._note_unfinished(step, plan, have, craftable)
+                return placed_total
+            need = len(plan.new_poles)
+            record = {
+                "step": step.id,
+                "poles_planned": need,
+                "groups_before": plan.groups_before,
+                "groups_after_planned": plan.groups_after,
+                "consumers_without_a_pole": plan.uncovered_consumers,
+                "in_hand": have,
+                "craftable": craftable,
+                "unjoined": [
+                    {"near": list(p), "serves": n, "why": why} for p, n, why in plan.unjoined
+                ],
+            }
+            self.log(
+                f"[netexec] power repair at {step.id}: {need} poles to wire {plan.groups_before} "
+                f"pole groups ({plan.uncovered_consumers} consumers had no pole), "
+                f"{have} in hand, {craftable} more craftable"
+            )
+            if need > have:
+                self._craft_poles(need - have)
+            ordered = self._by_travel(plan.new_poles)
+            placed_here = 0
+            failed = False
+            for x, y in ordered:
+                if self._place_bridge_pole(step, x, y):
+                    placed_here += 1
+                else:
+                    failed = True
+                    break  # the plan has to be redone around the tile that refused
+            placed_total += placed_here
+            groups_after = self._pole_groups()
+            record["poles_placed"] = placed_here
+            record["groups_after"] = groups_after
+            for entry in self.pole_log[-placed_here:] if placed_here else []:
+                entry["groups_before"] = plan.groups_before
+                entry["groups_after"] = groups_after
+            self.repair_log.append(record)
+            if not failed:
+                if plan.unjoined:
+                    self._note_unfinished(step, plan, have, craftable)
+                return placed_total
+        self.log("[netexec] power repair: giving up after replanning; see deviations.power_repairs")
+        return placed_total
+
+    def _note_unfinished(self, step: Step, plan, have: int, craftable: int) -> None:
+        for p, serves, why in plan.unjoined:
+            self.log(
+                f"[netexec] power repair: could not join the group near {p} ({serves} consumers): "
+                f"{why}; poles in hand {have}, craftable {craftable}"
+            )
+
+    def _craft_poles(self, count: int) -> None:
+        step = Step(
+            id="power-repair-craft",
+            kind="craft",
+            params={"item": self.POLE_ITEM, "count": count},
+            timeout=600.0,
+        )
+        self.log(f"[netexec] {self.do_craft(step)}")
+
+    def _by_travel(self, points: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        """Visit order: nearest next from where we stand, so the walking stays short."""
+        here = self.pose()
+        left = list(points)
+        out = []
+        while left:
+            nxt = min(left, key=lambda p: math.hypot(p[0] - here[0], p[1] - here[1]))
+            left.remove(nxt)
+            out.append(nxt)
+            here = nxt
+        return out
+
+    def _pole_groups(self) -> int:
+        try:
+            poles, _s, _c, _b, reach, _sup = self._power_model()
+        except Exception:
+            return -1
+        return len(netpower.wire_groups(poles, reach))
+
+    def _place_bridge_pole(self, step: Step, x: float, y: float) -> bool:
+        try:
+            self.do_place(
+                Step(
+                    id=f"power-repair-{x}-{y}",
+                    kind="place",
+                    params={"entity": self.POLE_ITEM, "x": x, "y": y, "direction": 0},
+                )
+            )
+        except (BackendError, SessionLost) as exc:
+            self.log(f"[netexec] power repair: no pole at ({x}, {y}): {exc}")
+            self._refused.add((math.floor(x), math.floor(y)))
+            return False
+        # a refused build leaves the pole in hand and no error behind: look for it
+        down = any(
+            e.name == self.POLE_ITEM and abs(e.x - x) < 0.1 and abs(e.y - y) < 0.1
+            for e in self._entities_near(x, y, 1.0)
+        )
+        if not down:
+            self.log(f"[netexec] power repair: the server refused a pole at ({x}, {y})")
+            self._refused.add((math.floor(x), math.floor(y)))
+            return False
+        self.bridge_poles.add((x, y))
+        self.pole_log.append({"step": step.id, "x": x, "y": y})
+        return True
+
+    def _go_home(self, home: tuple[float, float]) -> None:
+        """Walk back to where a hook found us: the step that follows checks entities from there
+        (m5-2211: the repair ended 140 tiles away and the wait's chest check failed)."""
+        try:
+            here = self.pose()
+            if math.hypot(here[0] - home[0], here[1] - home[1]) > HOME_TOLERANCE:
+                self.log(f"[netexec] walking back to ({home[0]:.1f}, {home[1]:.1f})")
+                self.mover.goto(home[0], home[1], tol=1.0)
+        except Exception as exc:  # a failed walk back must not fail the step that follows
+            self.log(f"[netexec] walk back: {type(exc).__name__}: {exc}")
+
+    def _gather_coal(self, want: int) -> int:
+        """Mine coal by hand from the nearest patch; returns how many were gained."""
+        if self.clock() < self._coal_retry_at:
+            return 0
+        before = self._count("coal")
+        spot = self._richer_spot("coal", COAL_SEARCH_RADIUS)
+        if spot is None:
+            self.log("[netexec] fuel: no coal patch in the scan; cannot restock")
+        else:
+            self.log(f"[netexec] fuel: out of coal; mining {want} at {spot}")
+            self.do_mine_resource(
+                Step(
+                    id="fuel-mine-coal",
+                    kind="mine_resource",
+                    params={"resource": "coal", "count": want, "x": spot[0], "y": spot[1]},
+                    timeout=COAL_TRIP_TIMEOUT,
+                )
+            )
+        got = self._count("coal") - before
+        self.coal_mined += max(got, 0)
+        if got <= 0:
+            self._coal_retry_at = self.clock() + COAL_RETRY_AFTER
+        return got
+
+    def power_guard(self) -> int:
+        """Put coal in boilers and furnaces that have run dry; returns how many were fuelled.
+
+        The compiled plan fuels its first boiler by hand a few times and then assumes a coal
+        loop feeds the boilers; live, nothing built so far routes coal to them (the plan's
+        "layout gaps"), so the boiler starves and every machine on it stops (m5-1255: eight
+        assemblers, 100 iron plates in, no gear in 150 s, the boiler's fuel slot empty). At
+        m5-2211 two top-ups emptied the character's coal and the factory sat dry for 541k
+        ticks, so with too little coal in hand it mines some (`coal_mined`) and walks back.
+        Boilers first, then furnaces. A reported deviation from the plan (`power_topups`)."""
+        self._power_checked = self.clock()
+        fuelled = 0
+        try:
+            home = self.pose()
+        except Exception as exc:
+            self.log(f"[netexec] power guard: {type(exc).__name__}: {exc}")
+            return 0
+        try:
+            view = self.observe()
+            dry = [
+                e
+                for names in (("boiler",), FURNACES)
+                for e in view.entities
+                if e.name in names and sum((e.fuel or {}).values()) <= POWER_LOW
+            ]
+            if dry and view.count("coal") < POWER_MIN_COAL:
+                self._gather_coal(COAL_TRIP)
+                view = self.observe()
+            for e in dry:
+                coal = view.count("coal")
+                if coal < POWER_MIN_COAL:
+                    self.log(f"[netexec] {e.name} at ({e.x}, {e.y}) is dry and I hold {coal} coal")
+                    break
+                put = min(coal, POWER_FILL if e.name == "boiler" else FURNACE_FILL)
+                self.log(f"[netexec] {e.name} at ({e.x}, {e.y}) is dry: putting {put} coal in")
+                step = Step(
+                    id=f"power-guard-{e.x}-{e.y}",
+                    kind="insert",
+                    params={"x": e.x, "y": e.y, "item": "coal", "count": put},
+                )
+                self.do_insert(step)
+                self.power_topups += 1
+                fuelled += 1
+                view = self.observe()
+        except Exception as exc:  # a failed top-up must not fail the step that came after it
+            self.log(f"[netexec] power guard: {type(exc).__name__}: {exc}")
+        self._go_home(home)
+        return fuelled
+
+    def before_wait(self, step: Step) -> None:
+        """A wait is about machines producing: see that they have fuel and power first, then
+        stand where the wait's checks expect us (the repair walks the whole factory)."""
+        self.power_guard()
+        home = self.pose()
+        self.power_repair(step)
+        self._go_home(home)
 
     def settle(self, step: Step) -> None:
         self.session.flush()
@@ -142,12 +483,16 @@ class NetBackend:
         self.verbs.close_gui()
         self.verbs.clear_cursor()
         self.session.flush()
+        self.power_guard()  # a wait that timed out is most often a machine without power
         return f"attempt {attempt}: cleared the hand and stopped"
 
     # -- helpers -----------------------------------------------------------------------------
 
     def _flush(self) -> None:
         if not self.session.flush():
+            reason = self.session.disconnected_reason
+            if reason is not None:  # a dead link is not this step's fault: retry after a rejoin
+                raise SessionLost(f"the session is gone ({reason})")
             raise BackendError("the server did not run past the actions we sent")
 
     def _clear_hand(self) -> None:
@@ -198,6 +543,27 @@ class NetBackend:
             if slot is not None or self.clock() >= deadline:
                 return slot
             self.sleep(POLL / 2)
+
+    def select_point(self, x: float, y: float) -> tuple[float, float]:
+        """Where to point so that the entity at (x, y) is what gets selected (live/selbox.py)."""
+        try:
+            near = self._entities_near(x, y, 6.0)
+        except (OverflowError, ValueError, OSError):
+            return (x, y)
+        candidates = [e for e in near if e.cls not in selbox.IGNORED_CLASSES]
+        target = min(candidates, key=lambda e: math.hypot(e.x - x, e.y - y), default=None)
+        if target is None or math.hypot(target.x - x, target.y - y) > 0.8:
+            return (x, y)
+        return selbox.pick_point(target, candidates)
+
+    def _select(self, x: float, y: float) -> None:
+        px, py = self.select_point(x, y)
+        if (px, py) != (x, y):
+            self.log(
+                f"[netexec] ({x}, {y}) is under another entity's selection box: "
+                f"pointing at ({px:.2f}, {py:.2f})"
+            )
+        self.verbs.select(px, py)
 
     def _pick_up(self, item: str) -> None:
         """Get the stack of `item` onto the cursor and prove it by memory."""
@@ -253,6 +619,8 @@ class NetBackend:
         item = step.params.get("item") or _placing_item(entity)
         self._clear_hand()
         self._near(x, y, BUILD_REACH)
+        self._clear_site(entity, x, y, direction)
+        self._near(x, y, BUILD_REACH)
         already = {
             (e.x, e.y)
             for e in self._entities_near(x, y, max(_entity_size(entity)) / 2 + 2.0)
@@ -278,6 +646,35 @@ class NetBackend:
             self._clear_hand()
         self._take_back_misplaced(entity, (x, y), direction, already)
         return f"built {entity} at ({x}, {y}) facing {direction}"
+
+    #: Half-sides of what blocks a build, by engine class: a tree's collision box is 0.8 wide
+    #: (oracle map), a rock about 2 across. Cliffs and water are not mined away.
+    SITE_BLOCKERS = {"Tree": 0.4, "SimpleEntity": 1.0}
+
+    def _clear_site(self, entity: str, x: float, y: float, direction: int) -> int:
+        """Mine the trees and rocks that overlap the building's footprint; returns how many.
+
+        The plan clears most of what is in the way, but not all of it: m5-1379 put a
+        long-handed inserter on a tile a tree (collision box 0.8 wide, at y -62.0) overlapped by
+        0.4, and the server refused the build. A step that places something may clear its site."""
+        w, h = _entity_size(entity)
+        if direction in (4, 12) and entity not in SELF_ORIENTING:
+            w, h = h, w
+        cleared = 0
+        for e in self._entities_near(x, y, max(w, h) / 2 + 2.5):
+            half = self.SITE_BLOCKERS.get(e.cls)
+            if e.name == self.POLE_ITEM and (e.x, e.y) in self.bridge_poles:
+                half = 0.15  # one of ours (power_repair): it may give way to the plan
+            if half is None or e.name.startswith("crash-site"):
+                continue
+            if abs(e.x - x) < w / 2 + half and abs(e.y - y) < h / 2 + half:
+                self.log(
+                    f"[netexec] {e.name} at ({e.x}, {e.y}) is in the way of {entity}: mining it"
+                )
+                if self._mine_entity(e.x, e.y, 60.0, only=e.name):
+                    cleared += 1
+                    self.bridge_poles.discard((e.x, e.y))
+        return cleared
 
     def _take_back_misplaced(self, entity, center, direction, already) -> None:
         """Mine back a building this placement put on the wrong spot or facing."""
@@ -306,7 +703,7 @@ class NetBackend:
         self._clear_hand()
         self._near(x, y, TRANSFER_REACH)
         for _ in range(steps):
-            self.verbs.select(x, y)
+            self._select(x, y)
             self.verbs.rotate()
             self._flush()
         return f"rotated at ({x}, {y}) x{steps}"
@@ -316,12 +713,12 @@ class NetBackend:
         before = {
             _identity(e)
             for e in self._entities_near(x, y, 0.45)
-            if e.cls != "Character" and (only is None or e.name == only)
+            if e.cls not in selbox.IGNORED_CLASSES and (only is None or e.name == only)
         }
         if not before:
             return True
         self._near(x, y, MINE_REACH)
-        self.verbs.select(x, y)
+        self._select(x, y)
         self.verbs.begin_mining()
         try:
             deadline = self.clock() + timeout
@@ -340,7 +737,7 @@ class NetBackend:
         tol = float(step.params.get("tol", 0.6))
         timeout = float(step.params.get("mine_timeout", step.timeout or 60.0))
         self._clear_hand()  # mining with a building in hand costs ~16 s per entity
-        targets = [e for e in self._entities_near(x, y, tol) if e.cls != "Character"]
+        targets = selbox.targets_at(x, y, self._entities_near(x, y, max(tol, 1.0)), tol=tol)
         if not targets:
             return f"nothing to mine at ({x}, {y})"
         gone = [self._mine_entity(e.x, e.y, timeout, only=e.name) for e in targets]
@@ -467,7 +864,7 @@ class NetBackend:
             self._pick_up(item)
             held = (self.state.cursor_stack() or (item, 0))[1]
             try:
-                self.verbs.select(x, y)
+                self._select(x, y)
                 if left >= held:
                     self.verbs.insert_cursor()  # the whole stack in one action
                 else:
@@ -489,7 +886,7 @@ class NetBackend:
         x, y = float(step.params["x"]), float(step.params["y"])
         self._clear_hand()
         self._near(x, y, TRANSFER_REACH)
-        self.verbs.select(x, y)
+        self._select(x, y)
         self.verbs.take_all()
         self._flush()
         return f"took the output of the entity at {(x, y)} ({step.params.get('item')})"
@@ -499,7 +896,7 @@ class NetBackend:
         recipe = str(step.params["recipe"])
         self._clear_hand()
         self._near(x, y, TRANSFER_REACH)
-        self.verbs.select(x, y)
+        self._select(x, y)
         self.verbs.open_selected()
         self._flush()
         self.verbs.set_recipe(recipe)
