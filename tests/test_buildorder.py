@@ -207,3 +207,20 @@ def test_the_mission_records_where_the_plans_clock_starts(m5):
     assert after in ids and ids.index(after) < len(ids) - 1
     head = mission.steps[: ids.index(after) + 1]
     assert all(s.milestone in ("M1", "M2", "M3", "M5") for s in head)
+
+
+def test_a_pack_milestone_waits_until_every_plate_it_is_made_of_is_on_the_bus():
+    """CI slow job (test_the_lp_build_order...): the LP ordered red science
+    before the copper column of the same period, so the M5 wait for 20 packs
+    (m5-1481) went out with only iron on the bus and timed out after an hour.
+    A pack milestone is ready only when its plates are smelted on the bus."""
+    c = bo.PlannedCompiler(terrain=SimMap.nauvis_like(), gd=GD, **COARSE)
+    assert c.plates_in("automation-science-pack") == {"iron-plate", "copper-plate"}
+    assert c.plates_in("chemical-science-pack") == {"iron-plate", "copper-plate", "steel-plate"}
+    c.built_units = {"science:automation-science-pack": 1, "labs": 1}
+    c.smelter_built = {"iron-plate": 1.0}
+    assert not c.milestone_ready("M5")
+    c.smelter_built["copper-plate"] = 1.0
+    assert c.milestone_ready("M5")
+    c.built_units = {"science:automation-science-pack": 1}
+    assert not c.milestone_ready("M5")  # and the labs, as before
