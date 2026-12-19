@@ -74,6 +74,16 @@ source = [
     "live.servermem",
     "live.netstate",
     "live.netresearch",
+    "live.scale.policy",
+    "live.scale.orchestrator",
+    "live.scale.procstat",
+    "live.scale.analysis",
+    "live.scale.rows",
+    "live.scale.modes",
+    "live.scale.ramp",
+    "live.scale.fakebot",
+    "live.scale.botlogic",
+    "live.scale.ksmwrap",
 ]
 
 [tool.coverage.report]

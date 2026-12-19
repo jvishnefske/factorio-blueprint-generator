@@ -44,28 +44,29 @@ def walk_vector(dx: float, dy: float) -> tuple[float, float]:
     return (dx / d * 0.9999, dy / d * 0.9999)
 
 
-def mine_nearest_tree(client: NetClient, mem: ServerMemory, char: int) -> dict:
-    """Walk toward the nearest tree (closed loop on the server's memory), select it,
-    BeginMining, and check the wood count in the character's inventory."""
-    tree_vptr = vtable_ptr(mem.pid, TREE_VTABLE)
-    trees = [(x, y) for _a, x, y in mem.entities(tree_vptr)]
-    pos = mem.position(char)
-    if not trees or pos is None:
-        return {"ok": False, "why": "no tree or no character"}
-    out: dict = {"start": pos, "trees_seen": len(trees)}
+def _nearest_tree(
+    trees: list[tuple[float, float]], pos: tuple[float, float]
+) -> tuple[float, float]:
+    return min(trees, key=lambda t: (t[0] - pos[0]) ** 2 + (t[1] - pos[1]) ** 2)
 
-    def nearest(p):
-        return min(trees, key=lambda t: (t[0] - p[0]) ** 2 + (t[1] - p[1]) ** 2)
 
+def _walk_to_nearest_tree(
+    client: NetClient,
+    mem: ServerMemory,
+    char: int,
+    trees: list[tuple[float, float]],
+    start_pos: tuple[float, float],
+) -> tuple[float, float] | None:
+    """Walk toward the nearest tree in `trees`; return settled position or None if vanished."""
     t0 = time.monotonic()
     walking = None
-    last, last_t = pos, time.monotonic()
+    last, last_t = start_pos, t0
     while time.monotonic() - t0 < 30:
         p = mem.position(char)
         if p is None:
             client.act(P.ACTION["StopWalking"])
-            return {**out, "ok": False, "why": "character vanished (died / respawned?)"}
-        tx, ty = nearest(p)
+            return None
+        tx, ty = _nearest_tree(trees, p)
         dx, dy = tx - p[0], ty - p[1]
         if dx * dx + dy * dy < 2.5**2:
             break
@@ -80,16 +81,18 @@ def mine_nearest_tree(client: NetClient, mem: ServerMemory, char: int) -> dict:
         time.sleep(0.05)
     client.act(P.ACTION["StopWalking"])
     time.sleep(0.3)
-    p = mem.position(char)
-    if p is None:
-        return {**out, "ok": False, "why": "character vanished (died / respawned?)"}
-    tx, ty = nearest(p)
-    out.update(
-        reached=p,
-        tree=(tx, ty),
-        walk_s=round(time.monotonic() - t0, 2),
-        distance=round(((tx - p[0]) ** 2 + (ty - p[1]) ** 2) ** 0.5, 2),
-    )
+    return mem.position(char)
+
+
+def _mine_tree_at(
+    client: NetClient,
+    mem: ServerMemory,
+    char: int,
+    tx: float,
+    ty: float,
+    tree_vptr: int,
+) -> dict:
+    """Select the tree at `(tx, ty)`, mine until wood increases (up to 10s), return stats."""
     wood = prototype_ids(mem, SYM_ITEM_INDEX)["wood"]
     inv0 = character_inventory(mem, char)
     client.act(
@@ -104,10 +107,48 @@ def mine_nearest_tree(client: NetClient, mem: ServerMemory, char: int) -> dict:
         if inv1.get(wood, 0) > inv0.get(wood, 0):
             break
     client.act(P.ACTION["StopMining"])
-    out["wood"] = [inv0.get(wood, 0), inv1.get(wood, 0)]
-    out["mine_s"] = round(time.monotonic() - t1, 2)
-    out["tree_gone"] = all(abs(x - tx) + abs(y - ty) > 0.01 for _a, x, y in mem.entities(tree_vptr))
-    out["ok"] = inv1.get(wood, 0) > inv0.get(wood, 0)
+    return {
+        "wood": [inv0.get(wood, 0), inv1.get(wood, 0)],
+        "mine_s": round(time.monotonic() - t1, 2),
+        "tree_gone": all(abs(x - tx) + abs(y - ty) > 0.01 for _a, x, y in mem.entities(tree_vptr)),
+        "ok": inv1.get(wood, 0) > inv0.get(wood, 0),
+    }
+
+
+def mine_nearest_tree(
+    client: NetClient,
+    mem: ServerMemory,
+    char: int,
+    exclude: list[tuple[float, float]] | None = None,
+) -> dict:
+    """Walk toward the nearest tree (closed loop on the server's memory), select it,
+    BeginMining, and check the wood count in the character's inventory.
+
+    Trees within 0.01 tiles of a position in `exclude` are ignored (a caller that
+    failed on one tree asks for the next-nearest)."""
+    tree_vptr = vtable_ptr(mem.pid, TREE_VTABLE)
+    skip = exclude or []
+    trees = [
+        (x, y)
+        for _a, x, y in mem.entities(tree_vptr)
+        if all(abs(x - ex) + abs(y - ey) > 0.01 for ex, ey in skip)
+    ]
+    pos = mem.position(char)
+    if not trees or pos is None:
+        return {"ok": False, "why": "no tree or no character"}
+    out: dict = {"start": pos, "trees_seen": len(trees)}
+    t0 = time.monotonic()
+    p = _walk_to_nearest_tree(client, mem, char, trees, pos)
+    if p is None:
+        return {**out, "ok": False, "why": "character vanished (died / respawned?)"}
+    tx, ty = _nearest_tree(trees, p)
+    out.update(
+        reached=p,
+        tree=(tx, ty),
+        walk_s=round(time.monotonic() - t0, 2),
+        distance=round(((tx - p[0]) ** 2 + (ty - p[1]) ** 2) ** 0.5, 2),
+    )
+    out.update(_mine_tree_at(client, mem, char, tx, ty, tree_vptr))
     return out
 
 

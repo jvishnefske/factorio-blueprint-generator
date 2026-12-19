@@ -1,0 +1,48 @@
+{
+ "mem_available_kb": 61645928,
+ "mem_total_kb": 65476092,
+ "swap_used_kb": 0,
+ "load": [
+  1.33,
+  0.94,
+  0.48
+ ],
+ "running_tasks": 2,
+ "ncpu": 20,
+ "ksm": {
+  "run": 0,
+  "pages_shared": 0,
+  "pages_sharing": 0,
+  "pages_unshared": 0,
+  "pages_volatile": 0,
+  "sleep_millisecs": 20,
+  "pages_to_scan": 100,
+  "general_profit": 0
+ },
+ "thp": {
+  "enabled": "madvise",
+  "defrag": "madvise",
+  "shmem_enabled": "never"
+ },
+ "cgroup": {
+  "memory.max": "32212254720",
+  "memory.swap.max": "0",
+  "pids.max": "8000"
+ },
+ "threads_max": "510874",
+ "pid_max": "4194304",
+ "ptrace_scope": "1",
+ "rlimit_nofile": [
+  524288,
+  524288
+ ],
+ "rlimit_nproc": [
+  255437,
+  255437
+ ],
+ "x_displays": [
+  0,
+  1
+ ],
+ "time": 1797368950.3231664
+}

@@ -756,7 +756,7 @@ def test_the_repair_wires_a_disconnected_group_and_reports_every_pole(backend, w
     [record] = backend.repair_log
     assert record["groups_before"] == 2 and record["poles_placed"] == placed
     assert backend.deviations["power_poles"] == log
-    assert backend.deviation_note() == f"deviations: {placed} poles, 0 boiler top-ups"
+    assert backend.deviation_note() == f"deviations: {placed} poles, 0 fuel top-ups, 0 coal mined"
     assert {(e["x"], e["y"]) for e in log} == backend.bridge_poles
     assert backend.power_repair(step("wait")) == 0  # nothing left to do: no more poles
 
@@ -853,3 +853,65 @@ def test_mine_chops_a_tree_whose_trunk_is_past_the_tolerance_of_the_tile_centre(
     detail = backend.do_mine(step("mine", x=3.5, y=0.5, tol=0.45))
     assert "mined out 1" in detail
     assert world.inv.get("tree-03", 0) == 1
+
+
+def furnace(world, fuel, x=12.0, y=0.0):
+    world.entities.append(EntityView(0, "Furnace", "stone-furnace", x, y, 0, None, {}, dict(fuel)))
+
+
+def test_a_dry_furnace_is_fuelled_after_the_boiler(backend, world):
+    boiler(world, {})
+    furnace(world, {})
+    world.inv["coal"] = 40
+    assert backend.power_guard() == 2
+    assert world.entities[0].contents == {"coal": 20}
+    assert world.entities[1].contents == {"coal": 5}
+
+
+def test_a_fuelled_furnace_is_left_alone(backend, world):
+    furnace(world, {"coal": 3})
+    assert backend.power_guard() == 0
+
+
+def test_a_dry_boiler_with_no_coal_in_hand_sends_the_character_to_mine_some(backend, world):
+    world.inv["coal"] = 0
+    boiler(world, {})
+    ore(world, [60.5, 61.5, 59.5], ys=(-0.5, 0.5, 1.5), name="coal")
+    assert backend.power_guard() == 1
+    assert backend.coal_mined >= 5
+    assert world.entities[0].contents.get("coal", 0) >= 5
+    assert backend.deviations["coal_mined"] == backend.coal_mined
+    assert world.pos == (0.0, 0.0)  # and it walked back to where it was
+
+
+def test_no_coal_patch_in_the_scan_is_logged_and_not_retried_at_once(backend, world):
+    world.inv["coal"] = 0
+    boiler(world, {})
+    assert backend.power_guard() == 0 and backend.coal_mined == 0
+    walks = len(world.walks)
+    assert backend.power_guard() == 0  # backed off: no second trip
+    assert len(world.walks) == walks
+
+
+def test_before_wait_walks_back_after_the_repair(backend, world):
+    unwired_world(world)
+    world.pos = (-30.5, -40.5)
+    backend.before_wait(step("wait"))
+    assert groups_of(world) == 1
+    assert world.walks  # the repair went out to place poles
+    assert world.pos == (-30.5, -40.5)
+
+
+def test_a_failed_walk_back_does_not_fail_the_step(backend, world):
+    world.pos = (50.0, 0.0)
+
+    def broken(x, y, tol=1.0):
+        raise OSError("lost")
+
+    world.goto = broken
+    backend._go_home((0.0, 0.0))  # logged, not raised
+
+
+def test_the_note_counts_fuel_and_coal(backend):
+    backend.power_topups, backend.coal_mined = 3, 40
+    assert "3 fuel top-ups, 40 coal mined" in backend.deviation_note()
