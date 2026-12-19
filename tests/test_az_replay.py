@@ -10,6 +10,13 @@ from az import calib, executor, guide, macro, sites, world
 A = macro.action_id
 
 
+@pytest.fixture(autouse=True)
+def _cwd_is_tmp(tmp_path, monkeypatch):
+    """Paths must lie in the cwd, the checkout or the scratch tree (safepath); CI's tmp dir is
+    none of them."""
+    monkeypatch.chdir(tmp_path)
+
+
 @pytest.fixture(scope="module")
 def plan():
     return sites.plan_sites(world.real_map(True))

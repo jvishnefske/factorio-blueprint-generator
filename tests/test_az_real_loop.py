@@ -244,8 +244,8 @@ def test_main_adopts_external_episodes(tmp_path, monkeypatch):
     d = tmp_path / "e1"
     d.mkdir()
     rc = loop.main(
-        ["--root", str(tmp_path / "r"), "--lan-root", str(tmp_path), "--seed-external", str(d)]
-        + ["--seed-shards", str(tmp_path)]
+        ["--root", str(tmp_path / "r"), "--lan-root", str(tmp_path / "lan")]
+        + ["--seed-external", str(d), "--seed-shards", str(tmp_path / "shards")]
     )
     assert rc == 0 and seen["ran"] and seen["dirs"][0].name == "e1"
     assert seen["cfg"].eval_speed == 0.0
