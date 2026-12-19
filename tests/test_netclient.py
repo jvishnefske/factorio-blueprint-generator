@@ -41,6 +41,7 @@ class StubServer:
         self.sock.settimeout(0.002)
         self.addr = self.sock.getsockname()
         self.deny = deny
+        self.fragment_accept = 0  # >0: send the ConnectionAcceptOrDeny in pieces of this many bytes
         self.client = None
         self.seq = 100
         self.tick = 1000
@@ -82,6 +83,23 @@ class StubServer:
     def send(self, header, body):
         self.sock.sendto(P.encode(P.Datagram(header, body)), self.client)
 
+    def send_fragmented_accept(self, body, size: int) -> None:
+        """`body` as a ConnectionAcceptOrDeny split over datagrams of `size` payload bytes."""
+        whole = P.encode(P.Datagram(P.Header(P.CONNECTION_ACCEPT_OR_DENY), body))
+        payload = whole[P.parse_header(whole)[1] :]
+        chunks = [payload[i : i + size] for i in range(0, len(payload), size)]
+        for i, chunk in reversed(
+            list(enumerate(chunks))
+        ):  # last piece first: order must not matter
+            header = P.Header(
+                P.CONNECTION_ACCEPT_OR_DENY,
+                fragmented=True,
+                last_fragment=i == len(chunks) - 1,
+                msg_id=1,
+                fragment_id=i,
+            )
+            self.sock.sendto(P.encode_header(header) + chunk, self.client)
+
     def on(self, g: P.Datagram) -> None:
         b = g.body
         if isinstance(b, P.ConnectionRequest):
@@ -102,6 +120,9 @@ class StubServer:
             acc.status = 3 if self.deny else 0
             acc.first_sequence_number = self.seq
             acc.client_first_sequence_number = 5000
+            if self.fragment_accept:
+                self.send_fragmented_accept(acc, self.fragment_accept)
+                return
             self.send(
                 P.Header(
                     P.CONNECTION_ACCEPT_OR_DENY,
@@ -215,7 +236,8 @@ def closure_ticks(hbs):
 def test_join_stay_act_against_stub(stub):
     c = NetClient(stub.addr, "stubbot", log=lambda *_: None)
     c.join(timeout=10)
-    assert c.peer_id == 1 and c.seq > 5000
+    assert c.peer_id == 1
+    assert c.seq > 5000
     assert c.map_bytes == StubServer.MAP[:1030]
     assert c.map_crc_matches == ["map"]
     assert stub.states[:5] == [
@@ -244,7 +266,8 @@ def test_join_stay_act_against_stub(stub):
     confirms = [
         s for hb in stub.c2s for s in hb.sync_actions if s.name == "IncreasedLatencyConfirm"
     ]
-    assert len(confirms) == 1 and confirms[0].data[1] == 2
+    assert len(confirms) == 1
+    assert confirms[0].data[1] == 2
     gap_start = confirms[0].data[0]
     skips = [s for hb in stub.c2s for s in hb.sync_actions if s.name == "SkippedTickClosureConfirm"]
     assert len(skips) == 1
@@ -258,7 +281,8 @@ def test_join_stay_act_against_stub(stub):
     assert c.stats.resent_on_request == 1
     assert [hb.sequence for hb in stub.c2s].count(resend) == 2
     walks = [(cl.tick, a.data) for hb in stub.c2s for cl in hb.closures for a in cl.actions]
-    assert len(walks) == 1 and walks[0][1] == (1.0, 0.0)
+    assert len(walks) == 1
+    assert walks[0][1] == (1.0, 0.0)
     assert c.stats.crc_actions_seen > 10
 
 
@@ -280,6 +304,16 @@ def test_join_over_the_lan_address():
         s.running = False
         s.thread.join(timeout=2)
         s.sock.close()
+
+
+def test_join_when_the_accept_is_fragmented(stub):
+    # a server with many peers sends a peer list larger than one datagram (53+ players)
+    stub.fragment_accept = 60
+    c = NetClient(stub.addr, "stubbot", log=lambda *_: None)
+    accept = c.handshake(timeout=5)
+    assert accept.status == 0
+    assert c.peer_id == accept.peer_id
+    assert c.seq == 5000
 
 
 def test_denied(stub):
@@ -322,7 +356,8 @@ def test_join_without_downloading_the_map(stub):
     """The server only needs the state reports (PROTOCOL.md 0.3); no block is fetched."""
     c = NetClient(stub.addr, "stubbot", log=lambda *_: None, download_map=False)
     c.join(timeout=10)
-    assert c.blocks == {} and c.map_bytes is None
+    assert c.blocks == {}
+    assert c.map_bytes is None
     assert stub.states[:5] == [
         "ConnectedWaitingForMap",
         "ConnectedDownloadingMap",
@@ -336,8 +371,11 @@ def test_join_without_downloading_the_map(stub):
 def test_seq_before_wraps():
     from live.netclient import seq_before
 
-    assert seq_before(1, 2) and not seq_before(2, 1) and not seq_before(5, 5)
-    assert seq_before(0xFFFFFFFF, 0) and not seq_before(0, 0xFFFFFFFF)
+    assert seq_before(1, 2)
+    assert not seq_before(2, 1)
+    assert not seq_before(5, 5)
+    assert seq_before(0xFFFFFFFF, 0)
+    assert not seq_before(0, 0xFFFFFFFF)
 
 
 def test_background_thread_act_and_bad_data(stub):
@@ -395,7 +433,8 @@ def test_stale_requests_in_a_resent_heartbeat_are_ignored():
     c._on_server_heartbeat(P.Heartbeat(True, 9, requests=[7]))  # old copy: ignore
     assert c.sent_log == []
     c._on_server_heartbeat(P.Heartbeat(True, 10, requests=[8]))  # new: honour
-    assert c.sent_log == [b"old-heartbeat-8"] and c.stats.resent_on_request == 1
+    assert c.sent_log == [b"old-heartbeat-8"]
+    assert c.stats.resent_on_request == 1
 
 
 def test_gap_in_server_heartbeats_is_requested_and_wraps():
@@ -408,7 +447,9 @@ def test_gap_in_server_heartbeats_is_requested_and_wraps():
     assert c.requests_out == [0xFFFFFFFF, 0]
     c._on_server_heartbeat(P.Heartbeat(True, 0xFFFFFFFF))
     c._on_server_heartbeat(P.Heartbeat(True, 0))
-    assert c.server_seq_next == 3 and c.requests_out == [] and not c.server_pending
+    assert c.server_seq_next == 3
+    assert c.requests_out == []
+    assert not c.server_pending
 
 
 def test_skip_storm_ends_the_session_but_a_stall_burst_does_not():
@@ -425,7 +466,8 @@ def test_skip_storm_ends_the_session_but_a_stall_burst_does_not():
     while c2.disconnected_reason is None and t < 210.0:
         c2._note_skip(t)
         t += 1 / 60
-    assert c2.disconnected_reason and c2.disconnected_reason.startswith("skip storm")
+    assert c2.disconnected_reason
+    assert c2.disconnected_reason.startswith("skip storm")
     assert 3.0 <= t - 200.0 < 3.5
 
 
@@ -456,7 +498,8 @@ def test_echo_counter_ignores_actions_the_server_writes_for_us(stub):
     ]
     hb = P.Heartbeat(True, 5, [P.TickClosure(77, [*server_made, own])])
     c._process(hb)
-    assert c.stats.actions_echoed == 1 and c.stats.last_echo_tick == 77
+    assert c.stats.actions_echoed == 1
+    assert c.stats.last_echo_tick == 77
     c.leave()
 
 

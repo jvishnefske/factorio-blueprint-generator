@@ -125,8 +125,11 @@ class PristineServer:
         bind: str = "127.0.0.1",
         run_dir: Path | None = None,
         save: Path | None = None,
+        launcher_prefix: list[str] | None = None,
     ):
         self.bind = bind
+        #: argv words put in front of the game command (e.g. a wrapper that execs it)
+        self.launcher_prefix = list(launcher_prefix) if launcher_prefix else []
         self.start_save = save  # a save to boot instead of the seed's fresh template
         self.root = (root or default_root()).resolve()
         self.name = name or datetime.now().strftime("srv-%Y%m%d-%H%M%S-%f")
@@ -152,6 +155,7 @@ class PristineServer:
         )
         (self.dir / "server-settings.json").write_text(json.dumps(self.settings, indent=2))
         cmd = [
+            *self.launcher_prefix,
             str(oracle.FACTORIO_BIN),
             "-c",
             str(self.dir / "config.ini"),
