@@ -231,6 +231,34 @@ def test_a_long_poll_interval_is_capped_so_a_wait_does_not_overshoot_by_it():
     assert now["t"] <= 16.0 + eng.WAIT_POLL_MAX
 
 
+def test_a_backend_may_act_when_a_wait_starts_and_again_while_it_drags_on():
+    """The LAN bot fuels boilers and wires poles while a wait goes unsatisfied (before_wait)."""
+    backend = FakeBackend(inventory={})
+    now = {"t": 0.0}
+    hooked = []
+    backend.before_wait = lambda step: hooked.append((step.id, now["t"]))
+
+    def fake_sleep(seconds):
+        now["t"] += seconds
+        if now["t"] >= 300.0:
+            backend.inventory["iron-plate"] = 8
+
+    step = m.Step(
+        id="w",
+        kind="wait",
+        params={"poll": 30.0},
+        expect=[m.has_item("iron-plate", 8)],
+        timeout=1800.0,
+    )
+    engine = eng.Engine(backend, log=lambda *_: None, clock=lambda: now["t"], sleep=fake_sleep)
+    assert engine.run(m.Mission(name="t", steps=[step])).ok
+    assert [t for _id, t in hooked][0] == 0.0  # once as the wait starts
+    assert len(hooked) == 3  # then at 120 s and 240 s, until the plates are there
+    assert all(
+        b - a >= eng.WAIT_HOOK_EVERY for (_i, a), (_j, b) in zip(hooked, hooked[1:], strict=False)
+    )
+
+
 def test_wait_step_times_out_once_without_retrying():
     backend = FakeBackend(inventory={})
     now = {"t": 0.0}
@@ -465,3 +493,60 @@ def test_a_failed_walk_back_aborts_at_that_walk(tmp_path):
     )
     assert report.aborted_at == "w1"
     assert "c1" not in stuck.calls
+
+
+def test_engine_observer_receives_step_start_and_end_without_altering_behaviour():
+    events: list[tuple] = []
+
+    class Obs:
+        def on_step_start(self, step):
+            events.append(("start", step.id))
+
+        def on_step_end(self, step, result):
+            events.append(("end", step.id, result.status))
+
+    steps = [
+        craft_step("ok"),
+        craft_step("blocked", require=[m.has_item("iron-plate", 99)]),
+    ]
+    b_plain = FakeBackend(inventory={"stone": 5}, script=[{"stone": -5, "stone-furnace": 1}])
+    b_obs = FakeBackend(inventory={"stone": 5}, script=[{"stone": -5, "stone-furnace": 1}])
+    r_plain = eng.Engine(b_plain, log=lambda *_: None).run(m.Mission(name="t", steps=steps))
+    r_obs = eng.Engine(b_obs, log=lambda *_: None, observer=Obs()).run(
+        m.Mission(name="t", steps=steps)
+    )
+    assert [(r.step_id, r.status) for r in r_obs.results] == [
+        (r.step_id, r.status) for r in r_plain.results
+    ]
+    assert events == [
+        ("start", "ok"),
+        ("end", "ok", eng.VERIFIED),
+        ("start", "blocked"),
+        ("end", "blocked", eng.BLOCKED),
+    ]
+
+
+def test_engine_observer_errors_are_logged_and_never_fail_the_step():
+    logs: list[str] = []
+
+    class BrokenObs:
+        def on_step_start(self, step):
+            raise RuntimeError("boom start")
+
+        def on_step_end(self, step, result):
+            raise ValueError("boom end")
+
+    backend = FakeBackend(inventory={"stone": 5}, script=[{"stone": -5, "stone-furnace": 1}])
+    report = eng.Engine(backend, log=logs.append, observer=BrokenObs()).run(
+        m.Mission(name="t", steps=[craft_step()])
+    )
+    assert report.ok
+    assert any("on_step_start" in line and "boom start" in line for line in logs)
+    assert any("on_step_end" in line and "boom end" in line for line in logs)
+    # A partial observer implementing neither method is a silent no-op
+    backend2 = FakeBackend(inventory={"stone": 5}, script=[{"stone": -5, "stone-furnace": 1}])
+    assert (
+        eng.Engine(backend2, log=lambda *_: None, observer=object())
+        .run(m.Mission(name="t", steps=[craft_step()]))
+        .ok
+    )

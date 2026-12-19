@@ -238,7 +238,12 @@ class LiveNav:
                     gx, gy = free
                     self.log(f"[nav] ({x:.1f}, {y:.1f}) is blocked; aiming at ({gx:.2f}, {gy:.2f})")
             self.mover.blocked = blocked
-            report = self.mover.goto(gx, gy, tol=min(tol, 0.5))
+            # Aiming at a free cell beside a blocked target: stopping "close enough" to the
+            # aim point can still be farther from the target than the step allows (live,
+            # m5-0848: aim 1.37 from the target, stopped 0.2 short of it, 1.58 > 1.5).
+            gap = math.hypot(gx - x, gy - y)
+            aim_tol = min(tol, 0.5) if gap == 0 else max(0.1, min(tol, 0.5, tol - gap))
+            report = self.mover.goto(gx, gy, tol=aim_tol)
             self.last_report = report
             here = self.mover.pose.read()
             if math.hypot(x - here[0], y - here[1]) <= tol:

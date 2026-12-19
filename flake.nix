@@ -44,10 +44,12 @@
             p.scipy
             p.xlib
             p.opencv4
+            p.reactivex
           ];
           devPythonPackages = p: [
             p.pytest
             p.pytest-cov
+            p.matplotlib
           ];
 
           # External programs the driver, recorder and viewer shell out to.

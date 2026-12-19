@@ -236,3 +236,54 @@ def test_the_crc_sink_is_given_to_every_client_the_session_joins():
     s.client.disconnected_reason = "x"
     s.ensure()
     assert got == [sink, sink]
+
+
+def test_session_emits_lifecycle_events_and_swallows_callback_errors():
+    seen: list[tuple[str, dict]] = []
+    s = session(on_event=lambda ev, payload: seen.append((ev, payload)))
+    s.connect()
+    s.client.disconnected_reason = "skip storm"
+    s.ensure()
+    s.close()
+    assert [ev for ev, _ in seen] == ["connected", "rejoining", "connected", "rejoined", "closed"]
+    assert seen[0][1]["joins"] == 1
+    assert seen[1][1]["reason"] == "skip storm"
+    assert seen[3][1]["joins"] == 2
+
+    logs: list[str] = []
+
+    def bad_event(ev, payload):
+        raise RuntimeError(f"observer broke on {ev}")
+
+    s2 = NetSession(
+        ("h", 1),
+        "bot",
+        log=logs.append,
+        client_factory=FakeClient,
+        sleep=lambda _s: None,
+        on_event=bad_event,
+    )
+    s2.connect()
+    assert s2.joins == 1
+    assert any("observer broke on connected" in line for line in logs)
+
+
+def test_session_emits_rejoin_failed_before_raising():
+    seen: list[tuple[str, dict]] = []
+
+    class Refusing(FakeClient):
+        def join(self, timeout=60.0):
+            raise JoinError("busy")
+
+    s = NetSession(
+        ("h", 1),
+        "bot",
+        log=lambda *_: None,
+        client_factory=Refusing,
+        sleep=lambda _s: None,
+        on_event=lambda ev, payload: seen.append((ev, payload)),
+    )
+    with pytest.raises(JoinError):
+        s.ensure()
+    assert [ev for ev, _ in seen] == ["rejoining", "rejoin_failed"]
+    assert "busy" in seen[1][1]["error"]

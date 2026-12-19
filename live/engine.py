@@ -186,6 +186,8 @@ def verified_steps(journal: Path | str) -> set[str]:
 
 #: Longest pause between two looks of a wait step, in seconds.
 WAIT_POLL_MAX = 1.0
+#: How often a backend's ``before_wait`` hook runs while a wait is still unsatisfied.
+WAIT_HOOK_EVERY = 120.0
 
 
 class Engine:
@@ -198,14 +200,27 @@ class Engine:
         log=print,
         clock=time.monotonic,
         sleep=time.sleep,
+        observer=None,
     ):
         self.backend = backend
         self.journal = Path(journal) if journal else None
         self.log = log
         self.clock = clock
         self.sleep = sleep
+        self.observer = observer
         if self.journal is not None:
             self.journal.parent.mkdir(parents=True, exist_ok=True)
+
+    def _notify_observer(self, method: str, *args) -> None:
+        if self.observer is None:
+            return
+        fn = getattr(self.observer, method, None)
+        if fn is None:
+            return
+        try:
+            fn(*args)
+        except Exception as exc:
+            self.log(f"[observer] {method} raised {type(exc).__name__}: {exc}")
 
     # -- plumbing ----------------------------------------------------------
 
@@ -239,10 +254,20 @@ class Engine:
         # seven waits of 5-15 s intervals, ~30 s of overshoot in M1-M3.
         poll = min(float(step.params.get("poll", 1.0)), WAIT_POLL_MAX)
         deadline = self.clock() + step.timeout
+        # A backend may act while the run waits on machines (the LAN bot fuels a dry boiler and
+        # wires unpowered poles: live/netexec.py): once as the wait starts, then every
+        # WAIT_HOOK_EVERY seconds while it is still unsatisfied.
+        hook = getattr(self.backend, "before_wait", None)
+        if hook is not None:
+            hook(step)
+        hooked = self.clock()
         after = self.backend.observe()
         verdict, checks = evaluate_all(step.expect, after, before)
         while verdict is not Verdict.PASS and self.clock() < deadline:
             self.sleep(poll)
+            if hook is not None and self.clock() - hooked >= WAIT_HOOK_EVERY:
+                hook(step)
+                hooked = self.clock()
             after = self.backend.observe()
             verdict, checks = evaluate_all(step.expect, after, before)
         detail = "" if verdict is Verdict.PASS else f"timed out after {step.timeout}s"
@@ -252,6 +277,12 @@ class Engine:
 
     def run_step(self, step: Step) -> StepResult:
         """Perform and verify one step, retrying a failed read-back."""
+        self._notify_observer("on_step_start", step)
+        result = self._execute_step(step)
+        self._notify_observer("on_step_end", step, result)
+        return result
+
+    def _execute_step(self, step: Step) -> StepResult:
         result = StepResult(
             step_id=step.id, kind=step.kind, status=FAILED, milestone=step.milestone
         )

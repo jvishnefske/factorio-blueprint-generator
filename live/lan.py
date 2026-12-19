@@ -23,9 +23,11 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any, Protocol, runtime_checkable
 
 from factorio_bot.safepath import SCRATCH_ROOT, confined
 from live.livenav import LiveNav
+from live.netpower import building_size
 
 ROOT_ENV = "FBOT_LAN_ROOT"
 #: Resource tiles the oracle reads (radius in tiles around the spawn).
@@ -56,6 +58,48 @@ def git_head(repo: Path) -> str | None:
 
 def _interrupt(signum, frame):
     raise KeyboardInterrupt
+
+
+@runtime_checkable
+class Observer(Protocol):
+    """Passive hook for observing a LAN bot run (steps, per-tick CRCs, session lifecycle).
+
+    Pass an instance to :func:`run` or :func:`main` so external tools (such as the trace
+    recorder) can observe steps, ticks, and session events without monkey-patching
+    ``Engine`` or ``NetSession``. Exceptions raised by observer callbacks are caught and
+    logged so observation never perturbs the run.
+    """
+
+    def on_step_start(self, step: Any) -> None: ...
+    def on_step_end(self, step: Any, result: Any) -> None: ...
+    def on_tick(self, tick: int, crc: int) -> None: ...
+    def on_session_event(self, event: str, payload: dict[str, Any]) -> None: ...
+
+
+def notify_observer(observer: object | None, method: str, *args: Any, log=None) -> None:
+    """Invoke an optional observer callback, catching and logging any error."""
+    if observer is None:
+        return
+    fn = getattr(observer, method, None)
+    if fn is None:
+        return
+    try:
+        fn(*args)
+    except Exception as exc:
+        if log is not None:
+            log(f"[observer] {method} raised {type(exc).__name__}: {exc}")
+
+
+def compose_crc_sink(crc_log, observer: object | None, log=None):
+    """Return `crc_log` unchanged when unobserved, else also notify `observer.on_tick`."""
+    if observer is None or getattr(observer, "on_tick", None) is None:
+        return crc_log
+
+    def sink(tick: int, crc: int) -> None:
+        crc_log(tick, crc)
+        notify_observer(observer, "on_tick", tick, crc, log=log)
+
+    return sink
 
 
 class Tee:
@@ -151,7 +195,7 @@ def await_control(session, verbs, state, say, timeout: float = 60.0) -> float:
     raise RuntimeError("the character never answered input")
 
 
-def run(args) -> int:
+def run(args, observer: Observer | None = None) -> int:
     from factorio_bot import gamedata
     from live import checkpoint, netserver
     from live import compiler as co
@@ -201,6 +245,13 @@ def run(args) -> int:
             say(f"[lan] cannot start from checkpoint {args.from_checkpoint}: {exc}")
             return 2
         args.save = str(workdir / "game-save.zip")
+    if args.resume_from:
+        try:
+            resumed_from = seed_from_run(args, workdir, say)
+        except Exception as exc:  # refuse before booting anything
+            say(f"[lan] cannot resume run {args.resume_from}: {exc}")
+            return 2
+        args.save = str(workdir / "game-save.zip")
     map_db = oracle_map(root, args.seed, say)
     (workdir / "map.json").write_text(json.dumps(map_db))  # checkpoints carry the compiler's map
     terrain = SimMap.from_oracle(map_db)
@@ -220,7 +271,20 @@ def run(args) -> int:
         save=confined(args.save, SCRATCH_ROOT, root) if args.save else None,
     )
     crc_log = CrcLog(workdir / "crc.bin")  # (tick, server state hash) for every tick of the run
-    session = NetSession((bind, args.port), "netbot", log=say, crc_sink=crc_log)
+    on_session_event = (
+        None
+        if observer is None
+        else (
+            lambda ev, payload: notify_observer(observer, "on_session_event", ev, payload, log=say)
+        )
+    )
+    session = NetSession(
+        (bind, args.port),
+        "netbot",
+        log=say,
+        crc_sink=compose_crc_sink(crc_log, observer, log=say),
+        on_event=on_session_event,
+    )
     state = None
     outcome = None
     plan: dict = {"asked_through": args.through}
@@ -228,6 +292,19 @@ def run(args) -> int:
         say("[lan] starting the server")
         server.start()
         say(f"[lan] server pid {server.pid}")
+        notify_observer(
+            observer,
+            "on_session_event",
+            "server_started",
+            {
+                "pid": server.pid,
+                "bind": bind,
+                "port": args.port,
+                "seed": args.seed,
+                "workdir": str(workdir),
+            },
+            log=say,
+        )
         session.connect()
         say(f"[lan] joined as peer {session.client.peer_id} at tick {session.tick}")
         time.sleep(1.0)
@@ -269,11 +346,13 @@ def run(args) -> int:
         research = (
             NetResearch(server.dir, port=args.oracle_port, log=say) if args.research else None
         )
-        size_of = gamedata.load().entity_size
+        size_of = building_size(gamedata.load())
         mover = NetMover(session, state.character_position, log=say)
         nav = _Nav(mover, state, water, size_of, say)
-        backend = NetBackend(session, verbs, state, nav, research=research, log=say)
-        engine = Engine(backend, journal=workdir / "journal.jsonl", log=say)
+        backend = NetBackend(
+            session, verbs, state, nav, research=research, log=say, water=frozenset(water)
+        )
+        engine = Engine(backend, journal=workdir / "journal.jsonl", log=say, observer=observer)
         checkpointer = Checkpointer(
             workdir,
             confined(args.checkpoints, SCRATCH_ROOT, root)
@@ -305,7 +384,8 @@ def run(args) -> int:
                     "rockets_launched": progress.get("rockets_launched"),
                 },
                 "fast": None,
-                "from_checkpoint": resumed_from,
+                "deviations": backend.deviations,
+                "resumed_from": resumed_from,
             }
 
         def watch(event, step, result=None):
@@ -320,6 +400,21 @@ def run(args) -> int:
             extra=extra,
             observer=watch,
             log=say,
+            progress_note=backend.deviation_note,
+        )
+        notify_observer(
+            observer,
+            "on_session_event",
+            "ready",
+            {
+                "session": session,
+                "state": state,
+                "backend": backend,
+                "mission": mission,
+                "workdir": str(workdir),
+                "seed": args.seed,
+            },
+            log=say,
         )
         outcome = supervisor.run(resume=True)
         checkpointer.flush(timeout=args.checkpoint_wait, sleep=time.sleep)
@@ -328,6 +423,13 @@ def run(args) -> int:
         say(f"[lan] interrupted; the report so far is in {report_path}")
         return 130
     finally:
+        notify_observer(
+            observer,
+            "on_session_event",
+            "finished",
+            {"outcome": outcome, "report_path": str(report_path)},
+            log=say,
+        )
         if state is not None:
             state.close()
         session.close()
@@ -420,6 +522,29 @@ def seed_from_checkpoint(args, workdir: Path, say) -> dict:
     }
 
 
+def seed_from_run(args, workdir: Path, say) -> dict:
+    """`--resume-from RUN`: continue an earlier run (crashed, or stopped for a fix) from its
+    newest autosave. The new `workdir` gets the run's mission and map, its journal with every
+    entry newer than the save un-verified (live/supervisor.rollback_journal), and the save."""
+    from live.supervisor import rollback_journal
+
+    src = confined(args.resume_from, SCRATCH_ROOT, lan_root())
+    saves = sorted(
+        (src / "game" / "saves").glob("_autosave[0-9]*.zip"), key=lambda p: p.stat().st_mtime
+    )
+    if not saves or not (src / "mission.json").exists():
+        raise RuntimeError("it has no mission or no autosave")
+    save = saves[-1]
+    workdir.mkdir(parents=True, exist_ok=True)
+    for name in ("mission.json", "map.json", "journal.jsonl"):
+        if (src / name).exists():
+            shutil.copy2(src / name, workdir / name)
+    shutil.copy2(save, workdir / "game-save.zip")  # keeps the save's mtime: the journal's cut
+    rolled = rollback_journal(workdir / "journal.jsonl", save.stat().st_mtime)
+    say(f"[lan] resuming {src.name} from {save.name}; {rolled} steps after it rolled back")
+    return {"run": str(src), "autosave": save.name, "rolled_back": rolled}
+
+
 def stamp_report(path: Path, fields: dict) -> None:
     if not path.exists():
         return
@@ -428,7 +553,7 @@ def stamp_report(path: Path, fields: dict) -> None:
     path.write_text(json.dumps(data, indent=1))
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, observer: Observer | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     ap.add_argument("command", nargs="?", default="run", choices=("run",))
     ap.add_argument("--through", default="M3", help="last milestone to compile (M1..M10)")
@@ -438,6 +563,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--port", type=int, default=34297)
     ap.add_argument("--seed", type=int, default=netserver_seed())
     ap.add_argument("--from-checkpoint", metavar="DIR", help="start at a milestone checkpoint")
+    ap.add_argument(
+        "--resume-from", metavar="RUN", help="continue an earlier run's newest autosave"
+    )
     ap.add_argument("--save", help="boot this save instead of a fresh map (resume a checkpoint)")
     ap.add_argument("--labs", type=int, default=12)
     ap.add_argument("--hand-craft-limit", type=float, default=None)
@@ -457,7 +585,7 @@ def main(argv: list[str] | None = None) -> int:
         from live import compiler as co
 
         args.hand_craft_limit = co.Config.hand_craft_limit
-    return run(args)
+    return run(args, observer=observer)
 
 
 def netserver_seed() -> int:

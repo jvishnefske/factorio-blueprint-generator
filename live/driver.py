@@ -160,7 +160,9 @@ class GameSession:
         display: str = ":99",
         size: tuple[int, int] = (1280, 720),
         fbdir: Path | None = None,
+        autosave_minutes: int = 2,
     ):
+        self.autosave_minutes = autosave_minutes
         self.workdir = Path(workdir)
         self.save = Path(save) if save else None
         self.display = display
@@ -194,7 +196,7 @@ class GameSession:
             "[interface]\n"
             "show-tips-and-tricks-notifications=false\n"
             "[other]\n"
-            "autosave-interval=2\n"
+            f"autosave-interval={self.autosave_minutes}\n"
         )
         return cfg
 
@@ -204,7 +206,8 @@ class GameSession:
     def _game_exited(self) -> bool:
         return self.game is not None and self.game.poll() is not None
 
-    def start(self, timeout: float = 120.0) -> None:
+    def start(self, timeout: float = 120.0, launcher_prefix: list[str] | None = None) -> None:
+        """Start Xvfb and the game; `launcher_prefix` words go in front of the game command."""
         cfg = self.write_config()
         xvfb_cmd = [tool("Xvfb"), self.display, "-screen", "0", f"{self.size[0]}x{self.size[1]}x24"]
         if self.fbdir:
@@ -243,7 +246,13 @@ class GameSession:
             )
         self.boot_timings["xvfb"] = time.monotonic() - t_xvfb
         t_win = time.monotonic()
-        cmd = [str(FACTORIO), "-c", str(cfg), "--disable-migration-window"]
+        cmd = [
+            *(launcher_prefix or []),
+            str(FACTORIO),
+            "-c",
+            str(cfg),
+            "--disable-migration-window",
+        ]
         if self.save:
             cmd += ["--load-game", str(self.save)]
         log = (self.workdir / "game.log").open("wb")
@@ -462,13 +471,20 @@ class GameSession:
             timed_sleep("driver.close_guis.settle", 1.2, sleep=time.sleep)
         raise RuntimeError("could not get back to the world view")
 
-    def ensure_ingame(self, timeout: float = 240.0) -> None:
+    def ensure_ingame(
+        self,
+        timeout: float = 240.0,
+        probes: tuple[tuple[int, int], ...] = ((1150, 52), (787, 180), (700, 210)),
+    ) -> None:
         """Wait until the world renders, then dismiss the freeplay intro dialog
-        with verified retries (pixel probes; the dialog body is uniform grey)."""
+        with verified retries (pixel probes; the dialog body is uniform grey).
+
+        `probes` are the research-panel point and two points inside the intro dialog
+        for the window size: the defaults are those of the 1280x720 window."""
         t0 = time.monotonic()
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            hud, d1, d2 = self.pixels([(1150, 52), (787, 180), (700, 210)])
+            hud, d1, d2 = self.pixels(list(probes))
             if ingame_without_dialog(hud, d1, d2):
                 self.boot_timings["ingame"] = time.monotonic() - t0
                 return

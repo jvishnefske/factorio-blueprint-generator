@@ -82,6 +82,8 @@ source = [
     "live.netmove",
     "live.netsession",
     "live.netexec",
+    "live.selbox",
+    "live.netpower",
     "live.servermem",
     "live.netstate",
     "live.netresearch",
@@ -130,6 +132,16 @@ source = [
     "az.traces.check",
     # Not listed: az.model, az.train, az.loop, az.traces.train (they import torch, which the default CI
     # job does not install). The az-torch job in ci.yml runs them with their own floor.
+    "live.scale.policy",
+    "live.scale.orchestrator",
+    "live.scale.procstat",
+    "live.scale.analysis",
+    "live.scale.rows",
+    "live.scale.modes",
+    "live.scale.ramp",
+    "live.scale.fakebot",
+    "live.scale.botlogic",
+    "live.scale.ksmwrap",
 ]
 
 [tool.coverage.report]

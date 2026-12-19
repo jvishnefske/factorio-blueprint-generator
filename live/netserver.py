@@ -126,11 +126,14 @@ class PristineServer:
         run_dir: Path | None = None,
         save: Path | None = None,
         extra_args: list[str] | None = None,
+        launcher_prefix: list[str] | None = None,
     ):
         self.bind = bind
         #: Extra command-line arguments (az/real: ``--rcon-port``/``--rcon-password`` for the
         #: flagged non-pristine fast mode). None keeps the console-free default.
         self.extra_args = list(extra_args or [])
+        #: argv words put in front of the game command (e.g. a wrapper that execs it)
+        self.launcher_prefix = list(launcher_prefix) if launcher_prefix else []
         self.start_save = save  # a save to boot instead of the seed's fresh template
         self.root = (root or default_root()).resolve()
         self.name = name or datetime.now().strftime("srv-%Y%m%d-%H%M%S-%f")
@@ -156,6 +159,7 @@ class PristineServer:
         )
         (self.dir / "server-settings.json").write_text(json.dumps(self.settings, indent=2))
         cmd = [
+            *self.launcher_prefix,
             str(oracle.FACTORIO_BIN),
             "-c",
             str(self.dir / "config.ini"),

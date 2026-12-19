@@ -1,0 +1,234 @@
+{"t": 1797371225.794, "event": "begin", "steps": [1, 2, 4, 8, 16, 24, 32, 40, 48, 52, 56, 60, 64, 72, 80, 96], "policy": {"add_floor_kb": 14680064, "close_floor_kb": 10485760, "resume_margin_kb": 2097152, "swap_growth_kb": 65536, "est_new_pss_kb": 125829, "max_instances": 1000, "max_starting": 1, "victim": "newest", "close_interval_s": 5.0, "add_interval_s": 2.0, "kill_after_s": 10.0, "pss_cap_kb": null, "retry_after_trip": false}}
+{"t": 1797371225.795, "event": "start", "id": "s000", "leader": 67400, "live": 1}
+{"t": 1797371226.297, "event": "ready", "id": "s000", "start_s": 0.5}
+{"t": 1797371286.535, "event": "step", "n": 1, "target": 1, "note": "steady", "avail_kb": 58987540}
+{"t": 1797371287.039, "event": "start", "id": "s001", "leader": 68687, "live": 2}
+{"t": 1797371287.54, "event": "ready", "id": "s001", "start_s": 0.5}
+{"t": 1797371347.823, "event": "step", "n": 2, "target": 2, "note": "steady", "avail_kb": 59188560}
+{"t": 1797371348.327, "event": "start", "id": "s002", "leader": 69720, "live": 3}
+{"t": 1797371348.828, "event": "ready", "id": "s002", "start_s": 0.5}
+{"t": 1797371350.336, "event": "start", "id": "s003", "leader": 69746, "live": 4}
+{"t": 1797371350.837, "event": "ready", "id": "s003", "start_s": 0.5}
+{"t": 1797371411.233, "event": "step", "n": 4, "target": 4, "note": "steady", "avail_kb": 58521912}
+{"t": 1797371411.741, "event": "start", "id": "s004", "leader": 72203, "live": 5}
+{"t": 1797371412.254, "event": "ready", "id": "s004", "start_s": 0.51}
+{"t": 1797371413.773, "event": "start", "id": "s005", "leader": 72245, "live": 6}
+{"t": 1797371414.274, "event": "ready", "id": "s005", "start_s": 0.5}
+{"t": 1797371415.778, "event": "start", "id": "s006", "leader": 72256, "live": 7}
+{"t": 1797371416.278, "event": "ready", "id": "s006", "start_s": 0.5}
+{"t": 1797371417.792, "event": "start", "id": "s007", "leader": 72281, "live": 8}
+{"t": 1797371418.294, "event": "ready", "id": "s007", "start_s": 0.5}
+{"t": 1797371478.548, "event": "step", "n": 8, "target": 8, "note": "steady", "avail_kb": 58893196}
+{"t": 1797371479.054, "event": "start", "id": "s008", "leader": 73660, "live": 9}
+{"t": 1797371479.554, "event": "ready", "id": "s008", "start_s": 0.5}
+{"t": 1797371481.059, "event": "start", "id": "s009", "leader": 73668, "live": 10}
+{"t": 1797371481.56, "event": "ready", "id": "s009", "start_s": 0.5}
+{"t": 1797371483.068, "event": "start", "id": "s010", "leader": 74049, "live": 11}
+{"t": 1797371483.569, "event": "ready", "id": "s010", "start_s": 0.5}
+{"t": 1797371485.075, "event": "start", "id": "s011", "leader": 74057, "live": 12}
+{"t": 1797371485.575, "event": "ready", "id": "s011", "start_s": 0.5}
+{"t": 1797371487.081, "event": "start", "id": "s012", "leader": 74073, "live": 13}
+{"t": 1797371487.584, "event": "ready", "id": "s012", "start_s": 0.51}
+{"t": 1797371489.091, "event": "start", "id": "s013", "leader": 74081, "live": 14}
+{"t": 1797371490.092, "event": "ready", "id": "s013", "start_s": 1.01}
+{"t": 1797371491.098, "event": "start", "id": "s014", "leader": 74090, "live": 15}
+{"t": 1797371492.604, "event": "ready", "id": "s014", "start_s": 1.51}
+{"t": 1797371493.109, "event": "start", "id": "s015", "leader": 74105, "live": 16}
+{"t": 1797371495.116, "event": "ready", "id": "s015", "start_s": 2.01}
+{"t": 1797371555.539, "event": "step", "n": 16, "target": 16, "note": "steady", "avail_kb": 58791904}
+{"t": 1797371556.049, "event": "start", "id": "s016", "leader": 76693, "live": 17}
+{"t": 1797371557.055, "event": "ready", "id": "s016", "start_s": 1.01}
+{"t": 1797371558.085, "event": "start", "id": "s017", "leader": 76758, "live": 18}
+{"t": 1797371559.613, "event": "ready", "id": "s017", "start_s": 1.52}
+{"t": 1797371560.12, "event": "start", "id": "s018", "leader": 76812, "live": 19}
+{"t": 1797371562.656, "event": "ready", "id": "s018", "start_s": 2.54}
+{"t": 1797371562.66, "event": "start", "id": "s019", "leader": 76881, "live": 20}
+{"t": 1797371566.219, "event": "ready", "id": "s019", "start_s": 3.56}
+{"t": 1797371566.222, "event": "start", "id": "s020", "leader": 76972, "live": 21}
+{"t": 1797371569.769, "event": "ready", "id": "s020", "start_s": 3.55}
+{"t": 1797371569.769, "event": "start", "id": "s021", "leader": 77089, "live": 22}
+{"t": 1797371573.295, "event": "ready", "id": "s021", "start_s": 3.53}
+{"t": 1797371573.299, "event": "start", "id": "s022", "leader": 77257, "live": 23}
+{"t": 1797371576.861, "event": "ready", "id": "s022", "start_s": 3.57}
+{"t": 1797371576.862, "event": "start", "id": "s023", "leader": 77443, "live": 24}
+{"t": 1797371580.947, "event": "ready", "id": "s023", "start_s": 4.08}
+{"t": 1797371641.146, "event": "step", "n": 24, "target": 24, "note": "steady", "avail_kb": 58723076}
+{"t": 1797371641.656, "event": "start", "id": "s024", "leader": 77916, "live": 25}
+{"t": 1797371642.662, "event": "ready", "id": "s024", "start_s": 1.01}
+{"t": 1797371643.693, "event": "start", "id": "s025", "leader": 77926, "live": 26}
+{"t": 1797371646.756, "event": "ready", "id": "s025", "start_s": 3.07}
+{"t": 1797371646.759, "event": "start", "id": "s026", "leader": 77952, "live": 27}
+{"t": 1797371651.358, "event": "ready", "id": "s026", "start_s": 4.59}
+{"t": 1797371651.359, "event": "start", "id": "s027", "leader": 78015, "live": 28}
+{"t": 1797371655.919, "event": "ready", "id": "s027", "start_s": 4.58}
+{"t": 1797371655.92, "event": "start", "id": "s028", "leader": 78160, "live": 29}
+{"t": 1797371660.472, "event": "ready", "id": "s028", "start_s": 4.55}
+{"t": 1797371660.473, "event": "start", "id": "s029", "leader": 78668, "live": 30}
+{"t": 1797371665.52, "event": "ready", "id": "s029", "start_s": 5.04}
+{"t": 1797371665.521, "event": "start", "id": "s030", "leader": 79519, "live": 31}
+{"t": 1797371670.572, "event": "ready", "id": "s030", "start_s": 5.06}
+{"t": 1797371670.572, "event": "start", "id": "s031", "leader": 80109, "live": 32}
+{"t": 1797371675.65, "event": "ready", "id": "s031", "start_s": 5.07}
+{"t": 1797371735.968, "event": "step", "n": 32, "target": 32, "note": "steady", "avail_kb": 58388544}
+{"t": 1797371736.482, "event": "start", "id": "s032", "leader": 82490, "live": 33}
+{"t": 1797371737.485, "event": "ready", "id": "s032", "start_s": 1.01}
+{"t": 1797371738.505, "event": "start", "id": "s033", "leader": 82519, "live": 34}
+{"t": 1797371743.041, "event": "ready", "id": "s033", "start_s": 4.55}
+{"t": 1797371743.042, "event": "start", "id": "s034", "leader": 82617, "live": 35}
+{"t": 1797371748.589, "event": "ready", "id": "s034", "start_s": 5.54}
+{"t": 1797371748.59, "event": "start", "id": "s035", "leader": 83129, "live": 36}
+{"t": 1797371754.64, "event": "ready", "id": "s035", "start_s": 6.05}
+{"t": 1797371754.64, "event": "start", "id": "s036", "leader": 83762, "live": 37}
+{"t": 1797371760.691, "event": "ready", "id": "s036", "start_s": 6.05}
+{"t": 1797371760.691, "event": "start", "id": "s037", "leader": 83774, "live": 38}
+{"t": 1797371767.248, "event": "ready", "id": "s037", "start_s": 6.57}
+{"t": 1797371767.248, "event": "start", "id": "s038", "leader": 84172, "live": 39}
+{"t": 1797371773.312, "event": "ready", "id": "s038", "start_s": 6.06}
+{"t": 1797371773.313, "event": "start", "id": "s039", "leader": 84195, "live": 40}
+{"t": 1797371779.872, "event": "ready", "id": "s039", "start_s": 6.56}
+{"t": 1797371839.939, "event": "step", "n": 40, "target": 40, "note": "steady", "avail_kb": 58394772}
+{"t": 1797371840.445, "event": "start", "id": "s040", "leader": 85457, "live": 41}
+{"t": 1797371841.448, "event": "ready", "id": "s040", "start_s": 1.0}
+{"t": 1797371842.466, "event": "start", "id": "s041", "leader": 85469, "live": 42}
+{"t": 1797371848.523, "event": "ready", "id": "s041", "start_s": 6.06}
+{"t": 1797371848.524, "event": "start", "id": "s042", "leader": 85499, "live": 43}
+{"t": 1797371855.59, "event": "ready", "id": "s042", "start_s": 7.07}
+{"t": 1797371855.591, "event": "start", "id": "s043", "leader": 85560, "live": 44}
+{"t": 1797371862.673, "event": "ready", "id": "s043", "start_s": 7.08}
+{"t": 1797371862.673, "event": "start", "id": "s044", "leader": 85706, "live": 45}
+{"t": 1797371870.256, "event": "ready", "id": "s044", "start_s": 7.57}
+{"t": 1797371870.257, "event": "start", "id": "s045", "leader": 85737, "live": 46}
+{"t": 1797371877.83, "event": "ready", "id": "s045", "start_s": 7.58}
+{"t": 1797371877.831, "event": "start", "id": "s046", "leader": 86116, "live": 47}
+{"t": 1797371885.415, "event": "ready", "id": "s046", "start_s": 7.58}
+{"t": 1797371885.416, "event": "start", "id": "s047", "leader": 86300, "live": 48}
+{"t": 1797371893.504, "event": "ready", "id": "s047", "start_s": 8.09}
+{"t": 1797371953.716, "event": "step", "n": 48, "target": 48, "note": "steady", "avail_kb": 58077688}
+{"t": 1797371954.222, "event": "start", "id": "s048", "leader": 88201, "live": 49}
+{"t": 1797371955.238, "event": "ready", "id": "s048", "start_s": 1.0}
+{"t": 1797371956.243, "event": "start", "id": "s049", "leader": 88215, "live": 50}
+{"t": 1797371963.836, "event": "ready", "id": "s049", "start_s": 7.59}
+{"t": 1797371963.837, "event": "start", "id": "s050", "leader": 88244, "live": 51}
+{"t": 1797371971.93, "event": "ready", "id": "s050", "start_s": 8.09}
+{"t": 1797371971.931, "event": "start", "id": "s051", "leader": 88289, "live": 52}
+{"t": 1797371980.528, "event": "ready", "id": "s051", "start_s": 8.6}
+{"t": 1797372040.768, "event": "step", "n": 52, "target": 52, "note": "steady", "avail_kb": 57294524}
+{"t": 1797372041.276, "event": "start", "id": "s052", "leader": 88985, "live": 53}
+{"t": 1797372042.8, "event": "ready", "id": "s052", "start_s": 1.53}
+{"t": 1797372043.303, "event": "start", "id": "s053", "leader": 89121, "live": 54}
+{"t": 1797372053.429, "event": "died", "id": "s053", "code": 1, "hint": "{\"event\":\"exit\",\"reason\":\"JoinError: no ConnectionAcceptOrDeny\",\"errors\":[]}"}
+{"t": 1797372053.429, "event": "start-failed", "id": "s053", "why": "exited with 1 before ready", "hint": "{\"event\":\"exit\",\"reason\":\"JoinError: no ConnectionAcceptOrDeny\",\"errors\":[]}", "n": 1}
+{"t": 1797372053.43, "event": "start", "id": "s054", "leader": 90040, "live": 54}
+{"t": 1797372063.577, "event": "died", "id": "s054", "code": 1, "hint": "{\"event\":\"exit\",\"reason\":\"JoinError: no ConnectionAcceptOrDeny\",\"errors\":[]}"}
+{"t": 1797372063.577, "event": "start-failed", "id": "s054", "why": "exited with 1 before ready", "hint": "{\"event\":\"exit\",\"reason\":\"JoinError: no ConnectionAcceptOrDeny\",\"errors\":[]}", "n": 2}
+{"t": 1797372063.579, "event": "start", "id": "s055", "leader": 91655, "live": 54}
+{"t": 1797372073.736, "event": "died", "id": "s055", "code": 1, "hint": "{\"event\":\"exit\",\"reason\":\"JoinError: no ConnectionAcceptOrDeny\",\"errors\":[]}"}
+{"t": 1797372073.736, "event": "start-failed", "id": "s055", "why": "exited with 1 before ready", "hint": "{\"event\":\"exit\",\"reason\":\"JoinError: no ConnectionAcceptOrDeny\",\"errors\":[]}", "n": 3}
+{"t": 1797372073.737, "event": "close", "id": "s052", "reason": "stop-file", "pss_kb": 19699, "sigterm": true, "live": 52}
+{"t": 1797372073.737, "event": "close", "id": "s051", "reason": "stop-file", "pss_kb": 19967, "sigterm": true, "live": 51}
+{"t": 1797372073.737, "event": "close", "id": "s050", "reason": "stop-file", "pss_kb": 19947, "sigterm": true, "live": 50}
+{"t": 1797372073.737, "event": "close", "id": "s049", "reason": "stop-file", "pss_kb": 19967, "sigterm": true, "live": 49}
+{"t": 1797372073.737, "event": "close", "id": "s048", "reason": "stop-file", "pss_kb": 19979, "sigterm": true, "live": 48}
+{"t": 1797372073.738, "event": "close", "id": "s047", "reason": "stop-file", "pss_kb": 20023, "sigterm": true, "live": 47}
+{"t": 1797372073.738, "event": "close", "id": "s046", "reason": "stop-file", "pss_kb": 20031, "sigterm": true, "live": 46}
+{"t": 1797372073.738, "event": "close", "id": "s045", "reason": "stop-file", "pss_kb": 20051, "sigterm": true, "live": 45}
+{"t": 1797372073.738, "event": "close", "id": "s044", "reason": "stop-file", "pss_kb": 20011, "sigterm": true, "live": 44}
+{"t": 1797372073.738, "event": "close", "id": "s043", "reason": "stop-file", "pss_kb": 20043, "sigterm": true, "live": 43}
+{"t": 1797372073.738, "event": "close", "id": "s042", "reason": "stop-file", "pss_kb": 19979, "sigterm": true, "live": 42}
+{"t": 1797372073.738, "event": "close", "id": "s041", "reason": "stop-file", "pss_kb": 19963, "sigterm": true, "live": 41}
+{"t": 1797372073.738, "event": "close", "id": "s040", "reason": "stop-file", "pss_kb": 19983, "sigterm": true, "live": 40}
+{"t": 1797372073.738, "event": "close", "id": "s039", "reason": "stop-file", "pss_kb": 19731, "sigterm": true, "live": 39}
+{"t": 1797372073.739, "event": "close", "id": "s038", "reason": "stop-file", "pss_kb": 19699, "sigterm": true, "live": 38}
+{"t": 1797372073.739, "event": "close", "id": "s037", "reason": "stop-file", "pss_kb": 19635, "sigterm": true, "live": 37}
+{"t": 1797372073.739, "event": "close", "id": "s036", "reason": "stop-file", "pss_kb": 19571, "sigterm": true, "live": 36}
+{"t": 1797372073.739, "event": "close", "id": "s035", "reason": "stop-file", "pss_kb": 19535, "sigterm": true, "live": 35}
+{"t": 1797372073.739, "event": "close", "id": "s034", "reason": "stop-file", "pss_kb": 19543, "sigterm": true, "live": 34}
+{"t": 1797372073.739, "event": "close", "id": "s033", "reason": "stop-file", "pss_kb": 19511, "sigterm": true, "live": 33}
+{"t": 1797372073.739, "event": "close", "id": "s032", "reason": "stop-file", "pss_kb": 19615, "sigterm": true, "live": 32}
+{"t": 1797372073.739, "event": "close", "id": "s031", "reason": "stop-file", "pss_kb": 18571, "sigterm": true, "live": 31}
+{"t": 1797372073.739, "event": "close", "id": "s030", "reason": "stop-file", "pss_kb": 18531, "sigterm": true, "live": 30}
+{"t": 1797372073.74, "event": "close", "id": "s029", "reason": "stop-file", "pss_kb": 18495, "sigterm": true, "live": 29}
+{"t": 1797372073.74, "event": "close", "id": "s028", "reason": "stop-file", "pss_kb": 18523, "sigterm": true, "live": 28}
+{"t": 1797372073.74, "event": "close", "id": "s027", "reason": "stop-file", "pss_kb": 18407, "sigterm": true, "live": 27}
+{"t": 1797372073.74, "event": "close", "id": "s026", "reason": "stop-file", "pss_kb": 18655, "sigterm": true, "live": 26}
+{"t": 1797372073.74, "event": "close", "id": "s025", "reason": "stop-file", "pss_kb": 18503, "sigterm": true, "live": 25}
+{"t": 1797372073.74, "event": "close", "id": "s024", "reason": "stop-file", "pss_kb": 18443, "sigterm": true, "live": 24}
+{"t": 1797372073.74, "event": "close", "id": "s023", "reason": "stop-file", "pss_kb": 17691, "sigterm": true, "live": 23}
+{"t": 1797372073.74, "event": "close", "id": "s022", "reason": "stop-file", "pss_kb": 17959, "sigterm": true, "live": 22}
+{"t": 1797372073.741, "event": "close", "id": "s021", "reason": "stop-file", "pss_kb": 17627, "sigterm": true, "live": 21}
+{"t": 1797372073.741, "event": "close", "id": "s020", "reason": "stop-file", "pss_kb": 17579, "sigterm": true, "live": 20}
+{"t": 1797372073.741, "event": "close", "id": "s019", "reason": "stop-file", "pss_kb": 17563, "sigterm": true, "live": 19}
+{"t": 1797372073.741, "event": "close", "id": "s018", "reason": "stop-file", "pss_kb": 17747, "sigterm": true, "live": 18}
+{"t": 1797372073.741, "event": "close", "id": "s017", "reason": "stop-file", "pss_kb": 17711, "sigterm": true, "live": 17}
+{"t": 1797372073.741, "event": "close", "id": "s016", "reason": "stop-file", "pss_kb": 17679, "sigterm": true, "live": 16}
+{"t": 1797372073.741, "event": "close", "id": "s015", "reason": "stop-file", "pss_kb": 17147, "sigterm": true, "live": 15}
+{"t": 1797372073.741, "event": "close", "id": "s014", "reason": "stop-file", "pss_kb": 17139, "sigterm": true, "live": 14}
+{"t": 1797372073.741, "event": "close", "id": "s013", "reason": "stop-file", "pss_kb": 17123, "sigterm": true, "live": 13}
+{"t": 1797372073.742, "event": "close", "id": "s012", "reason": "stop-file", "pss_kb": 17059, "sigterm": true, "live": 12}
+{"t": 1797372073.742, "event": "close", "id": "s011", "reason": "stop-file", "pss_kb": 17059, "sigterm": true, "live": 11}
+{"t": 1797372073.742, "event": "close", "id": "s010", "reason": "stop-file", "pss_kb": 17039, "sigterm": true, "live": 10}
+{"t": 1797372073.742, "event": "close", "id": "s009", "reason": "stop-file", "pss_kb": 17015, "sigterm": true, "live": 9}
+{"t": 1797372073.742, "event": "close", "id": "s008", "reason": "stop-file", "pss_kb": 17039, "sigterm": true, "live": 8}
+{"t": 1797372073.742, "event": "close", "id": "s007", "reason": "stop-file", "pss_kb": 16423, "sigterm": true, "live": 7}
+{"t": 1797372073.742, "event": "close", "id": "s006", "reason": "stop-file", "pss_kb": 16399, "sigterm": true, "live": 6}
+{"t": 1797372073.742, "event": "close", "id": "s005", "reason": "stop-file", "pss_kb": 16379, "sigterm": true, "live": 5}
+{"t": 1797372073.742, "event": "close", "id": "s004", "reason": "stop-file", "pss_kb": 16403, "sigterm": true, "live": 4}
+{"t": 1797372073.743, "event": "close", "id": "s003", "reason": "stop-file", "pss_kb": 16087, "sigterm": true, "live": 3}
+{"t": 1797372073.743, "event": "close", "id": "s002", "reason": "stop-file", "pss_kb": 16019, "sigterm": true, "live": 2}
+{"t": 1797372073.743, "event": "close", "id": "s001", "reason": "stop-file", "pss_kb": 15767, "sigterm": true, "live": 1}
+{"t": 1797372073.743, "event": "close", "id": "s000", "reason": "stop-file", "pss_kb": 15479, "sigterm": true, "live": 0}
+{"t": 1797372074.243, "event": "closed", "id": "s000", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 15479, "avail_before_kb": 39540960, "avail_after_kb": 40515948, "returned_kb": 974988}
+{"t": 1797372074.244, "event": "closed", "id": "s001", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 15767, "avail_before_kb": 39540960, "avail_after_kb": 40515948, "returned_kb": 974988}
+{"t": 1797372074.244, "event": "closed", "id": "s002", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 16019, "avail_before_kb": 39540960, "avail_after_kb": 40515948, "returned_kb": 974988}
+{"t": 1797372074.244, "event": "closed", "id": "s003", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 16087, "avail_before_kb": 39540960, "avail_after_kb": 40515948, "returned_kb": 974988}
+{"t": 1797372074.244, "event": "closed", "id": "s004", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 16403, "avail_before_kb": 39540960, "avail_after_kb": 40515948, "returned_kb": 974988}
+{"t": 1797372074.244, "event": "closed", "id": "s005", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 16379, "avail_before_kb": 39540960, "avail_after_kb": 40515948, "returned_kb": 974988}
+{"t": 1797372074.244, "event": "closed", "id": "s006", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 16399, "avail_before_kb": 39540960, "avail_after_kb": 40515948, "returned_kb": 974988}
+{"t": 1797372074.245, "event": "closed", "id": "s007", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 16423, "avail_before_kb": 39540960, "avail_after_kb": 40515948, "returned_kb": 974988}
+{"t": 1797372074.245, "event": "closed", "id": "s008", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 17039, "avail_before_kb": 39540960, "avail_after_kb": 40515948, "returned_kb": 974988}
+{"t": 1797372074.245, "event": "closed", "id": "s009", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 17015, "avail_before_kb": 39540960, "avail_after_kb": 40515948, "returned_kb": 974988}
+{"t": 1797372074.245, "event": "closed", "id": "s010", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 17039, "avail_before_kb": 39540960, "avail_after_kb": 40515948, "returned_kb": 974988}
+{"t": 1797372074.245, "event": "closed", "id": "s011", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 17059, "avail_before_kb": 39540960, "avail_after_kb": 40515948, "returned_kb": 974988}
+{"t": 1797372074.245, "event": "closed", "id": "s012", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 17059, "avail_before_kb": 39540960, "avail_after_kb": 40515948, "returned_kb": 974988}
+{"t": 1797372074.246, "event": "closed", "id": "s013", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 17123, "avail_before_kb": 39540960, "avail_after_kb": 40515948, "returned_kb": 974988}
+{"t": 1797372074.246, "event": "closed", "id": "s014", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 17139, "avail_before_kb": 39540960, "avail_after_kb": 40515948, "returned_kb": 974988}
+{"t": 1797372074.246, "event": "closed", "id": "s015", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 17147, "avail_before_kb": 39540960, "avail_after_kb": 40515948, "returned_kb": 974988}
+{"t": 1797372074.246, "event": "closed", "id": "s016", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 17679, "avail_before_kb": 39540960, "avail_after_kb": 40515948, "returned_kb": 974988}
+{"t": 1797372074.246, "event": "closed", "id": "s017", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 17711, "avail_before_kb": 39540960, "avail_after_kb": 40515948, "returned_kb": 974988}
+{"t": 1797372074.246, "event": "closed", "id": "s018", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 17747, "avail_before_kb": 39540960, "avail_after_kb": 40516348, "returned_kb": 975388}
+{"t": 1797372074.247, "event": "closed", "id": "s019", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 17563, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.247, "event": "closed", "id": "s020", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 17579, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.247, "event": "closed", "id": "s021", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 17627, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.247, "event": "closed", "id": "s022", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 17959, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.247, "event": "closed", "id": "s023", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 17691, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.247, "event": "closed", "id": "s024", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 18443, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.248, "event": "closed", "id": "s025", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 18503, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.248, "event": "closed", "id": "s026", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 18655, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.248, "event": "closed", "id": "s027", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 18407, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.248, "event": "closed", "id": "s028", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 18523, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.248, "event": "closed", "id": "s029", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 18495, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.248, "event": "closed", "id": "s030", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 18531, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.249, "event": "closed", "id": "s031", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 18571, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.249, "event": "closed", "id": "s032", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 19615, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.249, "event": "closed", "id": "s033", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 19511, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.249, "event": "closed", "id": "s034", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 19543, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.249, "event": "closed", "id": "s035", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 19535, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.249, "event": "closed", "id": "s036", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 19571, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.249, "event": "closed", "id": "s037", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 19635, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.25, "event": "closed", "id": "s038", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 19699, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.25, "event": "closed", "id": "s039", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 19731, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.25, "event": "closed", "id": "s040", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 19983, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.25, "event": "closed", "id": "s041", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 19963, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.25, "event": "closed", "id": "s042", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 19979, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.25, "event": "closed", "id": "s043", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 20043, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.251, "event": "closed", "id": "s044", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 20011, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.251, "event": "closed", "id": "s045", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 20051, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.251, "event": "closed", "id": "s046", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 20031, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.251, "event": "closed", "id": "s047", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 20023, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.251, "event": "closed", "id": "s048", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 19979, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.251, "event": "closed", "id": "s049", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 19967, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.251, "event": "closed", "id": "s050", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 19947, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.252, "event": "closed", "id": "s051", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 19967, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.252, "event": "closed", "id": "s052", "reason": "stop-file", "close_s": 0.51, "killed": false, "code": 0, "pss_kb": 19699, "avail_before_kb": 39540960, "avail_after_kb": 40519468, "returned_kb": 978508}
+{"t": 1797372074.252, "event": "stop", "via": "request"}
+{"t": 1797372074.752, "event": "end", "done": "start-failures", "tripped": false, "steps_completed": 10, "baseline_avail_kb": 59533196}

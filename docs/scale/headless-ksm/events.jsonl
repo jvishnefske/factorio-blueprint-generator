@@ -1,0 +1,38 @@
+{"t": 1797376864.553, "event": "begin", "steps": [1, 4, 8], "policy": {"add_floor_kb": 14680064, "close_floor_kb": 10485760, "resume_margin_kb": 2097152, "swap_growth_kb": 65536, "est_new_pss_kb": 629146, "max_instances": 1000, "max_starting": 1, "victim": "newest", "close_interval_s": 5.0, "add_interval_s": 2.0, "kill_after_s": 10.0, "pss_cap_kb": null, "retry_after_trip": false}}
+{"t": 1797376864.554, "event": "start", "id": "h000", "leader": 215230, "live": 1}
+{"t": 1797376866.561, "event": "ready", "id": "h000", "start_s": 2.0}
+{"t": 1797376956.704, "event": "step", "n": 1, "target": 1, "note": "steady", "avail_kb": 58773956}
+{"t": 1797376957.211, "event": "start", "id": "h001", "leader": 218276, "live": 2}
+{"t": 1797376959.222, "event": "ready", "id": "h001", "start_s": 2.01}
+{"t": 1797376959.223, "event": "start", "id": "h002", "leader": 218653, "live": 3}
+{"t": 1797376961.24, "event": "ready", "id": "h002", "start_s": 2.01}
+{"t": 1797376961.242, "event": "start", "id": "h003", "leader": 218879, "live": 4}
+{"t": 1797376963.264, "event": "ready", "id": "h003", "start_s": 2.02}
+{"t": 1797377053.595, "event": "step", "n": 4, "target": 4, "note": "steady", "avail_kb": 57527996}
+{"t": 1797377054.099, "event": "start", "id": "h004", "leader": 220790, "live": 5}
+{"t": 1797377056.128, "event": "ready", "id": "h004", "start_s": 2.03}
+{"t": 1797377056.13, "event": "start", "id": "h005", "leader": 221013, "live": 6}
+{"t": 1797377058.177, "event": "ready", "id": "h005", "start_s": 2.05}
+{"t": 1797377058.178, "event": "start", "id": "h006", "leader": 221231, "live": 7}
+{"t": 1797377060.221, "event": "ready", "id": "h006", "start_s": 2.04}
+{"t": 1797377060.222, "event": "start", "id": "h007", "leader": 221458, "live": 8}
+{"t": 1797377062.271, "event": "ready", "id": "h007", "start_s": 2.05}
+{"t": 1797377152.484, "event": "step", "n": 8, "target": 8, "note": "steady", "avail_kb": 55808340}
+{"t": 1797377152.992, "event": "close", "id": "h007", "reason": "probe", "pss_kb": 422977, "sigterm": true, "live": 7}
+{"t": 1797377156.585, "event": "closed", "id": "h007", "reason": "probe", "close_s": 3.6, "killed": false, "code": 0, "pss_kb": 422977, "avail_before_kb": 26902976, "avail_after_kb": 27322500, "returned_kb": 419524}
+{"t": 1797377156.589, "event": "stop", "via": "request"}
+{"t": 1797377156.589, "event": "close", "id": "h006", "reason": "stop-file", "pss_kb": 451587, "sigterm": true, "live": 6}
+{"t": 1797377156.589, "event": "close", "id": "h005", "reason": "stop-file", "pss_kb": 430734, "sigterm": true, "live": 5}
+{"t": 1797377156.589, "event": "close", "id": "h004", "reason": "stop-file", "pss_kb": 427906, "sigterm": true, "live": 4}
+{"t": 1797377156.59, "event": "close", "id": "h003", "reason": "stop-file", "pss_kb": 442057, "sigterm": true, "live": 3}
+{"t": 1797377156.59, "event": "close", "id": "h002", "reason": "stop-file", "pss_kb": 428254, "sigterm": true, "live": 2}
+{"t": 1797377156.59, "event": "close", "id": "h001", "reason": "stop-file", "pss_kb": 430274, "sigterm": true, "live": 1}
+{"t": 1797377156.59, "event": "close", "id": "h000", "reason": "stop-file", "pss_kb": 448351, "sigterm": true, "live": 0}
+{"t": 1797377157.602, "event": "closed", "id": "h002", "reason": "stop-file", "close_s": 1.01, "killed": false, "code": 0, "pss_kb": 428254, "avail_before_kb": 27322500, "avail_after_kb": 29198000, "returned_kb": 1875500}
+{"t": 1797377157.602, "event": "closed", "id": "h003", "reason": "stop-file", "close_s": 1.01, "killed": false, "code": 0, "pss_kb": 442057, "avail_before_kb": 27322500, "avail_after_kb": 29198000, "returned_kb": 1875500}
+{"t": 1797377157.603, "event": "closed", "id": "h004", "reason": "stop-file", "close_s": 1.01, "killed": false, "code": 0, "pss_kb": 427906, "avail_before_kb": 27322500, "avail_after_kb": 29198000, "returned_kb": 1875500}
+{"t": 1797377157.606, "event": "closed", "id": "h006", "reason": "stop-file", "close_s": 1.01, "killed": false, "code": 0, "pss_kb": 451587, "avail_before_kb": 27322500, "avail_after_kb": 29198000, "returned_kb": 1875500}
+{"t": 1797377158.108, "event": "closed", "id": "h001", "reason": "stop-file", "close_s": 1.52, "killed": false, "code": 0, "pss_kb": 430274, "avail_before_kb": 27322500, "avail_after_kb": 29570128, "returned_kb": 2247628}
+{"t": 1797377158.61, "event": "closed", "id": "h000", "reason": "stop-file", "close_s": 2.02, "killed": false, "code": 0, "pss_kb": 448351, "avail_before_kb": 27322500, "avail_after_kb": 30382180, "returned_kb": 3059680}
+{"t": 1797377158.611, "event": "closed", "id": "h005", "reason": "stop-file", "close_s": 2.02, "killed": false, "code": 0, "pss_kb": 430734, "avail_before_kb": 27322500, "avail_after_kb": 30382180, "returned_kb": 3059680}
+{"t": 1797377159.112, "event": "end", "done": "ramp-complete", "tripped": false, "steps_completed": 3, "baseline_avail_kb": 59315416}

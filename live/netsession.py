@@ -38,8 +38,10 @@ class NetSession:
         clock=time.monotonic,
         sleep=time.sleep,
         crc_sink=None,
+        on_event=None,
     ):
         self.crc_sink = crc_sink  # given to every client we join with (live/netclient.CrcLog)
+        self.on_event = on_event
         self.server = server
         self.username = username
         self.log = log
@@ -49,6 +51,14 @@ class NetSession:
         self.client = None
         self.joins = 0
         self.rejoins: list[str] = []  # why each rejoin happened
+
+    def _emit(self, event: str, payload: dict) -> None:
+        if self.on_event is None:
+            return
+        try:
+            self.on_event(event, payload)
+        except Exception as exc:
+            self.log(f"[netsession] on_event({event!r}) raised {type(exc).__name__}: {exc}")
 
     # -- connection ---------------------------------------------------------------
 
@@ -61,6 +71,14 @@ class NetSession:
         client.start_background()
         self.client = client
         self.joins += 1
+        self._emit(
+            "connected",
+            {
+                "peer_id": getattr(client, "peer_id", None),
+                "tick": client.last_server_tick,
+                "joins": self.joins,
+            },
+        )
         return client
 
     def ensure(self) -> bool:
@@ -70,14 +88,17 @@ class NetSession:
         reason = "never joined" if self.client is None else self.client.disconnected_reason
         self.log(f"[netsession] joining again ({reason})")
         self.rejoins.append(str(reason))
+        self._emit("rejoining", {"reason": str(reason), "rejoins": len(self.rejoins)})
         last: Exception | None = None
         for _ in range(3):
             try:
                 self.connect()
+                self._emit("rejoined", {"reason": str(reason), "joins": self.joins})
                 return True
             except (JoinError, OSError) as exc:  # the old peer may linger a moment on the server
                 last = exc
                 self.sleep(2.0)
+        self._emit("rejoin_failed", {"reason": str(reason), "error": str(last)})
         raise JoinError(f"could not join again: {last}")
 
     def close(self) -> None:
@@ -85,6 +106,7 @@ class NetSession:
             with contextlib.suppress(OSError, RuntimeError):  # the server may be gone already
                 self.client.leave()
             self.client = None
+            self._emit("closed", {"joins": self.joins})
 
     # -- what the verbs need --------------------------------------------------------------
 
