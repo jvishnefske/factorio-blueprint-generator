@@ -42,7 +42,17 @@ def test_m5_automates_red_science():
     mission, world, report, failures = run("M5")
     assert not failures, failures
     assert report.ok, report.summary()
-    assert world.bus.get("automation-science-pack", 0) >= 20
+    # Logistics v1: the packs ride a belt past the labs into the chest the
+    # M5 checkpoint reads; none of them goes through the bus.
+    check = next(
+        s
+        for s in mission.steps
+        if s.kind == "checkpoint" and s.params["name"] == "m5-red-automated"
+    )
+    chest = world.entity_at(check.expect[0].args["x"], check.expect[0].args["y"])
+    assert chest.belted
+    assert chest.inputs.get("automation-science-pack", 0) >= 20
+    assert world.bus.get("automation-science-pack", 0) == 0
     # The bootstrap chain the model forces: a connected burner drill on coal
     # fuels itself off the bus, the coal runs the boilers, the boilers power
     # the electric drills.

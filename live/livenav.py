@@ -115,6 +115,21 @@ def blocked_from_entities(entities, collides, size_of=None) -> set[tuple[int, in
     return blocked
 
 
+#: What carries a character that stops on it: walked across, never a goal.
+MOVING_BELTS = ("transport-belt", "underground-belt", "splitter", "loader")
+
+
+def belt_cells(entities, size_of=None) -> set[tuple[int, int]]:
+    """Cells of the belts, splitters and loaders among `entities`."""
+    out: set[tuple[int, int]] = set()
+    for ent in entities:
+        if not ent.name.endswith(MOVING_BELTS):
+            continue
+        x0, y0, x1, y1 = collision_box(ent, size_of)
+        out |= box_cells((x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0) / 2.0, (y1 - y0) / 2.0)
+    return out
+
+
 def blocked_from_tiles(mask_rows, x0: int, y0: int) -> set[tuple[int, int]]:
     """Blocked cells from a (h, w) boolean window whose origin is (x0, y0)."""
     out: set[tuple[int, int]] = set()
@@ -185,6 +200,8 @@ class LiveNav:
         self.log = log or (lambda *a, **k: None)
         self._char_mask: int | None = None
         self.last_report = None
+        # Belt cells seen by the last grid(): walkable, but not a place to stop.
+        self.belts: set[tuple[int, int]] = set()
 
     def char_mask(self) -> int:
         """The character's own collision mask, read from its entity once."""
@@ -209,9 +226,9 @@ class LiveNav:
             except OSError:
                 return False  # the entity went away while we were reading
 
-        blocked |= blocked_from_entities(
-            self.state.entities_near(cx, cy, radius), collides, self.size_of
-        )
+        entities = list(self.state.entities_near(cx, cy, radius))
+        blocked |= blocked_from_entities(entities, collides, self.size_of)
+        self.belts = belt_cells(entities, self.size_of)
         return blocked
 
     def goto(self, x: float, y: float, tol: float = 1.0, attempts: int = 3):
@@ -232,8 +249,13 @@ class LiveNav:
             # needs its own cell free.
             blocked.discard((math.floor(here[0]), math.floor(here[1])))
             gx, gy = x, y
-            if (math.floor(x), math.floor(y)) in blocked:
-                free = nearest_free((x, y), blocked)
+            # Not a belt either: one carries the character off its goal (live
+            # m5-0890-walk: the stand spot read blocked, the nearest free cell
+            # was on a west-running belt, and every attempt ended 2.5 tiles
+            # downstream).
+            avoid = blocked | (self.belts - {(math.floor(here[0]), math.floor(here[1]))})
+            if (math.floor(x), math.floor(y)) in avoid:
+                free = nearest_free((x, y), avoid)
                 if free is not None:
                     gx, gy = free
                     self.log(f"[nav] ({x:.1f}, {y:.1f}) is blocked; aiming at ({gx:.2f}, {gy:.2f})")
