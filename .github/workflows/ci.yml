@@ -20,7 +20,7 @@ jobs:
         # The checkout is imported as is (pytest's pythonpath), never built.
         run: >-
           uv sync --locked --python 3.13 --no-build --no-install-project
-          --extra lp --extra rx --extra plot --group dev
+          --extra lp --extra rx --extra plot --extra az --group dev
       - name: Format check
         run: uv run --no-sync ruff format --check .
       - name: Lint
@@ -29,3 +29,27 @@ jobs:
         run: uv run --no-sync pytest -m "not game and not slow" --cov --cov-fail-under=93 -q
       - name: Whole-mission simulator runs
         run: uv run --no-sync pytest -m slow -q
+
+  az-torch:
+    # The offline AZ training tools import torch, which the job above never installs:
+    # their tests run here on the CPU wheel (locked in uv.lock), with their own floor.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install
+        run: >-
+          uv sync --locked --python 3.13 --no-build --no-install-project
+          --extra lp --extra az --group dev --group az-torch
+      - name: AZ torch tests with coverage floor
+        run: >-
+          uv run --no-sync pytest tests/test_az_model.py tests/test_az_train.py
+          tests/test_az_loop.py tests/test_azinfer.py
+          tests/test_az_real_learn.py tests/test_az_real_loop.py
+          tests/test_az_traces_train.py -q
+          --cov=az.model --cov=az.train --cov=az.loop --cov=az.bench_infer
+          --cov=az.real.learn --cov=az.real.loop --cov=az.traces.train
+          --cov-fail-under=97

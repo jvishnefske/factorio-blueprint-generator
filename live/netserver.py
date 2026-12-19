@@ -125,9 +125,13 @@ class PristineServer:
         bind: str = "127.0.0.1",
         run_dir: Path | None = None,
         save: Path | None = None,
+        extra_args: list[str] | None = None,
         launcher_prefix: list[str] | None = None,
     ):
         self.bind = bind
+        #: Extra command-line arguments (az/real: ``--rcon-port``/``--rcon-password`` for the
+        #: flagged non-pristine fast mode). None keeps the console-free default.
+        self.extra_args = list(extra_args or [])
         #: argv words put in front of the game command (e.g. a wrapper that execs it)
         self.launcher_prefix = list(launcher_prefix) if launcher_prefix else []
         self.start_save = save  # a save to boot instead of the seed's fresh template
@@ -167,6 +171,7 @@ class PristineServer:
             str(self.port),
             "--bind",
             self.bind,
+            *self.extra_args,
         ]
         with self.stdout_log.open("wb") as log:
             # stdin is /dev/null: no console command can ever reach this server.

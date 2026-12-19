@@ -1,0 +1,25 @@
+family                extractor      rows tr/te seeds   probe   const    step shuf p5   skill boot lo model  verdict      reason                                      
+--------------------- ------------- ----------- ----- ------- ------- ------- ------- ------- ------- ------ ------------ --------------------------------------------
+L1_action             raw-counts-v1   1753/1937   2/6   1.288   1.968   1.853   1.588   0.305   0.261 mlp    SIGNAL       skill 0.305 vs the step-index null (mlp prob
+L1_action             az172-v1        1753/1937   2/6   1.712   1.968   1.785   1.505   0.041  -0.191 mlp    NO-SIGNAL    bootstrap lower bound -0.191 <= 0; probe los
+L1_macro              raw-counts-v1     378/254   2/6   1.003   3.508   2.517   0.887   0.601   0.509 mlp    NO-SIGNAL    probe loss 1.003 not under the shuffle p5 0.
+L1_macro              az172-v1          378/254   2/6   0.332   3.508   2.476   0.331   0.866   0.847 linear NO-SIGNAL    probe loss 0.332 not under the shuffle p5 0.
+L2_to_next_milestone  raw-counts-v1    878/1369   2/6   0.347   1.067   0.259   0.281  -0.339  -0.505 mlp    NO-SIGNAL    skill -0.339 <= margin 0.02 vs the step-inde
+L2_to_next_milestone  az172-v1         878/1369   2/6   0.333   1.067   0.263   0.327  -0.266  -0.503 mlp    NO-SIGNAL    skill -0.266 <= margin 0.02 vs the step-inde
+L2_to_end             raw-counts-v1   1753/1937   2/6   0.619   1.022   0.377   0.669  -0.641  -1.042 mlp    NO-SIGNAL    skill -0.641 <= margin 0.02 vs the step-inde
+L2_to_end             az172-v1        1753/1937   2/6   0.314   1.022   0.376   0.618   0.165   0.088 mlp    SIGNAL       skill 0.165 vs the step-index null (mlp prob
+L2_success            raw-counts-v1   1753/1937   2/6   0.433   0.444   0.320   0.404  -0.353  -0.403 linear NO-SIGNAL    skill -0.353 <= margin 0.02 vs the step-inde
+L2_success            az172-v1        1753/1937   2/6   0.424   0.444   0.441   0.395   0.038   0.035 linear NO-SIGNAL    probe loss 0.424 not under the shuffle p5 0.
+L3_next_inventory     raw-counts-v1   1753/1937   2/6   1.041   1.190   1.003   1.056  -0.038  -0.270 mlp    NO-SIGNAL    skill -0.038 <= margin 0.02 vs the step-inde
+L3_next_inventory     az172-v1        1753/1937   2/6   0.879   1.190   0.993   1.052   0.115   0.023 mlp    SIGNAL       skill 0.115 vs the step-index null (mlp prob
+L3_next_entities      raw-counts-v1   1753/1937   2/6   0.590   1.062   1.026   0.836   0.425   0.257 mlp    SIGNAL       skill 0.425 vs the step-index null (mlp prob
+L3_next_entities      az172-v1        1753/1937   2/6   0.464   1.062   1.030   0.690   0.549   0.467 mlp    SIGNAL       skill 0.549 vs the step-index null (mlp prob
+L3_next_power         raw-counts-v1   1753/1937   2/6   0.154   0.844   0.794   0.479   0.806   0.739 mlp    SIGNAL       skill 0.806 vs the step-index null (mlp prob
+L3_next_power         az172-v1        1753/1937   2/6   0.212   0.844   0.793   0.515   0.733   0.578 mlp    SIGNAL       skill 0.733 vs the step-index null (mlp prob
+L4_step_recovered     raw-counts-v1   1753/1937   2/6   0.029   0.027   0.027   0.025  -0.067  -0.564 mlp    NO-SIGNAL    skill -0.067 <= margin 0.02 vs the constant 
+L4_step_recovered     az172-v1        1753/1937   2/6   0.029   0.027   0.027   0.025  -0.071  -0.548 mlp    NO-SIGNAL    skill -0.071 <= margin 0.02 vs the constant 
+L5_wall_ratio         raw-counts-v1   1673/1827   2/6   1.311   1.340   1.337   1.329   0.019   0.017 linear NO-SIGNAL    skill 0.019 <= margin 0.02 vs the step-index
+L5_wall_ratio         az172-v1        1673/1827   2/6   1.334   1.340   1.337   1.334   0.002   0.001 linear NO-SIGNAL    skill 0.002 <= margin 0.02 vs the step-index
+L5_step_ticks         raw-counts-v1   1753/1937   2/6   0.292   1.127   0.685   0.642   0.573   0.530 mlp    SIGNAL       skill 0.573 vs the step-index null (mlp prob
+L5_step_ticks         az172-v1        1753/1937   2/6   0.267   1.127   0.688   0.651   0.612   0.587 mlp    SIGNAL       skill 0.612 vs the step-index null (mlp prob
+# 9 of 22 pairs have a signal on held-out seeds
