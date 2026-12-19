@@ -70,6 +70,19 @@ OUTCOMES = ("accepted", "recovered", "failed", "deviation")
 FORBIDDEN = ("/home/", "jvishnefske", "@gmail", "password", "token=", "rcon_password")
 
 
+_PLAIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def plain_name(name: object) -> str:
+    """`name` if it is one plain path component (letters, digits, ``._-``; no separators, no
+    ``..``), else a TraceError. Names that come from a file or the command line go through here
+    before they are joined onto a directory."""
+    text = str(name)
+    if _PLAIN_NAME.fullmatch(text) is None or ".." in text:
+        raise TraceError(f"not a plain file name: {text!r}")
+    return text
+
+
 class TraceError(ValueError):
     """A trace directory that cannot be read or fails validation."""
 

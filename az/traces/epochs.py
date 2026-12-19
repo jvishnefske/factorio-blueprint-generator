@@ -21,6 +21,7 @@ loop is tested without a game, a GPU or a long wait.
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 import time
 from collections.abc import Callable
@@ -119,7 +120,7 @@ def load_corpus(cfg: EpochConfig) -> tuple[list[fmt.Trace], list[fmt.Trace]]:
     for e in jobs.load_index(cfg.path("corpus-index.jsonl")):
         if not e.get("valid"):
             continue
-        t = fmt.Trace.open(cfg.path("corpus") / e["dir"])
+        t = fmt.Trace.open(cfg.path("corpus") / fmt.plain_name(e["dir"]))
         if t.header.get("role") == "heldout" or t.seed in cfg.heldout:
             held.append(t)
         elif t.header.get("role") == "train":
@@ -225,7 +226,7 @@ def run_epoch(
             verdicts={f"{r.family}|{r.extractor}": r.verdict for r in table},
             skill_vs_best_null={
                 f"{r.family}|{r.extractor}": None
-                if r.skill_best_null != r.skill_best_null
+                if math.isnan(r.skill_best_null)
                 else round(r.skill_best_null, 4)
                 for r in table
             },

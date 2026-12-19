@@ -281,3 +281,14 @@ def test_empty_streams_leave_no_stray_files(tmp_path):
     assert fmt.SNAPSHOTS not in names and fmt.ECHO not in names
     t = fmt.Trace.open(tmp_path / "e")
     assert t.snapshots == [] and t.echo == [] and t.steps == [] or t.steps == []
+
+
+@pytest.mark.parametrize("name", ["epoch-01", "t_1.2", "a"])
+def test_plain_name_accepts_one_path_component(name):
+    assert fmt.plain_name(name) == name
+
+
+@pytest.mark.parametrize("name", ["../x", "a/b", "/abs", "..", "a..b", "", ".hidden", "a\nb"])
+def test_plain_name_rejects_anything_that_could_leave_the_directory(name):
+    with pytest.raises(fmt.TraceError):
+        fmt.plain_name(name)

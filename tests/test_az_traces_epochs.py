@@ -296,3 +296,11 @@ def test_signal_only_in_a_view_the_net_cannot_read_trains_nothing(tmp_path):
     out = epochs.run_epoch(cfg, 1, ledger, train=lambda *a: pytest.fail("nothing to train"))
     assert not out["trained"]
     assert "the net cannot read" in ledger.find(1, "no-signal")["reason"]
+
+
+def test_load_corpus_rejects_an_index_entry_whose_dir_escapes_the_corpus(tmp_path):
+    cfg = cfg_for(tmp_path)
+    cfg.root.mkdir(parents=True, exist_ok=True)
+    cfg.path("corpus-index.jsonl").write_text(json.dumps({"valid": True, "dir": "../x"}) + "\n")
+    with pytest.raises(fmt.TraceError):
+        epochs.load_corpus(cfg)
