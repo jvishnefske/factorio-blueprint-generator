@@ -13,6 +13,13 @@ from live import azinfer
 from tests.test_az_real_env import FakeRig, make_env
 
 
+@pytest.fixture(autouse=True)
+def _cwd_is_tmp(tmp_path, monkeypatch):
+    """Paths must lie in the cwd, the checkout or the scratch tree (safepath); CI's tmp dir is
+    none of them. The cwd is tmp_path's parent: a root may not equal the cwd itself."""
+    monkeypatch.chdir(tmp_path.parent)
+
+
 @pytest.fixture(scope="module")
 def plan():
     return sites.plan_sites(world_mod.real_map(True))
