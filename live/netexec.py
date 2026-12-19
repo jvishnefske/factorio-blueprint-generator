@@ -42,6 +42,8 @@ OBSERVE_TRIES = 3
 
 
 class NetBackend:
+    CONFIRM_POLL_S = 10.0
+
     def __init__(
         self,
         session,
@@ -54,6 +56,7 @@ class NetBackend:
         sleep=time.sleep,
         clock=time.monotonic,
         wall=time.time,
+        save_now=None,
     ):
         self.session = session
         self.verbs = verbs
@@ -65,6 +68,10 @@ class NetBackend:
         self.sleep = sleep
         self.clock = clock
         self.wall = wall
+        #: Optional ``() -> None`` that makes the server write a save now (RCON,
+        #: non-pristine rigs only); research confirmation then need not wait
+        #: for the next autosave (up to the autosave interval).
+        self.save_now = save_now
         self.launch_presses = 0
 
     # -- observation ---------------------------------------------------------------
@@ -526,6 +533,7 @@ class NetBackend:
         if refresh is None:
             return "queued (no research reader attached: unverifiable)"
         deadline = self.clock() + timeout
+        self._nudge_save()
         while self.clock() < deadline:
             got = refresh()
             if got is not None and getattr(self.research, "progress_time", 0.0) > started:
@@ -536,8 +544,16 @@ class NetBackend:
                 if tech in queue:
                     return f"confirmed (queued behind {current!r})"
                 return f"other: the labs are on {current!r}"
-            self.sleep(10.0)
+            self.sleep(self.CONFIRM_POLL_S)
         return f"queued, but no autosave confirmed it within {timeout:.0f}s"
+
+    def _nudge_save(self) -> None:
+        if self.save_now is None:
+            return
+        try:
+            self.save_now()
+        except Exception as exc:  # fall back to waiting for the regular autosave
+            self.log(f"[research] forced save failed, waiting for autosave: {exc}")
 
     def do_stamp(self, step: Step) -> str:
         raise BackendError("blueprint stamping over the wire is not implemented")

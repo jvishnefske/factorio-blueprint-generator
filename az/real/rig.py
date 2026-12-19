@@ -144,7 +144,13 @@ class GameRig:
         mover = NetMover(session, self.state.character_position, log=self.say)
         self.nav = _Nav(mover, self.state, water, gamedata.load().entity_size, self.say)
         self.backend = NetBackend(
-            session, self.verbs, self.state, self.nav, research=self.research, log=self.say
+            session,
+            self.verbs,
+            self.state,
+            self.nav,
+            research=self.research,
+            log=self.say,
+            save_now=None if self.pristine else self._save_for_research,
         )
         self.terrain = SimMap.from_oracle(map_db)
         t["ready"] = time.monotonic()
@@ -156,6 +162,10 @@ class GameRig:
             "total_s": t["ready"] - t["t0"],
         }
         return self
+
+    def _save_for_research(self) -> None:
+        """Write a save the research reader accepts (``_autosave*.zip``) right now."""
+        self.rcon.command("/server-save _autosave-confirm")
 
     def _open_rcon(self) -> None:
         from az.real.rcon import Rcon

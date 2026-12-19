@@ -594,3 +594,20 @@ def test_insert_counts_what_moved_once_the_stacks_settle(backend, world):
     world.read_inventory = settling
     detail = backend.do_insert(step("insert", x=3.0, y=0.0, item="coal", count=7))
     assert "moved 7/7x coal" in detail and noisy["left"] == 0
+
+
+def test_a_forced_save_is_requested_before_polling_for_the_research(backend, world):
+    calls = []
+    backend.save_now = lambda: calls.append("save")
+    backend.research = FakeResearch((frozenset(), "automation"), ())
+    assert "confirmed (researching)" in backend.do_research(step("research", tech="automation"))
+    assert calls == ["save"]
+
+
+def test_a_failing_forced_save_falls_back_to_the_autosave_wait(backend, world):
+    def boom():
+        raise OSError("rcon down")
+
+    backend.save_now = boom
+    backend.research = FakeResearch((frozenset(), "automation"), ())
+    assert "confirmed" in backend.do_research(step("research", tech="automation"))
