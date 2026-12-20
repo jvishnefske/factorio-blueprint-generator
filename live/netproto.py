@@ -522,6 +522,8 @@ ACTION_LAYOUTS: dict[int, tuple] = {
     ACTION["CancelCraft"]: ("u16", "u32"),
     ACTION["CheckCRC"]: ("u32", "u64"),
     ACTION["StartResearch"]: ("u16",),
+    ACTION["LaunchRocket"]: ("u8", "u8", "u8"),
+    ACTION["ImportBlueprintString"]: ("str", "u8", "u8", "u8"),
     ACTION["UseItem"]: _I32x2,
     ACTION["MoveOnPan"]: ("f64", "f64"),
     ACTION["StartRepair"]: _I32x2,

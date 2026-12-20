@@ -132,3 +132,14 @@ class Verbs:
 
     def research(self, tech: str) -> None:
         self._act("StartResearch", (self._id(self.techs, "technology", tech),))
+
+    def import_blueprint_string(self, blueprint: str, *, temporary: bool = True) -> None:
+        """Import a blueprint exchange string directly onto the player's cursor."""
+        self._act("ImportBlueprintString", (blueprint.encode("utf-8"), int(temporary), 0, 0))
+
+    def launch_rocket(self, *, destination: int = 5) -> None:
+        """Launch the rocket in the opened silo (open it first).
+
+        `destination=5` is ``CargoDestination::Space`` (launch to orbit); works on both
+        vanilla (which ignores the mode byte) and Space Age (where mode 0 is a no-op)."""
+        self._act("LaunchRocket", (destination, 0, 0))

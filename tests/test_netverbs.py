@@ -80,6 +80,8 @@ def test_verbs_send_the_actions_the_server_accepted(verbs):
     v.open_selected()
     v.close_gui()
     v.research("automation")
+    v.import_blueprint_string("0eNpTest")
+    v.launch_rocket()
     names = [n for n, _ in r.sent]
     assert names == [
         "Craft",
@@ -99,12 +101,23 @@ def test_verbs_send_the_actions_the_server_accepted(verbs):
         "OpenGui",
         "CloseGui",
         "StartResearch",
+        "ImportBlueprintString",
+        "LaunchRocket",
     ]
     assert r.sent[0][1] == (1, 2)
     assert r.sent[3][1] == (1664, 896)
     assert r.sent[4][1] == (1,) and r.sent[5][1] == (0,)
     assert r.sent[9][1] == ((384, -512, 4, 0, None, 0, 0),)
-    assert r.sent[-1][1] == (18,)
+    assert r.sent[-3][1] == (18,)
+    assert r.sent[-2][1] == (b"0eNpTest", 1, 0, 0)
+    assert r.sent[-1][1] == (5, 0, 0)
+
+
+def test_import_blueprint_and_launch_rocket_roundtrip():
+    bp = (b"0eNpTest", 1, 0, 0)
+    assert roundtrip(P.ACTION["ImportBlueprintString"], bp) == bp
+    launch = (5, 0, 0)
+    assert roundtrip(P.ACTION["LaunchRocket"], launch) == launch
 
 
 def test_walk_vector_is_just_under_one_and_keeps_the_direction(verbs):

@@ -974,10 +974,51 @@ class NetBackend:
         return f"queued, but no autosave confirmed it within {timeout:.0f}s"
 
     def do_stamp(self, step: Step) -> str:
-        raise BackendError("blueprint stamping over the wire is not implemented")
+        """Import a blueprint string onto the cursor and stamp it at ``(x, y)``."""
+        blueprint = str(step.params["blueprint"])
+        x, y = float(step.params["x"]), float(step.params["y"])
+        direction = int(step.params.get("direction", 0))
+        self._clear_hand()
+        self.verbs.import_blueprint_string(blueprint)
+        self._flush()
+        self.verbs.build(x, y, direction=direction)
+        self._clear_hand()
+        self._flush()
+        return f"stamped {len(blueprint)} chars of blueprint at {(x, y)}"
 
     def do_launch(self, step: Step) -> str:
-        raise BackendError("launching a rocket over the wire is not implemented")
+        """Open the silo, send LaunchRocket, and wait for the launch count to rise."""
+        x, y = float(step.params["x"]), float(step.params["y"])
+        before = self._launch_count()
+        self._clear_hand()
+        self._near(x, y, TRANSFER_REACH)
+        self._select(x, y)
+        self.verbs.open_selected()
+        self._flush()
+        self.verbs.launch_rocket()
+        self.verbs.close_gui()
+        self._flush()
+        self.launch_presses += 1
+        return self._await_launch(before, float(step.timeout or 600.0))
+
+    def _launch_count(self) -> int | None:
+        refresh = getattr(self.research, "refresh", None)
+        if refresh is None:
+            return None
+        refresh()
+        progress = getattr(self.research, "progress", None)
+        return None if progress is None else progress.get("rockets_launched")
+
+    def _await_launch(self, before: int | None, timeout: float) -> str:
+        if before is None:
+            return "sent LaunchRocket (no launch-count reader attached: unverifiable)"
+        deadline = self.clock() + timeout
+        while self.clock() < deadline:
+            self.sleep(15.0)
+            now = self._launch_count()
+            if now is not None and now > before:
+                return f"launch observed: {before} -> {now} rockets in the game's statistics"
+        return f"sent LaunchRocket; the count stayed at {before} for {timeout:.0f}s"
 
     def do_checkpoint(self, step: Step) -> str:
         return f"checkpoint {step.params['name']}"
