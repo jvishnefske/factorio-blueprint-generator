@@ -110,6 +110,8 @@ def build_mission(args) -> Mission:
 
 
 def write_report(path: Path | str, mission: Mission, report, extra: dict | None = None) -> Path:
+    from live.routemetric import route_metrics
+
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -117,6 +119,7 @@ def write_report(path: Path | str, mission: Mission, report, extra: dict | None 
             {
                 "mission": mission.name,
                 "meta": mission.meta,
+                "route_metrics": route_metrics(mission),
                 "report": report.as_dict(),
                 "waits": WAIT_LOG.summary(),
                 **(extra or {}),

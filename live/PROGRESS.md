@@ -953,3 +953,19 @@ asserts no runtime module loads torch.
   judged by replay (`az/executor.py`, `az/validate.py`).
 - Baseline: the compiler's M1-M3 mission finishes both technologies at 1999.9 s of SimWorld
   game time on the real map (`world.COMPILER_M3_S`, pinned by a test).
+
+## C10 step 1: mission route metrics baseline (`live/routemetric.py`, 2026-12-20)
+
+`live/routemetric.py` measures per-milestone and total walk count, straight-line distance,
+short walks (<3 tiles), revisits (within 4 tiles of one of the last 12 stops), and long
+round trips (>=20 tiles returning within 4 tiles of a stop departed in the last 12 walks).
+Wired into `live/speedrun.py` (`write_report`) and `live/lan.py` (`report.json` under
+`route_metrics`). Baseline on the seed-424242 compiled M1-M5 mission (3130 steps):
+
+| milestone | walks | distance (tiles) | short (<3t) | revisits (<=4t / last 12) | round trips (>=20t) |
+|---|---:|---:|---:|---:|---:|
+| M1 | 6 | 299.1 | 1 | 1 (16.7%) | 0 |
+| M2 | 10 | 501.1 | 1 | 4 (40.0%) | 2 |
+| M3 | 44 | 2960.6 | 12 | 29 (65.9%) | 20 |
+| M5 | 948 | 22856.6 | 482 | 793 (83.6%) | 168 |
+| **total** | **1008** | **26617.5** | **496** | **827 (82.0%)** | **190** |

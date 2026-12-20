@@ -363,6 +363,8 @@ def run(args, observer: Observer | None = None) -> int:
         )
 
         def extra() -> dict:
+            from live.routemetric import route_metrics
+
             progress = getattr(research, "progress", None) or {}
             return {
                 "lan": {
@@ -376,6 +378,7 @@ def run(args, observer: Observer | None = None) -> int:
                 },
                 "commit": git_head(Path(__file__).resolve().parent.parent),
                 "plan": plan,
+                "route_metrics": route_metrics(mission),
                 "workdir": str(workdir),
                 "game_state": {
                     "source": "newest autosave, read through the oracle on a copy",
