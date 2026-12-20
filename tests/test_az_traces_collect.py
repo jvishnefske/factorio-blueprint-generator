@@ -94,6 +94,9 @@ def test_macro_failure_still_leaves_a_trace(fake_game, monkeypatch):
     assert result["ok"] is False and "the world ended" in result["failure"]
 
 
+_REAL_ENGINE = __import__("live.engine", fromlist=["Engine"]).Engine
+
+
 def test_compiler_run_is_recorded_around_lan_main(fake_game, monkeypatch):
     from live import engine as engine_mod
     from live import lan
@@ -111,14 +114,18 @@ def test_compiler_run_is_recorded_around_lan_main(fake_game, monkeypatch):
 
     seen = {}
 
-    def fake_main(argv):
+    def fake_main(argv, observer=None):
         seen["argv"] = argv
+        seen["observer"] = observer
         workdir = fake_game / "job" / "run"
         workdir.mkdir(parents=True, exist_ok=True)
         (workdir / "mission.json").write_text(
             json.dumps({"name": "speedrun-m3", "steps": [{}, {}]})
         )
-        eng = engine_mod.Engine(Backend())  # the tapped class
+        observer.on_session_event("ready", {"backend": Backend(), "session": "sess"})
+        observer.on_tick(7, 123)
+        eng = engine_mod.Engine(Backend(), observer=observer)  # the real, unpatched class
+        assert engine_mod.Engine is _REAL_ENGINE
         for i in range(2):
             eng.run_step(
                 Step(f"s{i}", "walk", {"x": i}, expect=[has_item("wood", 0)], milestone="M1")
@@ -147,6 +154,8 @@ def test_compiler_run_is_recorded_around_lan_main(fake_game, monkeypatch):
     assert t.header["plan"]["n_steps"] == 2 and t.header["plan"]["kind"] == "compiler"
     assert [s["step"] for s in t.steps] == ["s0", "s1"]
     assert t.milestones == {"M1": 200}
+    assert t.ticks["crc_tick"].tolist() == [7]  # the CRC arrived before the recorder existed
+    assert t.header.get("crc_supported", True)
     assert "steps" not in t.final["report"] and "workdir" not in t.final["report"]
     assert fmt.validate(fake_game / "trace") == []
 

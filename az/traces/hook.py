@@ -16,8 +16,13 @@ like the originals:
 Nothing the bot does changes: the subclasses call ``super()``, and everything the recorder does
 runs inside ``try`` blocks that record the error instead of raising.
 
-Missing hooks, for the report: a ``--observer`` for the session and engine in live/lan.py (a
-supervisor-level observer exists but sees no ticks); ``crc_sink`` on the base-branch NetClient.
+The LAN compiler run no longer needs the class patching: live/lan.py takes an ``observer``
+(on_step_start / on_step_end / on_tick / on_session_event), and :class:`TapObserver` is that
+observer for a :class:`Tap`. ``taps(...)`` remains only for the macro path (az/real/env.py builds
+its own ``Engine`` through the rig, which has no observer parameter).
+
+Missing hook, for the report: ``crc_sink`` on the base-branch NetClient (older clients record
+no CRC).
 """
 
 from __future__ import annotations
@@ -84,6 +89,41 @@ class Tap:
             self.sampler.stop()
         if self.recorder is not None:
             self.recorder.close(final)
+
+
+class TapObserver:
+    """The :class:`live.lan.Observer` that feeds a :class:`Tap`: no class is patched.
+
+    The recorder is made at the first step, with the backend taken from the ``ready`` session
+    event; CRCs that arrive earlier are buffered by the Tap. lan.py already catches whatever an
+    observer raises, and the recorder calls go through ``_quiet`` as in :func:`taps`.
+    """
+
+    def __init__(self, tap: Tap):
+        self.tap = tap
+        self.backend = None
+        tap.crc_supported = True  # lan.py always routes the per-tick CRC to on_tick
+
+    def on_session_event(self, event: str, payload: dict) -> None:
+        if event == "ready":
+            self.backend = payload.get("backend")
+            self.tap.session = payload.get("session")
+
+    def on_tick(self, tick: int, crc: int) -> None:
+        self.tap.crc(tick, crc)
+
+    def on_step_start(self, step) -> None:
+        if self.backend is None:
+            return
+        rec = self.tap.ensure(self.backend)
+        if rec is not None:
+            rec.macro_meta = self.tap.macro_meta
+            _quiet(rec, "step_begin", step)
+
+    def on_step_end(self, step, result) -> None:
+        rec = self.tap.recorder
+        if rec is not None:
+            _quiet(rec, "step_end", step, result)
 
 
 def readers_for(backend) -> Readers:
