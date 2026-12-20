@@ -15,6 +15,7 @@ start from the previous epoch's weights, every hyperparameter written to the met
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import math
 import time
@@ -42,6 +43,7 @@ class Settings:
     clip: float = 1.0
     warmup: int = 20
     aux_weight: float = 0.5
+    value_preserve_weight: float = 5.0
     seed: int = 0
     width: int = 256
     blocks: int = 3
@@ -193,6 +195,29 @@ def build_model(ds: dict, settings: Settings, init: Path | None, device) -> Trac
     return model.to(device)
 
 
+def _init_has_value(init: Path | None) -> bool:
+    """True when `init` carries a value head trained (or preserved) in an earlier epoch."""
+    if init is None or not Path(init).exists():
+        return False
+    with np.load(init, allow_pickle=False) as z:
+        if "trace_meta" not in z.files:
+            return False
+        meta = json.loads(str(z["trace_meta"]))
+    return "value" in meta.get("heads", {}) or "value" in meta.get("preserved_heads", [])
+
+
+def _value_preserve_loss(
+    model: TraceNet, teacher: TraceNet, x_batches: list[torch.Tensor]
+) -> torch.Tensor:
+    """Distil the warm-start value predictions on the active heads' states so shared-trunk
+    updates do not erode a previously trained value head when L2_to_end drops out."""
+    xb = torch.cat(x_batches, dim=0)
+    with torch.no_grad():
+        v_ref = torch.tanh(teacher.val(teacher.trunk(xb))).squeeze(-1)
+    v_cur = torch.tanh(model.val(model.trunk(xb))).squeeze(-1)
+    return F.mse_loss(v_cur, v_ref)
+
+
 def train_epoch(
     ds: dict, settings: Settings, init: Path | None = None, device: str = "auto", log=print
 ) -> tuple[TraceNet, dict]:
@@ -208,14 +233,21 @@ def train_epoch(
             train_heads.append(tr)
             if ds_mod.n_rows(ds, "heldout", name):
                 test_heads.append(HeadData(ds, name, spec, "heldout", dev, tr.stats))
+    preserve_value = (
+        not any(h.name == "value" for h in train_heads)
+        and settings.value_preserve_weight > 0.0
+        and _init_has_value(init)
+    )
     metrics: dict = {
         "settings": asdict(settings),
         "device": str(dev),
         "heads": {},
         "warm_start": bool(init),
+        "value_preserved": preserve_value,
     }
     if not train_heads:
         raise ValueError("the dataset has no trainable head")
+    teacher = copy.deepcopy(model).eval() if preserve_value else None
     before = evaluate(model, test_heads)  # the warm-start (or fresh) net on held-out rows
     gen = torch.Generator(device="cpu").manual_seed(settings.seed)
     opt = torch.optim.Adam(model.parameters(), lr=settings.lr, weight_decay=settings.weight_decay)
@@ -227,12 +259,19 @@ def train_epoch(
         for g in opt.param_groups:
             g["lr"] = lr
         loss = torch.zeros((), device=dev)
+        x_batches: list[torch.Tensor] = []
         for hd in train_heads:
             idx = torch.randint(hd.n, (min(settings.batch, hd.n),), generator=gen).to(dev)
             hl, _ = head_loss(model, hd, idx)
             weight = 1.0 if hd.name in ("value", "policy") else settings.aux_weight
             loss = loss + weight * hl
             last[hd.name] = float(hl.detach())
+            if teacher is not None:
+                x_batches.append(hd.x[idx])
+        if teacher is not None:
+            pv = _value_preserve_loss(model, teacher, x_batches)
+            loss = loss + settings.value_preserve_weight * pv
+            last["value_preserve"] = float(pv.detach())
         opt.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), settings.clip)
@@ -243,6 +282,12 @@ def train_epoch(
                 + " ".join(f"{k} {v:.4f}" for k, v in last.items())
             )
     metrics["train_seconds"] = round(time.time() - t0, 2)
+    if teacher is not None:
+        model.eval()
+        with torch.no_grad():
+            metrics["value_preserve_mse"] = float(
+                _value_preserve_loss(model, teacher, [h.x for h in train_heads])
+            )
     after = evaluate(model, test_heads)
     train_eval = evaluate(model, train_heads)
     tests = {h.name: h for h in test_heads}
@@ -305,6 +350,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--device", default="auto", choices=("auto", "cpu", "cuda"))
     ap.add_argument("--steps", type=int, default=Settings.steps)
     ap.add_argument("--lr", type=float, default=Settings.lr)
+    ap.add_argument("--value-preserve-weight", type=float, default=Settings.value_preserve_weight)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--epoch", type=int)
     ap.add_argument("--data-seed", type=int, help="the epoch's map seed, recorded in the metadata")
@@ -313,14 +359,21 @@ def main(argv: list[str] | None = None) -> int:
     out = confined(args.out, SCRATCH_ROOT)
     name = fmt.plain_name(args.name)
     out.mkdir(parents=True, exist_ok=True)
-    settings = Settings(steps=args.steps, lr=args.lr, seed=args.seed)
+    settings = Settings(
+        steps=args.steps,
+        lr=args.lr,
+        value_preserve_weight=args.value_preserve_weight,
+        seed=args.seed,
+    )
     init = confined(args.init, SCRATCH_ROOT) if args.init else None
     model, metrics = train_epoch(ds, settings, init, args.device)
+    preserved_heads = ["value"] if metrics.get("value_preserved") else []
     meta = {
         "epoch": args.epoch,
         "seed": args.data_seed,
         "families": sorted(h["family"] for h in ds["meta"]["heads"].values()),
         "heads": ds["meta"]["heads"],
+        "preserved_heads": preserved_heads,
         "train_seeds": ds["meta"]["train_seeds"],
         "heldout_seeds": ds["meta"]["heldout_seeds"],
         "corpus_ids": ds["meta"]["train_traces"],
@@ -333,7 +386,11 @@ def main(argv: list[str] | None = None) -> int:
     torch.save({"model": model.state_dict(), "meta": meta}, out / f"{name}.pt")
     (out / f"{name}.metrics.json").write_text(
         json.dumps(
-            {**metrics, "meta": {k: meta[k] for k in ("epoch", "seed", "families")}}, indent=1
+            {
+                **metrics,
+                "meta": {k: meta[k] for k in ("epoch", "seed", "families", "preserved_heads")},
+            },
+            indent=1,
         )
     )
     return 0
