@@ -17,3 +17,15 @@ def test_oracle_port_is_taken_from_the_command_line(monkeypatch):
     monkeypatch.setattr(lan, "run", lambda args, observer=None: seen.setdefault("args", args) and 0)
     assert lan.main(["run", "--oracle-port", "36105", "--port", "36005"]) == 0
     assert (seen["args"].oracle_port, seen["args"].port) == (36105, 36005)
+
+
+def test_whitelist_cli_flags(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(lan, "run", lambda args, observer=None: seen.setdefault("args", args) and 0)
+    assert lan.main(["run", "--allow-player", "alice", "--allow-player", "bob"]) == 0
+    assert seen["args"].allow_player == ["alice", "bob"]
+    assert seen["args"].no_whitelist is False
+
+    seen.clear()
+    assert lan.main(["run", "--no-whitelist"]) == 0
+    assert seen["args"].no_whitelist is True
