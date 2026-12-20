@@ -350,11 +350,48 @@ def test_rotate_and_set_recipe_and_research_send_their_actions(backend, world):
     assert {"OpenGui", "SetupAssemblingMachine", "CloseGui", "StartResearch"} <= set(names)
 
 
-def test_stamp_and_launch_are_not_pretended(backend):
-    for kind in ("stamp", "launch"):
-        with pytest.raises(BackendError, match="not implemented"):
-            getattr(backend, f"do_{kind}")(step(kind))
+def test_stamp_imports_blueprint_and_builds(backend, world):
+    detail = backend.do_stamp(step("stamp", blueprint="0eNpTest", x=5.5, y=-2.5, direction=4))
+    assert "stamped 8 chars" in detail
+    names = [n for n, _ in world.sent]
+    assert "ImportBlueprintString" in names
+    assert "Build" in names
+    imp = [d for n, d in world.sent if n == "ImportBlueprintString"][0]
+    assert imp == (b"0eNpTest", 1, 0, 0)
+    bld = [d for n, d in world.sent if n == "Build"][0]
+    assert bld[0][:3] == (round(5.5 * 256), round(-2.5 * 256), 4)
     assert backend.do_checkpoint(step("checkpoint", name="m1")) == "checkpoint m1"
+
+
+def test_launch_sends_action_and_waits_for_rocket_count(backend, world):
+    detail = backend.do_launch(step("launch", x=3.0, y=0.0))
+    assert "unverifiable" in detail
+    assert backend.launch_presses == 1
+    names = [n for n, _ in world.sent]
+    assert {"OpenGui", "LaunchRocket", "CloseGui"} <= set(names)
+
+    class FakeResearch:
+        def __init__(self, counts):
+            self._counts = iter(counts)
+            self.progress = None
+
+        def refresh(self):
+            val = next(self._counts)
+            self.progress = {"rockets_launched": val}
+
+    backend.research = FakeResearch([0, 0, 1])
+    observed = backend.do_launch(
+        Step(id="t-launch", kind="launch", params={"x": 3.0, "y": 0.0}, timeout=60.0)
+    )
+    assert "0 -> 1 rockets" in observed
+    assert backend.launch_presses == 2
+
+    backend.research = FakeResearch([1, 1])
+    stalled = backend.do_launch(
+        Step(id="t-launch", kind="launch", params={"x": 3.0, "y": 0.0}, timeout=10.0)
+    )
+    assert "stayed at 1" in stalled
+    assert backend.launch_presses == 3
 
 
 def test_recover_stops_everything_and_reconnects(backend, world):

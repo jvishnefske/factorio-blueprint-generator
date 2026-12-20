@@ -72,7 +72,10 @@ columns are in `live/netverbs.py`.
 | insert exactly n | `DropItem(x, y)` n times, cursor holding the stack | one item per action |
 | take | `SelectedEntityChanged`, `FastEntityTransfer(0)`, empty hand | 8 wood back |
 | rotate | `SelectedEntityChanged`, `RotateEntity(0)` | drill direction 0 -> 4 -> 8 |
-| research, set recipe, launch, stamp | `StartResearch(id)`, `OpenGui` + `SetupAssemblingMachine`, ... | see PROGRESS.md for what has been exercised |
+| research | `StartResearch(id)` | started and confirmed from the autosave |
+| set recipe | `SelectedEntityChanged`, `OpenGui`, `SetupAssemblingMachine(id, 1)`, `CloseGui` | assembler recipe reads back `iron-gear-wheel` in server memory (`tests/test_netverbs_game.py`) |
+| stamp blueprint | `ImportBlueprintString(bp, 1, 0, 0)`, `Build(x, y, dir, ...)` | blueprint on cursor (`('blueprint', 1)`); `entity-ghost`s read back in memory and save (`tests/test_netverbs_game.py`) |
+| launch rocket | `SelectedEntityChanged`, `OpenGui`, `LaunchRocket(5, 0, 0)`, `CloseGui` | ready silo enters `launching_rocket` (`products_finished` 0 -> 1, payload consumed; `tests/test_netverbs_game.py`) |
 
 Pointing (live/selbox.py): the game selects the entity whose *selection box* is under the pointer
 (`SelectedEntityChanged`). A tree's box is 1.8 x 2.8 and reaches 2.2 tiles up, so it often covers a
