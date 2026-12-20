@@ -85,14 +85,16 @@ def header():
 def test_build_snapshot_splits_built_natural_and_resources():
     f = Fake()
     snap = record.build_snapshot(f.readers(), record.RecorderConfig(), after_step=3)
-    assert snap["after_step"] == 3 and snap["pos"] == [1.0, 2.0]
+    assert snap["after_step"] == 3
+    assert snap["pos"] == [1.0, 2.0]
     assert [e["name"] for e in snap["entities"]] == ["stone-furnace"]
     assert snap["entities"][0]["contents"] == {"iron-ore": 4}
     assert snap["natural"] == {"tree-01": 1}
     assert snap["resources"] == {"iron-ore": 2}
     assert snap["resource_tiles"] == [["iron-ore", 7.0, 7.0]]  # the far one is outside 20 tiles
     assert snap["cursor"] == ["wood", 1]
-    assert snap["research"]["researched"] == ["a", "b"] and snap["research"]["age_s"] == 12.5
+    assert snap["research"]["researched"] == ["a", "b"]
+    assert snap["research"]["age_s"] == 12.5
     assert snap["wall"] == 1234.568
 
 
@@ -121,7 +123,8 @@ def test_slim_delta_keeps_built_rows_and_counts_natural():
     assert out["entities"]["added"] == [{"name": "boiler", "x": 1}]
     assert out["entities"]["added_natural"] == {"tree-01": 2}
     assert out["entities"]["removed_natural"] == {"rock": 1}
-    assert record.slim_delta(None, built) == {} and record.slim_delta({}, built) == {}
+    assert record.slim_delta(None, built) == {}
+    assert record.slim_delta({}, built) == {}
 
 
 def test_recorder_writes_steps_and_snapshots(tmp_path):
@@ -148,13 +151,17 @@ def test_recorder_writes_steps_and_snapshots(tmp_path):
     t = fmt.Trace.open(tmp_path / "t")
     assert [s["step"] for s in t.steps] == ["a", "b"]
     first, second = t.steps
-    assert first["snap_before"] == 0 and first["snap_after"] == 1
+    assert first["snap_before"] == 0
+    assert first["snap_after"] == 1
     assert second["snap_before"] == 1  # reuses the previous closing snapshot
-    assert first["outcome"] == "accepted" and second["outcome"] == "deviation"
-    assert second["deviations"] == 1 and first["milestone"] == "M1"
+    assert first["outcome"] == "accepted"
+    assert second["outcome"] == "deviation"
+    assert second["deviations"] == 1
+    assert first["milestone"] == "M1"
     assert second["tick0"] is not None  # filled from the readers when the engine had none
     assert {e["type"] for e in t.events} == {"step-in-milestone", "note"}
-    assert t.final["steps_recorded"] == 2 and t.final["snapshots_recorded"] == 3
+    assert t.final["steps_recorded"] == 2
+    assert t.final["snapshots_recorded"] == 3
     assert t.final["recorder_error_count"] == 0
     assert fmt.validate(tmp_path / "t") == []
 
@@ -173,10 +180,13 @@ def test_snapshot_failure_is_recorded_not_raised(tmp_path):
             {"status": "failed", "attempts": 1, "tick0": 1, "tick1": 2, "detail": "", "delta": {}},
         )(),
     )
-    assert idx == 0 and rec.errors and "torn read" in rec.errors[0]
+    assert idx == 0
+    assert rec.errors
+    assert "torn read" in rec.errors[0]
     rec.close()
     t = fmt.Trace.open(tmp_path / "t")
-    assert t.steps[0]["snap_after"] is None and t.steps[0]["outcome"] == "failed"
+    assert t.steps[0]["snap_after"] is None
+    assert t.steps[0]["outcome"] == "failed"
     assert t.final["recorder_error_count"] >= 1
 
 
@@ -245,7 +255,9 @@ def test_sampler_thread_runs_and_stops(tmp_path):
 
 def test_host_load_shape():
     h = record.host_load(3)
-    assert h["concurrent_factorio"] == 3 and h["cpu_count"] and "loadavg" in h
+    assert h["concurrent_factorio"] == 3
+    assert h["cpu_count"]
+    assert "loadavg" in h
 
 
 def test_plain_converts_everything():
@@ -330,7 +342,8 @@ def test_taps_chain_an_existing_crc_sink(monkeypatch):
     with hook.taps(tap):
         sess = session_mod.NetSession(crc_sink=lambda t, v: seen.append((t, v)))
         sess.crc_sink(1, 2)
-    assert seen == [(1, 2)] and tap._early == [(1, 2)]
+    assert seen == [(1, 2)]
+    assert tap._early == [(1, 2)]
 
 
 def test_taps_leave_a_session_without_crc_sink_alone(monkeypatch):
@@ -359,7 +372,8 @@ def test_a_recorder_that_cannot_start_never_stops_the_run(monkeypatch):
     with hook.taps(tap):
         res = engine_mod.Engine(FakeBackend()).run_step(walk("w"))
         engine_mod.Engine(FakeBackend()).run_step(walk("w2"))  # not retried
-    assert res.status == "verified" and tap.failed == "RuntimeError: no disk"
+    assert res.status == "verified"
+    assert tap.failed == "RuntimeError: no disk"
     assert len(msgs) == 1
     tap.finish(None)
 
@@ -377,7 +391,8 @@ def test_recorder_exceptions_in_step_hooks_are_recorded(tmp_path, monkeypatch):
     tap = hook.Tap(lambda b: rec)
     with hook.taps(tap):
         res = engine_mod.Engine(FakeBackend()).run_step(walk("w"))
-    assert res.status == "verified" and "boom" in rec.errors[0]
+    assert res.status == "verified"
+    assert "boom" in rec.errors[0]
     tap.finish(None)
 
 
@@ -415,14 +430,20 @@ def test_readers_for_a_backend(monkeypatch):
         power_topups = 2
 
     r = hook.readers_for(Backend())
-    assert r.tick() == 77 and r.inventory() == {"a": 1} and r.deviations() == 2
-    assert r.echo() == [(1, 1, "x", None)] and r.research() == {"researched": []}
+    assert r.tick() == 77
+    assert r.inventory() == {"a": 1}
+    assert r.deviations() == 2
+    assert r.echo() == [(1, 1, "x", None)]
+    assert r.research() == {"researched": []}
     assert r.research_age_s() is None
-    assert r.is_built("stone-furnace") and not r.is_built("tree-01")
+    assert r.is_built("stone-furnace")
+    assert not r.is_built("tree-01")
     Backend.research = None
     Session.client = None
     r = hook.readers_for(Backend())
-    assert r.research() is None and r.echo() == [] and r.research_age_s() is None
+    assert r.research() is None
+    assert r.echo() == []
+    assert r.research_age_s() is None
 
 
 @pytest.mark.parametrize("kind", ["compiler", "scripted", "perturbed"])
@@ -438,4 +459,5 @@ def test_tap_observer_without_backend_records_nothing_and_never_raises():
     obs.on_step_start(walk("w1", x=1))
     obs.on_step_end(walk("w1", x=1), None)
     obs.on_tick(3, 4)
-    assert tap.recorder is None and tap._early == [(3, 4)]
+    assert tap.recorder is None
+    assert tap._early == [(3, 4)]

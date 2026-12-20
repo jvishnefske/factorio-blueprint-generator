@@ -66,18 +66,25 @@ def test_macro_plans_are_recorded_with_their_macro_vectors(fake_game, kind):
     tmp = fake_game
     args = args_for(tmp, kind)
     result = collect.run_macro(args, lambda m: None)
-    assert result["recorded"] and result["recorder_failed"] is None
+    assert result["recorded"]
+    assert result["recorder_failed"] is None
     assert result["ok"] or kind == "perturbed"  # an edited plan may fail: that is data
     t = fmt.Trace.open(tmp / "trace")
-    assert t.plan_kind == kind and t.seed == 424242 and t.header["role"] == "feasibility"
-    assert t.macro is not None and t.macro["features"].shape[1] == 172
+    assert t.plan_kind == kind
+    assert t.seed == 424242
+    assert t.header["role"] == "feasibility"
+    assert t.macro is not None
+    assert t.macro["features"].shape[1] == 172
     n_macro = len(t.macro["action"])
-    assert n_macro >= 5 and t.macro["ok"].sum() >= 1
-    assert t.steps and all(s["macro"] is not None for s in t.steps)
+    assert n_macro >= 5
+    assert t.macro["ok"].sum() >= 1
+    assert t.steps
+    assert all(s["macro"] is not None for s in t.steps)
     assert {s["macro"]["index"] for s in t.steps} <= set(range(n_macro))
     assert t.header["plan"]["macro_actions"]
     assert (kind == "perturbed") == bool(t.header["plan"]["perturbation"])
-    assert t.final["kind"] == kind and "macro_trace" in t.final
+    assert t.final["kind"] == kind
+    assert "macro_trace" in t.final
     assert t.header["plan"]["through"] == "goal"
     assert bool(t.milestones) == bool(result["ok"])  # the goal tick is the milestone
     assert fmt.validate(tmp / "trace") == []
@@ -91,7 +98,8 @@ def test_macro_failure_still_leaves_a_trace(fake_game, monkeypatch):
 
     monkeypatch.setattr(episode, "run_episode", boom)
     result = collect.run_macro(args_for(fake_game, "scripted"), lambda m: None)
-    assert result["ok"] is False and "the world ended" in result["failure"]
+    assert result["ok"] is False
+    assert "the world ended" in result["failure"]
 
 
 _REAL_ENGINE = __import__("live.engine", fromlist=["Engine"]).Engine
@@ -147,16 +155,21 @@ def test_compiler_run_is_recorded_around_lan_main(fake_game, monkeypatch):
     monkeypatch.setattr(lan, "main", fake_main)
     monkeypatch.setattr(collect, "readers_for", lambda backend: sim_readers_const())
     result = collect.run_compiler(args_for(fake_game, "compiler", through="M1"), lambda m: None)
-    assert result["ok"] and result["goal_time_s"] == pytest.approx(200 / 60) and result["recorded"]
+    assert result["ok"]
+    assert result["goal_time_s"] == pytest.approx(200 / 60)
+    assert result["recorded"]
     assert seen["argv"][seen["argv"].index("--through") + 1] == "M1"
-    assert "--fresh" in seen["argv"] and seen["argv"][0] == "run"
+    assert "--fresh" in seen["argv"]
+    assert seen["argv"][0] == "run"
     t = fmt.Trace.open(fake_game / "trace")
-    assert t.header["plan"]["n_steps"] == 2 and t.header["plan"]["kind"] == "compiler"
+    assert t.header["plan"]["n_steps"] == 2
+    assert t.header["plan"]["kind"] == "compiler"
     assert [s["step"] for s in t.steps] == ["s0", "s1"]
     assert t.milestones == {"M1": 200}
     assert t.ticks["crc_tick"].tolist() == [7]  # the CRC arrived before the recorder existed
     assert t.header.get("crc_supported", True)
-    assert "steps" not in t.final["report"] and "workdir" not in t.final["report"]
+    assert "steps" not in t.final["report"]
+    assert "workdir" not in t.final["report"]
     assert fmt.validate(fake_game / "trace") == []
 
 
@@ -172,11 +185,13 @@ def sim_readers_const() -> record.Readers:
 def test_header_and_helpers(tmp_path, monkeypatch):
     args = args_for(tmp_path, "compiler", role="heldout", epoch=2)
     h = collect.make_header(args, {"id": "p", "kind": "compiler"}, True, None, False)
-    assert (
-        h["pristine"] is True and h["speed"] == 1.0 and h["role"] == "heldout" and h["epoch"] == 2
-    )
+    assert h["pristine"] is True
+    assert h["speed"] == 1.0
+    assert h["role"] == "heldout"
+    assert h["epoch"] == 2
     assert h["recorder"]["capabilities"]["crc"] is False
-    assert h["code"]["base"] == "test" and h["game"]["version"] == "2.0.77"
+    assert h["code"]["base"] == "test"
+    assert h["game"]["version"] == "2.0.77"
     info = collect.code_info()
     assert set(info) == {"git_sha", "dirty"}
     assert collect.count_factorio() >= 0
@@ -223,7 +238,10 @@ def test_main_writes_result_and_exit_codes(fake_game, monkeypatch):
     monkeypatch.setattr(collect, "run_macro", fake_macro)
     assert collect.main(base) == 0
     res = json.loads((fake_game / "j" / "result.json").read_text())
-    assert res["ok"] and res["trace_id"] == "x" and res["bytes"] > 0 and res["validation"] == []
+    assert res["ok"]
+    assert res["trace_id"] == "x"
+    assert res["bytes"] > 0
+    assert res["validation"] == []
 
     monkeypatch.setattr(collect, "run_macro", lambda a, log: {"ok": False, "recorded": False})
     assert collect.main([*base[:-4], "--port", "3", "--oracle-port", "4"]) == 1
@@ -269,5 +287,6 @@ def test_main_dispatches_compiler(fake_game, monkeypatch):
             "2",
         ]
     )
-    assert called == ["compiler"] and rc == 1
+    assert called == ["compiler"]
+    assert rc == 1
     assert not hook.Tap(lambda b: None).crc_supported

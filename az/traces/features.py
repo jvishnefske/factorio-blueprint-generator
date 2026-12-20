@@ -178,25 +178,8 @@ def _body(e: dict) -> tuple[float, float]:
     return w / 2.0, h / 2.0
 
 
-def pole_groups(entities: list[dict]) -> list[PoleGroup]:
-    """Electric pole groups of a snapshot's entity list.
-
-    Two poles are wired iff their distance is at most the smaller of their wire reaches; groups
-    are the connected components. A group is *powered* when a steam engine's body overlaps the
-    supply area of one of its poles (an engine is the only generator in the early game); it
-    *touches the plant* when an engine, boiler or offshore pump does. Consumers are the labs,
-    assemblers, inserters and electric drills overlapping any supply area of the group (a
-    consumer under two groups counts for both). Pure and deterministic; O(poles x entities)."""
-    idx = [i for i, e in enumerate(entities) if e.get("name") in POLES]
-    n = len(idx)
-    if n == 0:
-        return []
-    px = np.array([float(entities[i]["x"]) for i in idx])
-    py = np.array([float(entities[i]["y"]) for i in idx])
-    reach = np.array([POLES[entities[i]["name"]][0] for i in idx])
-    half = np.array([POLES[entities[i]["name"]][1] for i in idx])
-    dist = np.hypot(px[:, None] - px[None, :], py[:, None] - py[None, :])
-    link = dist <= np.minimum(reach[:, None], reach[None, :]) + 1e-9
+def _connected_components(link: np.ndarray) -> tuple[np.ndarray, int]:
+    n = link.shape[0]
     comp = -np.ones(n, dtype=np.int64)
     n_comp = 0
     for s in range(n):
@@ -210,6 +193,33 @@ def pole_groups(entities: list[dict]) -> list[PoleGroup]:
                 comp[b] = n_comp
                 stack.append(int(b))
         n_comp += 1
+    return comp, n_comp
+
+
+def _mark_group_entity(
+    name: str | None,
+    entity_idx: int,
+    group_idx: int,
+    powered: list[bool],
+    plant: list[bool],
+    cons: list[set[int]],
+) -> None:
+    if name in GENERATORS:
+        powered[group_idx] = True
+    if name in PLANT:
+        plant[group_idx] = True
+    if name in CONSUMERS:
+        cons[group_idx].add(entity_idx)
+
+
+def _assign_entities_to_groups(
+    entities: list[dict],
+    px: np.ndarray,
+    py: np.ndarray,
+    half: np.ndarray,
+    comp: np.ndarray,
+    n_comp: int,
+) -> tuple[list[bool], list[bool], list[set[int]]]:
     powered = [False] * n_comp
     plant = [False] * n_comp
     cons: list[set[int]] = [set() for _ in range(n_comp)]
@@ -222,17 +232,40 @@ def pole_groups(entities: list[dict]) -> list[PoleGroup]:
             np.abs(py - float(e["y"])) < half + hh
         )
         for c in {int(comp[p]) for p in np.flatnonzero(covered)}:
-            if name in GENERATORS:
-                powered[c] = True
-            if name in PLANT:
-                plant[c] = True
-            if name in CONSUMERS:
-                cons[c].add(j)
-    out = []
-    for c in range(n_comp):
-        members = tuple(idx[p] for p in np.flatnonzero(comp == c))
-        out.append(PoleGroup(members, powered[c], plant[c], len(cons[c]), frozenset(cons[c])))
-    return out
+            _mark_group_entity(name, j, c, powered, plant, cons)
+    return powered, plant, cons
+
+
+def pole_groups(entities: list[dict]) -> list[PoleGroup]:
+    """Electric pole groups of a snapshot's entity list.
+
+    Two poles are wired iff their distance is at most the smaller of their wire reaches; groups
+    are the connected components. A group is *powered* when a steam engine's body overlaps the
+    supply area of one of its poles (an engine is the only generator in the early game); it
+    *touches the plant* when an engine, boiler or offshore pump does. Consumers are the labs,
+    assemblers, inserters and electric drills overlapping any supply area of the group (a
+    consumer under two groups counts for both). Pure and deterministic; O(poles x entities)."""
+    idx = [i for i, e in enumerate(entities) if e.get("name") in POLES]
+    if not idx:
+        return []
+    px = np.array([float(entities[i]["x"]) for i in idx])
+    py = np.array([float(entities[i]["y"]) for i in idx])
+    reach = np.array([POLES[entities[i]["name"]][0] for i in idx])
+    half = np.array([POLES[entities[i]["name"]][1] for i in idx])
+    dist = np.hypot(px[:, None] - px[None, :], py[:, None] - py[None, :])
+    link = dist <= np.minimum(reach[:, None], reach[None, :]) + 1e-9
+    comp, n_comp = _connected_components(link)
+    powered, plant, cons = _assign_entities_to_groups(entities, px, py, half, comp, n_comp)
+    return [
+        PoleGroup(
+            tuple(idx[p] for p in np.flatnonzero(comp == c)),
+            powered[c],
+            plant[c],
+            len(cons[c]),
+            frozenset(cons[c]),
+        )
+        for c in range(n_comp)
+    ]
 
 
 def power_summary(entities: list[dict]) -> dict[str, float]:
@@ -350,19 +383,7 @@ _ENT_SET = frozenset(ENTITY_VOCAB)
 _NAT_SET = frozenset(NATURAL_VOCAB)
 
 
-def raw_counts_row(snap: dict, out: np.ndarray | None = None) -> np.ndarray:
-    """The raw-counts-v1 vector of one raw snapshot dict (missing/null fields count as zero)."""
-    v = np.zeros(len(RAW_NAMES), dtype=np.float32) if out is None else out
-    col = _RAW_COL
-    v[col["game_seconds"]] = _num(snap.get("tick")) / 60.0
-    pos = snap.get("pos") or (0.0, 0.0)
-    px, py = _num(pos[0]), _num(pos[1])
-    v[col["pos_x"]], v[col["pos_y"]] = px, py
-    cur = snap.get("cursor")
-    if cur:
-        v[col["cursor:held"]] = 1.0
-        v[col["cursor:count"]] = _lg(cur[1]) if len(cur) > 1 else 0.0
-    inv = snap.get("inventory") or {}
+def _fill_inventory(v: np.ndarray, col: dict[str, int], inv: dict) -> None:
     other = 0.0
     for name, n in inv.items():
         if name in _ITEM_SET:
@@ -371,10 +392,11 @@ def raw_counts_row(snap: dict, out: np.ndarray | None = None) -> np.ndarray:
             other += _num(n)
     v[col["inv:other"]] = _lg(other)
     v[col["inv:distinct"]] = sum(1 for n in inv.values() if _num(n) > 0)
-    ents = snap.get("entities") or []
-    with_fuel = without = 0
+
+
+def _fill_entities(v: np.ndarray, col: dict[str, int], ents: list[dict]) -> None:
+    with_fuel = without = n_other = 0
     coal = plates = ore = recipes = 0.0
-    n_other = 0
     for e in ents:
         name = e.get("name")
         if name in _ENT_SET:
@@ -383,10 +405,9 @@ def raw_counts_row(snap: dict, out: np.ndarray | None = None) -> np.ndarray:
             n_other += 1
         fuel = e.get("fuel")
         if isinstance(fuel, dict):
-            if _sum_items(fuel) > 0:
-                with_fuel += 1
-            else:
-                without += 1
+            has_fuel = _sum_items(fuel) > 0
+            with_fuel += int(has_fuel)
+            without += int(not has_fuel)
             coal += _num(fuel.get("coal"))
         contents = e.get("contents")
         if isinstance(contents, dict):
@@ -402,6 +423,9 @@ def raw_counts_row(snap: dict, out: np.ndarray | None = None) -> np.ndarray:
     v[col["machines:plates_inside"]] = _lg(plates)
     v[col["machines:ore_inside"]] = _lg(ore)
     v[col["machines:with_recipe"]] = recipes
+
+
+def _fill_power(v: np.ndarray, col: dict[str, int], ents: list[dict]) -> None:
     ps = power_summary(ents)
     v[col["power:poles"]] = ps["poles"]
     v[col["power:groups"]] = ps["groups"]
@@ -412,12 +436,17 @@ def raw_counts_row(snap: dict, out: np.ndarray | None = None) -> np.ndarray:
     v[col["power:consumers_in_reach"]] = ps["consumers"]
     v[col["power:consumers_powered"]] = ps["powered_consumers"]
     v[col["power:consumers_all"]] = ps["consumers_all"]
-    res = snap.get("research") or {}
+
+
+def _fill_research(v: np.ndarray, col: dict[str, int], res: dict) -> None:
     v[col["research:n_researched"]] = len(res.get("researched") or [])
     v[col["research:active"]] = 1.0 if res.get("current") else 0.0
     v[col["research:queue_len"]] = len(res.get("queue") or [])
     v[col["research:progress"]] = _num(res.get("progress"))
     v[col["research:age_s"]] = _num(res.get("age_s"))
+
+
+def _fill_environment(v: np.ndarray, col: dict[str, int], snap: dict, px: float, py: float) -> None:
     nat_other = 0.0
     for name, n in (snap.get("natural") or {}).items():
         if name in _NAT_SET:
@@ -430,12 +459,32 @@ def raw_counts_row(snap: dict, out: np.ndarray | None = None) -> np.ndarray:
             v[col[f"resource:{name}"]] = _lg(n)
     tiles = snap.get("resource_tiles") or []
     v[col["resource:tiles_listed"]] = len(tiles)
-    near = {r: FAR for r in RESOURCE_VOCAB[:4]}
+    near = dict.fromkeys(RESOURCE_VOCAB[:4], FAR)
     for t in tiles:
         if t[0] in near:
             near[t[0]] = min(near[t[0]], math.hypot(_num(t[1]) - px, _num(t[2]) - py))
     for r, d in near.items():
         v[col[f"nearest:{r}"]] = d
+
+
+def raw_counts_row(snap: dict, out: np.ndarray | None = None) -> np.ndarray:
+    """The raw-counts-v1 vector of one raw snapshot dict (missing/null fields count as zero)."""
+    v = np.zeros(len(RAW_NAMES), dtype=np.float32) if out is None else out
+    col = _RAW_COL
+    v[col["game_seconds"]] = _num(snap.get("tick")) / 60.0
+    pos = snap.get("pos") or (0.0, 0.0)
+    px, py = _num(pos[0]), _num(pos[1])
+    v[col["pos_x"]], v[col["pos_y"]] = px, py
+    cur = snap.get("cursor")
+    if cur:
+        v[col["cursor:held"]] = 1.0
+        v[col["cursor:count"]] = _lg(cur[1]) if len(cur) > 1 else 0.0
+    _fill_inventory(v, col, snap.get("inventory") or {})
+    ents = snap.get("entities") or []
+    _fill_entities(v, col, ents)
+    _fill_power(v, col, ents)
+    _fill_research(v, col, snap.get("research") or {})
+    _fill_environment(v, col, snap, px, py)
     return v
 
 

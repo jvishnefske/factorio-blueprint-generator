@@ -33,8 +33,8 @@ def lan_root():
     return Path(root)
 
 
-def test_recording_a_real_prefix(lan_root, tmp_path_factory):
-    work = tmp_path_factory.mktemp("az-traces-game")
+def test_recording_a_real_prefix(lan_root, tmp_path):
+    work = tmp_path
     trace_dir = work / "trace"
 
     def make_recorder(backend):
@@ -69,9 +69,12 @@ def test_recording_a_real_prefix(lan_root, tmp_path_factory):
     assert audit["pristine"] is True
     assert fmt.validate(trace_dir) == []
     t = fmt.Trace.open(trace_dir)
-    assert t.steps and t.snapshots and len(t.snapshots) >= len(t.steps)
+    assert t.steps
+    assert t.snapshots
+    assert len(t.snapshots) >= len(t.steps)
     assert any(k["inventory"] for k in t.snapshots[1:])
     assert len(t.ticks["pos_tick"]) > 50
     if tap.crc_supported:
         assert len(t.ticks["crc_tick"]) > 600
-    assert t.final["recorder_error_count"] < 5 and macro.N_ACTIONS == 108
+    assert t.final["recorder_error_count"] < 5
+    assert macro.N_ACTIONS == 108
