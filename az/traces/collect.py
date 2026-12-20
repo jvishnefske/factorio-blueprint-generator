@@ -6,7 +6,8 @@
     python -m az.traces.collect --kind perturbed --perturb-seed N ...
 
 Pristine always (no console command ever reaches the server; the audit is in the final report).
-The bot's own code runs unchanged under the taps of az/traces/hook.py. A trace is written even
+The bot's own code runs unchanged: the LAN compiler run reports to a TapObserver, the macro
+episode runs under the taps of az/traces/hook.py. A trace is written even
 when the episode fails: a seed the bot cannot play is data. The exit code is 0 whenever a trace
 was written, and ``result.json`` (what the pool reads) says whether the episode itself succeeded.
 """
@@ -24,7 +25,7 @@ from pathlib import Path
 
 from az.traces import format as fmt
 from az.traces import plans
-from az.traces.hook import Tap, readers_for, taps
+from az.traces.hook import Tap, TapObserver, readers_for, taps
 from az.traces.record import UNAVAILABLE, Recorder, RecorderConfig, host_load
 from factorio_bot.safepath import SCRATCH_ROOT, confined
 
@@ -139,8 +140,7 @@ def run_compiler(args, log) -> dict:
     ]
     code = 1
     try:
-        with taps(tap):
-            code = lan.main(argv)
+        code = lan.main(argv, observer=TapObserver(tap))
     finally:
         report = {}
         rp = workdir / "report.json"

@@ -428,3 +428,14 @@ def test_readers_for_a_backend(monkeypatch):
 @pytest.mark.parametrize("kind", ["compiler", "scripted", "perturbed"])
 def test_plan_kinds_are_known(kind):
     assert kind in fmt.PLAN_KINDS
+
+
+def test_tap_observer_without_backend_records_nothing_and_never_raises():
+    tap = hook.Tap(lambda b: pytest.fail("no backend, no recorder"))
+    obs = hook.TapObserver(tap)
+    assert tap.crc_supported
+    obs.on_session_event("server_started", {"pid": 1})  # ignored
+    obs.on_step_start(walk("w1", x=1))
+    obs.on_step_end(walk("w1", x=1), None)
+    obs.on_tick(3, 4)
+    assert tap.recorder is None and tap._early == [(3, 4)]
