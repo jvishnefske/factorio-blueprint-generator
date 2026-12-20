@@ -136,8 +136,40 @@ def clamp_into(point: tuple[float, float], cell: tuple[int, int]) -> tuple[float
     )
 
 
+def _is_enclosed_pocket(
+    start: tuple[int, int],
+    target: tuple[int, int],
+    blocked: set[tuple[int, int]],
+    cap: int = 256,
+) -> tuple[bool, set[tuple[int, int]]]:
+    """Bounded 4-connected BFS from `start`.
+
+    Returns ``(False, seen)`` if `target` is reached or `seen` hits `cap` (open space),
+    or ``(True, seen)`` if the whole connected component is smaller than `cap` and does
+    not contain `target` (an enclosed pocket such as seed 555555's 2-cell tree ring).
+    """
+    from collections import deque
+
+    seen = {start}
+    q = deque([start])
+    while q and len(seen) < cap:
+        cx, cy = q.popleft()
+        if (cx, cy) == target:
+            return False, seen
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            nb = (cx + dx, cy + dy)
+            if nb not in seen and nb not in blocked:
+                seen.add(nb)
+                q.append(nb)
+    return len(seen) < cap and target not in seen, seen
+
+
 def nearest_free(
-    point: tuple[float, float], blocked: set[tuple[int, int]], radius: int = 6
+    point: tuple[float, float],
+    blocked: set[tuple[int, int]],
+    radius: int = 6,
+    *,
+    reachable_from: tuple[int, int] | None = None,
 ) -> tuple[float, float] | None:
     """Where to stand instead of `point` when its cell is blocked.
 
@@ -145,11 +177,15 @@ def nearest_free(
     inside it, not by cell index: the first version picked a cell whose
     center was 1.52 tiles from a target with a 1.5 tolerance while the cell
     on the other side offered 0.4.
+
+    When `reachable_from` is given, enclosed pockets that A* cannot reach
+    (seed 555555 m1-0011: a 2-cell tree pocket 1.21 tiles from the target
+    while an open cell 1.39 away was reachable) are skipped.
     """
     cell = (math.floor(point[0]), math.floor(point[1]))
     if cell not in blocked:
         return point
-    best, best_d = None, None
+    cands: list[tuple[float, tuple[int, int], tuple[float, float]]] = []
     for dx in range(-radius, radius + 1):
         for dy in range(-radius, radius + 1):
             cand = (cell[0] + dx, cell[1] + dy)
@@ -157,9 +193,30 @@ def nearest_free(
                 continue
             spot = clamp_into(point, cand)
             d = (spot[0] - point[0]) ** 2 + (spot[1] - point[1]) ** 2
-            if best_d is None or d < best_d:
-                best, best_d = spot, d
-    return best
+            cands.append((d, cand, spot))
+    if not cands:
+        return None
+    cands.sort(key=lambda item: item[0])
+    if reachable_from is None:
+        return cands[0][2]
+    from live.nav import astar
+
+    dead: set[tuple[int, int]] = set()
+    open_checked = False
+    for _d, cand, spot in cands:
+        if cand in dead:
+            continue
+        enclosed, seen = _is_enclosed_pocket(cand, reachable_from, blocked)
+        if enclosed:
+            dead |= seen
+            continue
+        if reachable_from in seen:
+            return spot
+        if not open_checked:
+            open_checked = True
+            if astar(reachable_from, cand, blocked, limit=25_000) is not None:
+                return spot
+    return cands[0][2]
 
 
 def walk_window(
@@ -230,10 +287,11 @@ class LiveNav:
             blocked = self.grid(here, (x, y))
             # The character stands in a cell an obstacle's box clips; A*
             # needs its own cell free.
-            blocked.discard((math.floor(here[0]), math.floor(here[1])))
+            start_cell = (math.floor(here[0]), math.floor(here[1]))
+            blocked.discard(start_cell)
             gx, gy = x, y
             if (math.floor(x), math.floor(y)) in blocked:
-                free = nearest_free((x, y), blocked)
+                free = nearest_free((x, y), blocked, reachable_from=start_cell)
                 if free is not None:
                     gx, gy = free
                     self.log(f"[nav] ({x:.1f}, {y:.1f}) is blocked; aiming at ({gx:.2f}, {gy:.2f})")
