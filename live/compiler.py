@@ -1431,7 +1431,12 @@ class Compiler:
             # Not "top up to count" but "fetch count": the projection is never
             # trusted for plates, because the take is verified at runtime and
             # a spare plate in the pocket costs nothing.
-            self.obtain(item, count, timeout=1800.0)
+            # Two hours, not half of one: the mall draws iron through circuits
+            # until its own stocks are full (sim, LP plan m9-13202-wait: a
+            # refill of ~1200 circuits kept the chest at iron-plate=0 for over
+            # 1800 s, then iron came back on its own within 600 s). A take that
+            # is verified at runtime should outwait a refill, not abort on one.
+            self.obtain(item, count, timeout=7200.0)
             return
         short = count - self.stock.get(item, 0)
         if short <= 0:
