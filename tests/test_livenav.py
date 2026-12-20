@@ -258,3 +258,37 @@ def test_goto_frees_the_cell_the_character_stands_in():
     nav, mover, _ = make_nav(entities=[Ent("tree-01", "Tree", 0.6, 0.6, ptr=1)])
     nav.goto(8.5, 0.5)
     assert (0, 0) not in mover.calls[0][3]
+
+
+def test_nearest_free_skips_unreachable_enclosed_pocket():
+    """Seed 555555 m1-0011: a 2-cell tree pocket 1.21 tiles from target was chosen over
+    a reachable open cell 1.39 away, causing A* to return None and walk straight into trees."""
+    # Goal at (10.5, 10.5) blocked; (10, 11) is free but completely boxed in by trees;
+    # (10, 8) is free and reachable from (0, 0).
+    blocked = {
+        (10, 10),
+        (10, 9),
+        (9, 10),
+        (11, 10),
+        (9, 11),
+        (11, 11),
+        (9, 12),
+        (10, 12),
+        (11, 12),
+    }
+    # Without reachability check, the enclosed pocket (10, 11) is geometrically closer:
+    blind = livenav.nearest_free((10.5, 10.5), blocked)
+    assert blind is not None
+    assert (math.floor(blind[0]), math.floor(blind[1])) == (10, 11)
+    # With reachable_from=(0, 0), the enclosed pocket is skipped in favour of a reachable cell:
+    reach = livenav.nearest_free((10.5, 10.5), blocked, reachable_from=(0, 0))
+    assert reach is not None
+    assert (math.floor(reach[0]), math.floor(reach[1])) != (10, 11)
+
+
+def test_nearest_free_falls_back_when_no_candidate_is_reachable():
+    # Start (0, 0) completely boxed in; nearest_free still returns the closest free cell.
+    blocked = {(10, 10), (1, 0), (-1, 0), (0, 1), (0, -1)}
+    spot = livenav.nearest_free((10.5, 10.5), blocked, reachable_from=(0, 0))
+    assert spot is not None
+    assert math.hypot(spot[0] - 10.5, spot[1] - 10.5) < 1.5

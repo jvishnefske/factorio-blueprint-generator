@@ -915,3 +915,46 @@ def test_a_failed_walk_back_does_not_fail_the_step(backend, world):
 def test_the_note_counts_fuel_and_coal(backend):
     backend.power_topups, backend.coal_mined = 3, 40
     assert "3 fuel top-ups, 40 coal mined" in backend.deviation_note()
+
+
+def test_walk_chops_a_tree_blocking_the_goal_and_retries(backend, world):
+    """Seed 9812002 m3-0100: a tree at (48.81, 27.19) blocked all 4 cells around (49.01, 27.04),
+    leaving the nearest free spot 1.29 away (> tol 1.0). Chopping it lets the walk finish."""
+    tree(world, 48.81, 27.19)
+
+    def blocked_goto(x, y, tol=1.0):
+        # While the tree is standing, stop at the nearest free spot 1.29 tiles away.
+        if any(e.cls == "Tree" and abs(e.x - 48.81) < 0.2 for e in world.entities):
+            world.pos = (49.30, 28.30)
+        else:
+            world.pos = (x, y)
+
+        class R:
+            ticks = 12
+
+        return R()
+
+    world.goto = blocked_goto
+    backend.do_walk(step("walk", x=49.01, y=27.04, tol=1.0))
+    assert math.hypot(world.pos[0] - 49.01, world.pos[1] - 27.04) <= 1.0
+    assert not any(e.cls == "Tree" and abs(e.x - 48.81) < 0.2 for e in world.entities)
+
+
+def test_walk_chops_a_tree_directly_ahead_when_stopped_short(backend, world):
+    tree(world, 1.5, 0.0)
+
+    def stuck_goto(x, y, tol=1.0):
+        if any(e.cls == "Tree" and abs(e.x - 1.5) < 0.2 for e in world.entities):
+            world.pos = (0.0, 0.0)
+        else:
+            world.pos = (x, y)
+
+        class R:
+            ticks = 10
+
+        return R()
+
+    world.goto = stuck_goto
+    backend.do_walk(step("walk", x=20.0, y=0.0, tol=1.0))
+    assert world.pos == (20.0, 0.0)
+    assert not any(e.cls == "Tree" and abs(e.x - 1.5) < 0.2 for e in world.entities)
