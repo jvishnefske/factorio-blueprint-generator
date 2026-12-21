@@ -48,8 +48,19 @@ def _is_walk(step: Step) -> bool:
     return step.kind == "walk" and "x" in step.params and "y" in step.params
 
 
+def _is_underground(step: Step) -> bool:
+    return step.kind == "place" and str(step.params.get("entity", "")).endswith("underground-belt")
+
+
 def _in_layer(step: Step) -> bool:
-    return not step.require and (step.kind == "place" or _is_walk(step))
+    """Walks and independent places; an underground belt is not independent.
+
+    The game makes the first half of a pair the entrance and the second the exit, so
+    the compiled order of its halves is part of the design and stays out of any layer.
+    """
+    return (
+        not step.require and not _is_underground(step) and (step.kind == "place" or _is_walk(step))
+    )
 
 
 def find_layers(steps: list[Step]) -> list[Layer]:

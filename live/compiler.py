@@ -42,9 +42,8 @@ from dataclasses import dataclass, field
 from factorio_bot import gamedata, layout, lp, solver, techstate
 from factorio_bot.blueprint import Entity, assemble, encode
 from factorio_bot.gamedata import GameData
-from live import beltnet, beltroute
+from live import beltnet, beltroute, routeopt
 from live import mission as m
-from live import routeopt
 from live.goals import goal_order
 from live.simworld import (
     FACING,

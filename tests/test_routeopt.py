@@ -76,6 +76,17 @@ def test_find_layers_splits_on_other_kinds_requires_and_milestones():
     assert [(layer.start, layer.stop) for layer in layers] == [(0, 2), (5, 7)]
 
 
+def test_underground_belt_halves_are_never_reordered():
+    def ug(i: int, x: float) -> Step:
+        step = _place(i, x, 0.0)
+        step.params["entity"] = "underground-belt"
+        return step
+
+    steps = [_place(1, 0, 0), _place(2, 1, 0), ug(3, 9), ug(4, 2), _place(5, 3, 0), _place(6, 4, 0)]
+    layers = ro.find_layers(steps)
+    assert [(layer.start, layer.stop) for layer in layers] == [(0, 2), (4, 6)]
+
+
 def test_belt_line_needs_far_fewer_walks_and_keeps_every_placement_in_reach():
     steps = _belt_line()
     plan = ro.plan_layer(steps, (-20.0, 0.0), _stand_off, _free, _reachable)
