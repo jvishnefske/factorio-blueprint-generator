@@ -969,3 +969,28 @@ Wired into `live/speedrun.py` (`write_report`) and `live/lan.py` (`report.json` 
 | M3 | 44 | 2960.6 | 12 | 29 (65.9%) | 20 |
 | M5 | 948 | 22856.6 | 482 | 793 (83.6%) | 168 |
 | **total** | **1008** | **26617.5** | **496** | **827 (82.0%)** | **190** |
+
+## C10 step 2: route-aware reordering of build layers (`live/routeopt.py`, 2026-12-20)
+
+The compiler stands `3 + size/2` tiles from each placement and re-walks whenever the next
+target is closer, so a belt laid along the character's heading cost one walk per tile.
+`live/routeopt.py` post-processes the compiled mission: each *dependency layer* (a maximal run
+of `walk`/`place` steps of one milestone, none with a `require`) holds independent
+placements, so its walks are dropped and re-planned: greedy stand points that cover the most
+remaining placements within reach (never on a site of the layer, standable, not walled in),
+the layer's final position kept so later steps' reach assumptions hold, and a layer rewritten
+only when the route is shorter or has fewer walks at <=10% (+2 tiles) more distance.
+`Config.route_opt` (default on) switches it; the planned compiler's reference compile (the MILP
+catalogue) runs with it off. Result recorded in `mission.meta["route_opt"]`.
+
+Same offline compile (`python -m live.speedrun compile --through M5`, seed 424242, nauvis-like
+sim map; note the step-1 baseline above came from a different map read), before -> after:
+
+| metric | before | after |
+|---|---:|---:|
+| steps | 3235 | 2767 |
+| walks | 1093 | 625 |
+| distance (tiles) | 10807.8 | 9861.4 |
+| short walks (<3t) | 552 | 134 |
+| revisits (<=4t / last 12) | 900 (82.3%) | 451 (72.2%) |
+| round trips (>=20t) | 105 | 85 |

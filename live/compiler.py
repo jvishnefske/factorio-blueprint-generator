@@ -43,6 +43,7 @@ from factorio_bot import gamedata, layout, lp, solver, techstate
 from factorio_bot.blueprint import Entity, assemble, encode
 from factorio_bot.gamedata import GameData
 from live import mission as m
+from live import routeopt
 from live.goals import goal_order
 from live.simworld import (
     FACING,
@@ -389,6 +390,8 @@ class Config:
     hand_craft_limit: float | None = 25.0
     #: Assembling machines the cell may grow to (built four to a pole).
     cell_machines: int = 8
+    #: Route-aware reordering of build layers (live/routeopt.py, campaign C10 step 2).
+    route_opt: bool = True
 
 
 #: Researched with hand-made science at the end of M3 (what M5 needs first).
@@ -3080,6 +3083,25 @@ class Compiler:
 
     # -- the whole run ------------------------------------------------------
 
+    def optimize_routes(self) -> dict:
+        """Re-plan the walks of every build layer (see :mod:`live.routeopt`)."""
+        if not self.cfg.route_opt:
+            return {"enabled": False}
+
+        def stand_off(step: m.Step) -> float:
+            w, h = self.gd.entity_size(step.params["entity"], step.params.get("direction", 0))
+            return 3.0 + max(w, h) / 2
+
+        draft = m.Mission(name="route-opt", steps=self.steps)
+        stats = routeopt.reorder_mission(
+            draft,
+            stand_off,
+            self.can_stand,
+            lambda spot, origin: not walled_in(self.walk_blocked, spot, origin),
+        )
+        self.steps = draft.steps
+        return {"enabled": True, **stats}
+
     def compile(self, through: str = "M10") -> m.Mission:
         """Compile the run up to and including `through` ("M1".."M10").
 
@@ -3119,10 +3141,12 @@ class Compiler:
             elif name == "M10":
                 self.milestone_m10()
         self.filter_bus_chest()
+        route_opt = self.optimize_routes()
         mission = m.Mission(
             name=f"speedrun-{through.lower()}",
             steps=self.steps,
             meta={
+                "route_opt": route_opt,
                 "planet": self.cfg.planet,
                 "goal_techs": list(self.cfg.goal_techs),
                 "labs": self.cfg.labs,
