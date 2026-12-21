@@ -129,6 +129,10 @@ def timing(sim: dict, headless: dict) -> list[tuple]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    import tempfile
+
+    from factorio_bot.safepath import SCRATCH_ROOT, confined
+
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--sim", required=True)
     ap.add_argument("--headless", required=True)
@@ -136,7 +140,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--top", type=int, default=12, help="timing rows to show")
     args = ap.parse_args(argv)
 
-    sim, head = load_report(args.sim), load_report(args.headless)
+    sim_path = confined(args.sim, SCRATCH_ROOT, tempfile.gettempdir())
+    head_path = confined(args.headless, SCRATCH_ROOT, tempfile.gettempdir())
+    sim, head = load_report(str(sim_path)), load_report(str(head_path))
     ss, hs = steps_of(sim), steps_of(head)
     print(f"sim:      {sim['report']['counts']} game {sim.get('game_seconds', 0):.0f}s")
     print(f"headless: {head['report']['counts']} game {head.get('game_seconds', 0):.0f}s")
@@ -155,7 +161,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{sid:36s} {kind:14s} {a:9.1f} {b:9.1f}")
 
     if args.journal:
-        gui = load_journal(args.journal)
+        journal_path = confined(args.journal, SCRATCH_ROOT, tempfile.gettempdir())
+        gui = load_journal(str(journal_path))
         print("\n== headless vs the GUI run's journal (what was crafted / placed / consumed) ==")
         rows = diff_steps(hs, gui)
         for row in rows:

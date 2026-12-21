@@ -639,11 +639,15 @@ def _pid() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    import tempfile
+
+    from factorio_bot.safepath import SCRATCH_ROOT, confined
+
     argv = sys.argv[1:] if argv is None else argv
     if len(argv) != 1:
         print("usage: python -m live.orch.worker RUN_DIR", file=sys.stderr)
         return 2
-    run_dir = Path(argv[0])
+    run_dir = confined(argv[0], SCRATCH_ROOT, tempfile.gettempdir())
     run = json.loads((run_dir / P.RUN_JSON).read_text())
     worker = Worker(run)
     worker.install_signals()

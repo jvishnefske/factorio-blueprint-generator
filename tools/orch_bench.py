@@ -147,7 +147,12 @@ def main(argv: list[str] | None = None) -> int:
         span = f"{r['per_game_median']:.0f} ({r['per_game_min']:.0f}-{r['per_game_max']:.0f})"
         print(f"{r['map']:12} {r['parallel']:>3} {span:>30} {r['aggregate']:>10.0f}")
     if args.out:
-        Path(args.out).write_text(json.dumps({"factory": factory, "rows": rows}, indent=1))
+        import tempfile
+
+        from factorio_bot.safepath import SCRATCH_ROOT, confined
+
+        out_path = confined(args.out, SCRATCH_ROOT, tempfile.gettempdir())
+        out_path.write_text(json.dumps({"factory": factory, "rows": rows}, indent=1))
     return 0
 
 

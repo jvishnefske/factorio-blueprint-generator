@@ -80,12 +80,18 @@ def summary(job_dir: Path | str) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    import tempfile
+
+    from factorio_bot.safepath import SCRATCH_ROOT, confined
+
     argv = sys.argv[1:] if argv is None else argv
     if len(argv) != 2:
         print("usage: python -m live.orch.verify JOB_DIR_A JOB_DIR_B", file=sys.stderr)
         return 2
-    diffs = compare(argv[0], argv[1])
-    print(json.dumps({"a": summary(argv[0]), "b": summary(argv[1])}, indent=1))
+    dir_a = confined(argv[0], SCRATCH_ROOT, tempfile.gettempdir())
+    dir_b = confined(argv[1], SCRATCH_ROOT, tempfile.gettempdir())
+    diffs = compare(dir_a, dir_b)
+    print(json.dumps({"a": summary(dir_a), "b": summary(dir_b)}, indent=1))
     if not diffs:
         print("IDENTICAL")
         return 0

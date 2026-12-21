@@ -131,24 +131,42 @@ def write(
     return final, sha256_file(final / MANIFEST)
 
 
+def _confine_member(base: Path, name: str) -> Path:
+    """Resolve `name` strictly as a direct child of `base` (no traversal or symlinks out)."""
+    if not name or "/" in name or "\\" in name or name in (".", ".."):
+        raise CheckpointError(f"{base}: invalid manifest member {name!r}")
+    root = base.resolve()
+    fpath = (root / name).resolve()
+    if fpath.parent != root:
+        raise CheckpointError(f"{base}: manifest member {name!r} escapes checkpoint dir")
+    return fpath
+
+
 def load(path: Path, verify: bool = True) -> dict:
     """The manifest of the checkpoint at `path`, every file hash checked."""
-    path = Path(path)
-    mpath = path / MANIFEST
+    import tempfile
+
+    from factorio_bot.safepath import SCRATCH_ROOT, UnsafePathError, confined
+
+    try:
+        base = confined(path, SCRATCH_ROOT, tempfile.gettempdir())
+    except UnsafePathError as exc:
+        raise CheckpointError(str(exc)) from exc
+    mpath = base / MANIFEST
     if not mpath.exists():
-        raise CheckpointError(f"{path} is not a checkpoint (no {MANIFEST})")
+        raise CheckpointError(f"{base} is not a checkpoint (no {MANIFEST})")
     manifest = json.loads(mpath.read_text())
     if manifest.get("format") != FORMAT:
-        raise CheckpointError(f"{path}: format {manifest.get('format')!r}, want {FORMAT}")
+        raise CheckpointError(f"{base}: format {manifest.get('format')!r}, want {FORMAT}")
     if verify:
         for name, digest in manifest.get("files", {}).items():
-            fpath = path / name
+            fpath = _confine_member(base, name)
             if not fpath.exists():
-                raise CheckpointError(f"{path}: {name} is missing")
+                raise CheckpointError(f"{base}: {name} is missing")
             if sha256_file(fpath) != digest:
-                raise CheckpointError(f"{path}: {name} does not match its manifest hash")
-        verify_zip(path / SAVE)
-    manifest["path"] = str(path)
+                raise CheckpointError(f"{base}: {name} does not match its manifest hash")
+        verify_zip(base / SAVE)
+    manifest["path"] = str(base)
     manifest["manifest_sha256"] = sha256_file(mpath)
     return manifest
 

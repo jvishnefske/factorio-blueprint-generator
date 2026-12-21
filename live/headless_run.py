@@ -79,19 +79,27 @@ def main(argv: list[str] | None = None) -> int:
         if not args.quiet:
             print(msg, flush=True)
 
+    import tempfile
+
+    from factorio_bot.safepath import SCRATCH_ROOT, confined
+
+    mission_path = confined(args.mission, SCRATCH_ROOT, tempfile.gettempdir())
+    map_path = str(confined(args.map, SCRATCH_ROOT, tempfile.gettempdir())) if args.map else None
+    root_path = str(confined(args.root, SCRATCH_ROOT, tempfile.gettempdir())) if args.root else None
+    out_path = confined(args.out, SCRATCH_ROOT, tempfile.gettempdir())
     mission = sliced(
-        Mission.load(args.mission), args.milestones.split(",") if args.milestones else None
+        Mission.load(mission_path), args.milestones.split(",") if args.milestones else None
     )
     mission.validate()
     print(f"{mission.name}: {len(mission)} steps on the {args.backend} backend", flush=True)
     started = time.time()
     if args.backend == "sim":
-        outcome = run_sim(mission, args.map, say)
+        outcome = run_sim(mission, map_path, say)
     else:
-        outcome = run_headless(mission, args.root, say)
+        outcome = run_headless(mission, root_path, say)
     report = outcome.pop("report")
     final = outcome.pop("final")
-    Path(args.out).write_text(
+    out_path.write_text(
         json.dumps(
             {"report": report.as_dict(), "final": final.as_dict(), **outcome}, indent=1, default=str
         )

@@ -175,6 +175,27 @@ def test_load_detects_damage(tmp_path, save):
         ckpt.load(path)
 
 
+def test_load_rejects_manifest_member_traversal(tmp_path, save):
+    root = tmp_path / "cps"
+    path, _ = write(root, save, 10)
+    m = json.loads((path / ckpt.MANIFEST).read_text())
+    m["files"]["../escape.txt"] = "0" * 64
+    (path / ckpt.MANIFEST).write_text(json.dumps(m))
+    with pytest.raises(ckpt.CheckpointError, match="invalid manifest member"):
+        ckpt.load(path)
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret")
+    link = path / "link.txt"
+    link.symlink_to(outside)
+    m = json.loads((path / ckpt.MANIFEST).read_text())
+    del m["files"]["../escape.txt"]
+    m["files"]["link.txt"] = "0" * 64
+    (path / ckpt.MANIFEST).write_text(json.dumps(m))
+    with pytest.raises(ckpt.CheckpointError, match="escapes checkpoint dir"):
+        ckpt.load(path)
+
+
 def test_verify_zip(tmp_path):
     bad = tmp_path / "bad.zip"
     bad.write_bytes(b"not a zip")
