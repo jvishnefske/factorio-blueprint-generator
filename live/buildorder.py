@@ -31,6 +31,7 @@ the default compiler builds them.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections import deque
 
@@ -637,7 +638,9 @@ class PlannedCompiler(co.Compiler):
             # The MILP's clock starts here: its goal times are seconds after this
             # step (live/calibrate.lp_forecast puts them on the run's clock).
             self.plan_starts_after = self.steps[-1].id if self.steps else None
-            ref = co.Compiler(terrain=self._source_terrain, gd=self.gd, config=self.cfg)
+            # the reference compile feeds the MILP catalogue: keep its step order as compiled
+            ref_cfg = dataclasses.replace(self.cfg, route_opt=False)
+            ref = co.Compiler(terrain=self._source_terrain, gd=self.gd, config=ref_cfg)
             mark_milestones(ref)
             ref.compile(through="M10")
             period, periods, gap = self.grid
@@ -653,10 +656,12 @@ class PlannedCompiler(co.Compiler):
             )
             self.run_plan(plan, wanted[-1])
         self.filter_bus_chest()
+        route_opt = self.optimize_routes()
         mission = m.Mission(
             name=f"speedrun-{through.lower()}",
             steps=self.steps,
             meta={
+                "route_opt": route_opt,
                 "planner": "lp",
                 "planet": self.cfg.planet,
                 "milestones": wanted,
