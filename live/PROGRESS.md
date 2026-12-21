@@ -994,3 +994,15 @@ sim map; note the step-1 baseline above came from a different map read), before 
 | short walks (<3t) | 552 | 134 |
 | revisits (<=4t / last 12) | 900 (82.3%) | 451 (72.2%) |
 | round trips (>=20t) | 105 | 85 |
+
+## C12 cheap transfers (tolerance inserts) - offline part
+
+`live/cheapinsert.py` plans an insert as stack / half / drop ops that land in
+`[want, want + slack]`; `LiveBackend._cheap_insert` runs them with one
+inventory read per round. `--cheap-inserts on` (default off) enables it;
+`--half-transfer on` additionally uses ctrl+right and stays off: what
+ctrl+right does with a held stack (round-up rule, where the rest goes) has NOT
+been probed on a real game yet (the HALF.md table, S = 1,2,5,11,50,51,100).
+Steps with `exact: true` keep the old per-item path. The run report records
+`insert_steps` (presses and seconds per insert step). Not done: the live probe,
+the sim model of the rule, the M3->M5 live comparison against 53 s/insert step.
