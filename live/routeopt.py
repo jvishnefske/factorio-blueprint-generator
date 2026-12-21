@@ -49,9 +49,7 @@ def _is_walk(step: Step) -> bool:
 
 
 def _in_layer(step: Step) -> bool:
-    if step.kind == "place":
-        return not step.require
-    return _is_walk(step) and not step.require
+    return not step.require and (step.kind == "place" or _is_walk(step))
 
 
 def find_layers(steps: list[Step]) -> list[Layer]:
@@ -62,7 +60,7 @@ def find_layers(steps: list[Step]) -> list[Layer]:
         if not _in_layer(steps[i]):
             i += 1
             continue
-        j = i
+        j = i + 1
         while j < len(steps) and _in_layer(steps[j]) and steps[j].milestone == steps[i].milestone:
             j += 1
         if sum(1 for s in steps[i:j] if s.kind == "place") >= 2:
