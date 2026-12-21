@@ -695,6 +695,8 @@ def cmd_run(args) -> int:
                     + ", ".join(mission.meta["layout_gaps"])
                 )
 
+        rig.backend.cheap_inserts = args.cheap_inserts == "on"
+        rig.backend.half_transfer = args.half_transfer == "on"
         # Waits, their polls and their timeouts are game time (live/gameclock.py).
         engine = Engine(
             rig.backend,
@@ -723,6 +725,9 @@ def cmd_run(args) -> int:
                 "vision_check": checker.summary(),
                 "clock": rig.clock.describe(),
                 "waits": WAIT_LOG.summary(),
+                # shared list: rows are appended as steps run, read at write time
+                "insert_steps": rig.backend.insert_stats,
+                "cheap_inserts": args.cheap_inserts == "on",
                 **run_fields(fast, None),
                 "from_checkpoint": resumed_from,
             }
@@ -840,6 +845,18 @@ def main(argv: list[str] | None = None) -> int:
         type=float,
         default=1.0,
         help="sim with --calibrated: the game.speed of the run modelled (--fast N live)",
+    )
+    ap.add_argument(
+        "--cheap-inserts",
+        choices=("on", "off"),
+        default="off",
+        help="live: land inserts inside a tolerance with stack transfers and one read-back (C12)",
+    )
+    ap.add_argument(
+        "--half-transfer",
+        choices=("on", "off"),
+        default="off",
+        help="with --cheap-inserts: also use ctrl+right (half stack); unproven live",
     )
     ap.add_argument("--resume", action="store_true", help="skip steps a journal already verified")
     ap.add_argument("--verbose", action="store_true")
