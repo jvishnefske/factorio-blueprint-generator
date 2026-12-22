@@ -108,21 +108,60 @@ def _softmax(z: np.ndarray) -> np.ndarray:
     return e / e.sum(1, keepdims=True)
 
 
+def _init_params(d: int, h: int, o: int, rng) -> list[np.ndarray]:
+    if h:
+        return [
+            rng.normal(0.0, math.sqrt(2.0 / d), (d, h)),
+            np.zeros(h),
+            rng.normal(0.0, math.sqrt(1.0 / h), (h, o)),
+            np.zeros(o),
+        ]
+    return [rng.normal(0.0, 0.01, (d, o)), np.zeros(o)]
+
+
+def _batch_grads(xb, tb, params, h: int, kind: str, mask_b, o: int, l2: float) -> list[np.ndarray]:
+    if h:
+        z = xb @ params[0] + params[1]
+        a = np.maximum(z, 0.0)
+        out = a @ params[2] + params[3]
+    else:
+        z = a = None
+        out = xb @ params[0] + params[1]
+    if kind == "class":
+        g = (_softmax(out) - tb) / len(xb)
+    else:
+        g = 2.0 * mask_b * (out - tb) / (len(xb) * o)
+    if h:
+        gw2 = a.T @ g
+        ga = (g @ params[2].T) * (z > 0)
+        grads = [xb.T @ ga, ga.sum(0), gw2, g.sum(0)]
+        reg = (0, 2)
+    else:
+        grads = [xb.T @ g, g.sum(0)]
+        reg = (0,)
+    for i in reg:
+        grads[i] = grads[i] + l2 * params[i]
+    return grads
+
+
+def _adam_step(params, m, v, grads, step: int, lr: float) -> None:
+    b1_corr = 1 - 0.9**step
+    b2_corr = 1 - 0.999**step
+    for i, gr in enumerate(grads):
+        m[i] = 0.9 * m[i] + 0.1 * gr
+        v[i] = 0.999 * v[i] + 0.001 * gr * gr
+        mh = m[i] / b1_corr
+        vh = v[i] / b2_corr
+        params[i] = params[i] - lr * mh / (np.sqrt(vh) + 1e-8)
+
+
 def _adam_fit(xs, t, kind, spec: ProbeSpec, rng, mask=None):
     """Minibatch Adam on the mean loss (+ l2/2 |W|^2). `t`: one-hot [n, K] for class, targets
     [n, d] for regress (with `mask` weights). Returns the parameter list."""
     n, d = xs.shape
     o = t.shape[1]
     h = spec.hidden
-    if h:
-        params = [
-            rng.normal(0.0, math.sqrt(2.0 / d), (d, h)),
-            np.zeros(h),
-            rng.normal(0.0, math.sqrt(1.0 / h), (h, o)),
-            np.zeros(o),
-        ]
-    else:
-        params = [rng.normal(0.0, 0.01, (d, o)), np.zeros(o)]
+    params = _init_params(d, h, o, rng)
     m = [np.zeros_like(p) for p in params]
     v = [np.zeros_like(p) for p in params]
     step = 0
@@ -131,35 +170,10 @@ def _adam_fit(xs, t, kind, spec: ProbeSpec, rng, mask=None):
         order = rng.permutation(n)
         for s in range(0, n, bs):
             idx = order[s : s + bs]
-            xb = xs[idx]
-            if h:
-                z = xb @ params[0] + params[1]
-                a = np.maximum(z, 0.0)
-                out = a @ params[2] + params[3]
-            else:
-                out = xb @ params[0] + params[1]
-            if kind == "class":
-                g = (_softmax(out) - t[idx]) / len(idx)
-            else:
-                w = mask[idx]
-                g = 2.0 * w * (out - t[idx]) / (len(idx) * o)
-            if h:
-                gw2 = a.T @ g
-                ga = (g @ params[2].T) * (z > 0)
-                grads = [xb.T @ ga, ga.sum(0), gw2, g.sum(0)]
-                reg = (0, 2)
-            else:
-                grads = [xb.T @ g, g.sum(0)]
-                reg = (0,)
-            for i in reg:
-                grads[i] = grads[i] + spec.l2 * params[i]
+            mask_b = None if mask is None else mask[idx]
+            grads = _batch_grads(xs[idx], t[idx], params, h, kind, mask_b, o, spec.l2)
             step += 1
-            for i, gr in enumerate(grads):
-                m[i] = 0.9 * m[i] + 0.1 * gr
-                v[i] = 0.999 * v[i] + 0.001 * gr * gr
-                mh = m[i] / (1 - 0.9**step)
-                vh = v[i] / (1 - 0.999**step)
-                params[i] = params[i] - spec.lr * mh / (np.sqrt(vh) + 1e-8)
+            _adam_step(params, m, v, grads, step, spec.lr)
     return params
 
 
@@ -459,13 +473,13 @@ def _evaluate(
     r.boot_lo95, r.boot_hi95 = (float(q) for q in np.percentile(boot, [2.5, 97.5]))
 
     fails = []
-    if not r.skill_best_null > cfg["margin"]:
+    if math.isnan(r.skill_best_null) or r.skill_best_null <= cfg["margin"]:
         fails.append(
             f"skill {r.skill_best_null:.3f} <= margin {cfg['margin']} vs the {null_name} null"
         )
-    if not r.boot_lower > 0:
+    if math.isnan(r.boot_lower) or r.boot_lower <= 0:
         fails.append(f"bootstrap lower bound {r.boot_lower:.3f} <= 0")
-    if not r.loss_probe < r.shuffle_p5:
+    if math.isnan(r.loss_probe) or math.isnan(r.shuffle_p5) or r.loss_probe >= r.shuffle_p5:
         fails.append(f"probe loss {r.loss_probe:.3f} not under the shuffle p5 {r.shuffle_p5:.3f}")
     if fails:
         r.reason = "; ".join(fails)
@@ -478,6 +492,34 @@ def _evaluate(
 def _insufficient(r: Result, why: str) -> Result:
     r.verdict, r.reason = "INSUFFICIENT", why
     return r
+
+
+def _check_eligibility(
+    r: Result,
+    *,
+    n_held: int,
+    deg: bool,
+    why: str,
+    n_tr_seeds: int,
+    n_te_seeds: int,
+    n_tr: int,
+    n_te: int,
+    min_rows: int,
+) -> Result | None:
+    if n_held < MIN_HELDOUT_SEEDS:
+        return _insufficient(r, f"fewer than {MIN_HELDOUT_SEEDS} held-out seeds ({n_held})")
+    if deg:
+        r.verdict, r.reason = "DEGENERATE", why
+        return r
+    if n_tr_seeds < MIN_TRAIN_SEEDS:
+        return _insufficient(r, f"fewer than {MIN_TRAIN_SEEDS} train seeds ({n_tr_seeds})")
+    if n_te_seeds < MIN_HELDOUT_SEEDS:
+        return _insufficient(
+            r, f"fewer than {MIN_HELDOUT_SEEDS} held-out seeds with rows ({n_te_seeds})"
+        )
+    if n_tr < min_rows or n_te < min_rows:
+        return _insufficient(r, f"{n_tr} train / {n_te} test rows, under min_rows {min_rows}")
+    return None
 
 
 def signal_table(
@@ -542,34 +584,26 @@ def signal_table(
                 n_te_seeds,
                 margin=margin,
             )
-            if n_held < MIN_HELDOUT_SEEDS:
-                out.append(
-                    _insufficient(r, f"fewer than {MIN_HELDOUT_SEEDS} held-out seeds ({n_held})")
-                )
-            elif deg:
-                r.verdict, r.reason = "DEGENERATE", why
-                out.append(r)
-            elif n_tr_seeds < MIN_TRAIN_SEEDS:
-                out.append(
-                    _insufficient(r, f"fewer than {MIN_TRAIN_SEEDS} train seeds ({n_tr_seeds})")
-                )
-            elif n_te_seeds < MIN_HELDOUT_SEEDS:
-                out.append(
-                    _insufficient(
-                        r, f"fewer than {MIN_HELDOUT_SEEDS} held-out seeds with rows ({n_te_seeds})"
-                    )
-                )
-            elif n_tr < min_rows or n_te < min_rows:
-                out.append(
-                    _insufficient(r, f"{n_tr} train / {n_te} test rows, under min_rows {min_rows}")
-                )
-            else:
-                rng = _pair_rng(seed, fam.name, ext.name)
-                tr = _subsample(_pool(ls_tr, feats_of(ext, train_traces)), max_train_rows, rng)
-                te = _subsample(_pool(ls_te, feats_of(ext, heldout_traces)), max_test_rows, rng)
-                res = _evaluate(fam, ext.name, tr, te, classes, rng, cfg)
-                res.n_train_rows, res.n_test_rows = n_tr, n_te
-                out.append(res)
+            short = _check_eligibility(
+                r,
+                n_held=n_held,
+                deg=deg,
+                why=why,
+                n_tr_seeds=n_tr_seeds,
+                n_te_seeds=n_te_seeds,
+                n_tr=n_tr,
+                n_te=n_te,
+                min_rows=min_rows,
+            )
+            if short is not None:
+                out.append(short)
+                continue
+            rng = _pair_rng(seed, fam.name, ext.name)
+            tr = _subsample(_pool(ls_tr, feats_of(ext, train_traces)), max_train_rows, rng)
+            te = _subsample(_pool(ls_te, feats_of(ext, heldout_traces)), max_test_rows, rng)
+            res = _evaluate(fam, ext.name, tr, te, classes, rng, cfg)
+            res.n_train_rows, res.n_test_rows = n_tr, n_te
+            out.append(res)
     return out
 
 

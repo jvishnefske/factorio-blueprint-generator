@@ -144,20 +144,7 @@ def rocm_train(
 # -- one epoch --------------------------------------------------------------
 
 
-def run_epoch(
-    cfg: EpochConfig,
-    k: int,
-    ledger: EpochLedger,
-    *,
-    screen: seeds.Screen | None = None,
-    collect: Callable[[list[jobs.TraceSpec]], list[dict]] | None = None,
-    corpus: Callable[[], tuple[list, list]] | None = None,
-    train: Callable[..., dict] | None = None,
-    clock: Callable[[], float] = time.time,
-) -> dict:
-    """Run (or finish) epoch `k`; returns its summary (also the ``epoch-done`` record)."""
-    t0 = clock()
-    say = cfg.log
+def _ensure_seed(cfg: EpochConfig, k: int, ledger: EpochLedger, screen: seeds.Screen | None) -> int:
     chosen = ledger.find(k, "seed-chosen")
     if chosen is None:
         seed, draws = seeds.choose(
@@ -171,91 +158,141 @@ def run_epoch(
             rule=seeds.MASTER,
             held_out=list(cfg.heldout),
         )
-        say(f"[epoch {k}] seed {seed} (draw {draws[-1]['draw']}, {len(draws) - 1} skipped)")
+        cfg.log(f"[epoch {k}] seed {seed} (draw {draws[-1]['draw']}, {len(draws) - 1} skipped)")
     seed = int(chosen["seed"])
     if seed in cfg.heldout:
         raise RuntimeError(f"epoch {k} would train on held-out seed {seed}")
+    return seed
 
-    if ledger.find(k, "collect-done") is None:
-        specs = jobs.epoch_specs(seed, k)
-        entries = (collect or default_collect(cfg))(specs)
-        mine = [e for e in entries if e.get("seed") == seed and e.get("epoch") == k]
-        ledger.append(
-            "collect-done",
-            k,
-            seed,
-            traces=[
-                {
-                    "id": e["trace_id"],
-                    "kind": e["kind"],
-                    "complete": e["complete"],
-                    "steps": e["steps"],
-                    "bytes": e["bytes"],
-                    "valid": e["valid"],
-                }
-                for e in mine
-            ],
-            added=len(mine),
-            complete=sum(1 for e in mine if e["complete"]),
-            wall_s=round(clock() - t0, 1),
-        )
-        say(f"[epoch {k}] collected {len(mine)} traces on seed {seed}")
 
-    if ledger.find(k, "signal") is None:
-        train_traces, held_traces = (corpus or (lambda: load_corpus(cfg)))()
-        train_traces = [t for t in train_traces if (t.header.get("epoch") or 0) <= k]
-        table = signal.signal_table(
-            train_traces, held_traces, seed=k, margin=cfg.margin, **cfg.signal_kw
-        )
-        cfg.path("signal").mkdir(parents=True, exist_ok=True)
-        cfg.path("signal", f"epoch-{k:02d}.json").write_text(
-            json.dumps([r.as_dict() for r in table], indent=1)
-        )
-        text = signal.format_table(table)
-        cfg.path("signal", f"epoch-{k:02d}.txt").write_text(text + "\n")
-        say(text)
-        passing = signal.passing(table)
-        ledger.append(
-            "signal",
-            k,
-            seed,
-            n_train_traces=len(train_traces),
-            n_heldout_traces=len(held_traces),
-            n_train_seeds=len({t.seed for t in train_traces}),
-            n_heldout_seeds=len({t.seed for t in held_traces}),
-            verdicts={f"{r.family}|{r.extractor}": r.verdict for r in table},
-            skill_vs_best_null={
-                f"{r.family}|{r.extractor}": None
-                if math.isnan(r.skill_best_null)
-                else round(r.skill_best_null, 4)
-                for r in table
-            },
-            passing=[list(p) for p in passing],
-        )
+def _ensure_collected(
+    cfg: EpochConfig,
+    k: int,
+    seed: int,
+    ledger: EpochLedger,
+    collect: Callable[[list[jobs.TraceSpec]], list[dict]] | None,
+    clock: Callable[[], float],
+    t0: float,
+) -> None:
+    if ledger.find(k, "collect-done") is not None:
+        return
+    specs = jobs.epoch_specs(seed, k)
+    entries = (collect or default_collect(cfg))(specs)
+    mine = [e for e in entries if e.get("seed") == seed and e.get("epoch") == k]
+    ledger.append(
+        "collect-done",
+        k,
+        seed,
+        traces=[
+            {
+                "id": e["trace_id"],
+                "kind": e["kind"],
+                "complete": e["complete"],
+                "steps": e["steps"],
+                "bytes": e["bytes"],
+                "valid": e["valid"],
+            }
+            for e in mine
+        ],
+        added=len(mine),
+        complete=sum(1 for e in mine if e["complete"]),
+        wall_s=round(clock() - t0, 1),
+    )
+    cfg.log(f"[epoch {k}] collected {len(mine)} traces on seed {seed}")
+
+
+def _ensure_signal(
+    cfg: EpochConfig,
+    k: int,
+    seed: int,
+    ledger: EpochLedger,
+    corpus: Callable[[], tuple[list, list]] | None,
+) -> dict:
     sig = ledger.find(k, "signal")
-    assert sig is not None
+    if sig is not None:
+        return sig
+    train_traces, held_traces = (corpus or (lambda: load_corpus(cfg)))()
+    train_traces = [t for t in train_traces if (t.header.get("epoch") or 0) <= k]
+    table = signal.signal_table(
+        train_traces, held_traces, seed=k, margin=cfg.margin, **cfg.signal_kw
+    )
+    cfg.path("signal").mkdir(parents=True, exist_ok=True)
+    cfg.path("signal", f"epoch-{k:02d}.json").write_text(
+        json.dumps([r.as_dict() for r in table], indent=1)
+    )
+    text = signal.format_table(table)
+    cfg.path("signal", f"epoch-{k:02d}.txt").write_text(text + "\n")
+    cfg.log(text)
+    passing = signal.passing(table)
+    return ledger.append(
+        "signal",
+        k,
+        seed,
+        n_train_traces=len(train_traces),
+        n_heldout_traces=len(held_traces),
+        n_train_seeds=len({t.seed for t in train_traces}),
+        n_heldout_seeds=len({t.seed for t in held_traces}),
+        verdicts={f"{r.family}|{r.extractor}": r.verdict for r in table},
+        skill_vs_best_null={
+            f"{r.family}|{r.extractor}": None
+            if math.isnan(r.skill_best_null)
+            else round(r.skill_best_null, 4)
+            for r in table
+        },
+        passing=[list(p) for p in passing],
+    )
+
+
+def _maybe_train(
+    cfg: EpochConfig,
+    k: int,
+    seed: int,
+    ledger: EpochLedger,
+    sig: dict,
+    corpus: Callable[[], tuple[list, list]] | None,
+    train: Callable[..., dict] | None,
+) -> dict:
+    if ledger.find(k, "train") is not None or ledger.find(k, "no-signal") is not None:
+        return {}
     passing = [tuple(p) for p in sig["passing"]]
     trainable = [p for p in passing if p[1] == ds_mod.EXTRACTOR]
+    if not trainable:
+        why = (
+            "no (family, extractor) pair passed the signal test"
+            if not passing
+            else f"signal only in extractors the net cannot read: {passing}"
+        )
+        ledger.append(
+            "no-signal",
+            k,
+            seed,
+            reason=why,
+            verdicts=sig["verdicts"],
+            skill_vs_best_null=sig["skill_vs_best_null"],
+        )
+        cfg.log(f"[epoch {k}] NO-SIGNAL: {why}; no weight update")
+        return {}
+    return _train_epoch(cfg, k, seed, ledger, trainable, corpus, train)
 
+
+def run_epoch(
+    cfg: EpochConfig,
+    k: int,
+    ledger: EpochLedger,
+    *,
+    screen: seeds.Screen | None = None,
+    collect: Callable[[list[jobs.TraceSpec]], list[dict]] | None = None,
+    corpus: Callable[[], tuple[list, list]] | None = None,
+    train: Callable[..., dict] | None = None,
+    clock: Callable[[], float] = time.time,
+) -> dict:
+    """Run (or finish) epoch `k`; returns its summary (also the ``epoch-done`` record)."""
+    t0 = clock()
+    seed = _ensure_seed(cfg, k, ledger, screen)
+    _ensure_collected(cfg, k, seed, ledger, collect, clock, t0)
+    sig = _ensure_signal(cfg, k, seed, ledger, corpus)
     summary = {"epoch": k, "seed": seed, "passing": sig["passing"], "trained": False}
-    if ledger.find(k, "train") is None and ledger.find(k, "no-signal") is None:
-        if not trainable:
-            why = (
-                "no (family, extractor) pair passed the signal test"
-                if not passing
-                else f"signal only in extractors the net cannot read: {passing}"
-            )
-            ledger.append(
-                "no-signal",
-                k,
-                seed,
-                reason=why,
-                verdicts=sig["verdicts"],
-                skill_vs_best_null=sig["skill_vs_best_null"],
-            )
-            say(f"[epoch {k}] NO-SIGNAL: {why}; no weight update")
-        else:
-            summary.update(_train_epoch(cfg, k, seed, ledger, trainable, corpus, train))
+    summary.update(_maybe_train(cfg, k, seed, ledger, sig, corpus, train))
     done = ledger.find(k, "train")
     summary["trained"] = done is not None
     if done is not None:

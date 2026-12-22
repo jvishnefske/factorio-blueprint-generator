@@ -106,7 +106,8 @@ def test_lr_schedule_warms_up_then_decays():
     assert T.lr_at(0, 100, 1.0, 10) == pytest.approx(0.1)
     assert T.lr_at(9, 100, 1.0, 10) == pytest.approx(1.0)
     assert T.lr_at(99, 100, 1.0, 10) < 0.2
-    assert T.pick_device("cpu").type == "cpu" and T.pick_device("auto").type in ("cpu", "cuda")
+    assert T.pick_device("cpu").type == "cpu"
+    assert T.pick_device("auto").type in ("cpu", "cuda")
 
 
 def test_training_learns_every_head_and_beats_the_constant():
@@ -117,11 +118,12 @@ def test_training_learns_every_head_and_beats_the_constant():
     for name, h in heads.items():
         assert h["beats_const"], (name, h)
         assert h["heldout_loss"] < h["prev_heldout_loss"]  # better than the fresh net
-        assert h["n_train"] > 0 and h["n_heldout"] > 0
-    assert (
-        heads["policy"]["heldout_acc"] > 0.4 and heads["aux:L4_step_recovered"]["heldout_acc"] > 0.7
-    )
-    assert metrics["settings"]["steps"] == 150 and metrics["device"] == "cpu"
+        assert h["n_train"] > 0
+        assert h["n_heldout"] > 0
+    assert heads["policy"]["heldout_acc"] > 0.4
+    assert heads["aux:L4_step_recovered"]["heldout_acc"] > 0.7
+    assert metrics["settings"]["steps"] == 150
+    assert metrics["device"] == "cpu"
 
 
 def test_noise_labels_do_not_beat_the_constant():
@@ -149,9 +151,8 @@ def test_export_loads_in_the_runtime_net_and_matches_torch(tmp_path):
         _, v = net.forward(x[i], mask[i])
         assert float(v) == pytest.approx(float(value[i]), abs=1e-4)
     with np.load(path, allow_pickle=False) as z:
-        assert (
-            "aux.aux__L4_step_recovered.w" in z.files and "aux.aux__L3_next_inventory.mu" in z.files
-        )
+        assert "aux.aux__L4_step_recovered.w" in z.files
+        assert "aux.aux__L3_next_inventory.mu" in z.files
         assert json.loads(str(z["trace_meta"]))["epoch"] == 1
 
 
@@ -198,10 +199,12 @@ def test_main_writes_checkpoint_npz_and_metrics(tmp_path, monkeypatch):
     files = {p.name for p in out.iterdir()}
     assert files == {"epoch-01.npz", "epoch-01.pt", "epoch-01.metrics.json"}
     metrics = json.loads((out / "epoch-01.metrics.json").read_text())
-    assert metrics["meta"]["epoch"] == 1 and metrics["meta"]["seed"] == 77
+    assert metrics["meta"]["epoch"] == 1
+    assert metrics["meta"]["seed"] == 77
     init = str(out / "epoch-01.npz")
     rc = T.main([*common, "--name", "epoch-02", "--steps", "10", "--init", init])
-    assert rc == 0 and json.loads((out / "epoch-02.metrics.json").read_text())["warm_start"]
+    assert rc == 0
+    assert json.loads((out / "epoch-02.metrics.json").read_text())["warm_start"]
 
 
 def test_main_rejects_a_checkpoint_name_that_escapes_the_out_directory(tmp_path, monkeypatch):

@@ -50,7 +50,8 @@ def test_spearman():
     a = np.arange(10.0)
     assert check.spearman(a, a * 2) == pytest.approx(1.0)
     assert check.spearman(a, -a) == pytest.approx(-1.0)
-    assert np.isnan(check.spearman(a, np.ones(10))) and np.isnan(check.spearman(a[:2], a[:2]))
+    assert np.isnan(check.spearman(a, np.ones(10)))
+    assert np.isnan(check.spearman(a[:2], a[:2]))
     assert check.spearman(np.array([1, 1, 2, 3.0]), np.array([1, 2, 3, 4.0])) > 0.9  # ties
 
 
@@ -80,13 +81,20 @@ def test_agreement_and_outcome_on_macro_and_compiler_traces(tmp_path):
     )
     all_legal(macro_t)
     out = check.check(tmp_path / "n.npz", [train_t], [macro_t, comp_t])
-    assert out["epoch"] == 3 and out["heldout_seeds"] == [70, 71]
+    assert out["epoch"] == 3
+    assert out["heldout_seeds"] == [70, 71]
     ag = out["macro_agreement"]
-    assert ag["n"] > 0 and 0 <= ag["top1"] <= ag["top3"] <= 1 and ag["mean_rank"] >= 1
-    assert ag["mean_logp_uniform"] <= 0 and ag["mean_logp_train_prior"] <= 0
-    assert out["primitive_agreement"]["available"] and out["primitive_agreement"]["n"] > 0
+    assert ag["n"] > 0
+    assert 0 <= ag["top1"] <= ag["top3"] <= 1
+    assert ag["mean_rank"] >= 1
+    assert ag["mean_logp_uniform"] <= 0
+    assert ag["mean_logp_train_prior"] <= 0
+    assert out["primitive_agreement"]["available"]
+    assert out["primitive_agreement"]["n"] > 0
     o = out["outcome_to_go"]
-    assert o["n_traces"] == 2 and o["mae_net_s"] >= 0 and o["mae_step_index_s"] >= 0
+    assert o["n_traces"] == 2
+    assert o["mae_net_s"] >= 0
+    assert o["mae_step_index_s"] >= 0
     assert {p["kind"] for p in o["per_trace"]} == {"scripted", "compiler"}
     json.dumps(out)  # the report is plain JSON data (nan aside)
 
@@ -108,6 +116,7 @@ def test_missing_pieces_are_reported_not_invented(tmp_path):
 def test_action_prior_counts_train_macro_actions(tmp_path):
     t = make_trace(tmp_path, 90, 0, n_steps=30, macro=True, entities="random")
     prior = check.action_prior([t])
-    assert prior.shape == (macro.N_ACTIONS,) and prior.sum() == pytest.approx(1.0)
+    assert prior.shape == (macro.N_ACTIONS,)
+    assert prior.sum() == pytest.approx(1.0)
     assert prior.max() > 1.0 / macro.N_ACTIONS
     assert np.allclose(check.action_prior([]), 1.0 / macro.N_ACTIONS)
