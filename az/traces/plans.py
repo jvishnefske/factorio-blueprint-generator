@@ -26,6 +26,24 @@ def _variants(kind: str, a: str) -> list[int]:
     return sorted(act.b for act in macro.ACTIONS if act.kind == kind and act.a == a)
 
 
+def _maybe_resize(act, pos: int, rng: random.Random) -> tuple[int, dict] | None:
+    sizes = _variants(act.kind, act.a)
+    if len(sizes) <= 1:
+        return None
+    i = sizes.index(act.b)
+    j = max(0, min(len(sizes) - 1, i + rng.choice((-1, 1))))
+    if j == i:
+        return None
+    new = macro.action_id(act.kind, act.a, sizes[j])
+    edit = {
+        "at": pos,
+        "op": "resize",
+        "from": act.label(),
+        "to": macro.ACTIONS[new].label(),
+    }
+    return new, edit
+
+
 def perturb(
     actions: list[int],
     seed: int,
@@ -51,21 +69,10 @@ def perturb(
             edits.append({"at": pos, "op": "drop", "label": act.label()})
             continue
         if act.kind in RESIZABLE and rng.random() < p_resize:
-            sizes = _variants(act.kind, act.a)
-            if len(sizes) > 1:
-                i = sizes.index(act.b)
-                j = max(0, min(len(sizes) - 1, i + rng.choice((-1, 1))))
-                if j != i:
-                    new = macro.action_id(act.kind, act.a, sizes[j])
-                    edits.append(
-                        {
-                            "at": pos,
-                            "op": "resize",
-                            "from": act.label(),
-                            "to": macro.ACTIONS[new].label(),
-                        }
-                    )
-                    out.append(new)
-                    continue
+            resized = _maybe_resize(act, pos, rng)
+            if resized is not None:
+                out.append(resized[0])
+                edits.append(resized[1])
+                continue
         out.append(aid)
     return out, edits
