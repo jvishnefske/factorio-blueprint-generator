@@ -38,6 +38,9 @@ What is deliberately idealised, and why it is still useful:
   "bus") and one pool per fluid. So this checks a plan's *resource and tech
   coherence and its rates*, never its belt layout. Hand-placed entities are
   not connected and must be hand-fed, which is exactly what M2/M3 do.
+  Entities placed ``belted`` are the exception (logistics v1, see
+  live/beltnet.py): they get and give items only along the belts, inserters
+  and drill outputs actually built around them.
 - **One electric network for the wired factory.** A ``connected`` entity is
   on the grid wherever it stands; an electric machine runs at
   ``min(1, capacity/demand)``. A *hand-placed* (unconnected) electric
@@ -64,6 +67,7 @@ from pathlib import Path
 
 from factorio_bot import gamedata
 from factorio_bot.gamedata import GameData
+from live import beltnet
 from live.engine import BackendError
 from live.mission import EntitySpec, Step, WorldView
 
@@ -90,6 +94,14 @@ CONTAINER_STACKS_DEFAULT = 16
 # a run reached blue science with 24 000 spare circuits and one iron plate.
 INSERTER_ITEMS_PER_SEC = 2.3
 INPUT_BUFFER_RECIPES = 4
+#: Fuel items an inserter keeps in a belted burner machine's fuel slot (the
+#: game's inserters stop topping fuel up at a small count, not a full stack).
+BELT_FUEL_ITEMS = 5.0
+#: Relative slack when a machine counts the crafts its inputs cover. Inputs are
+#: fractional (belt and bus draws are rates), so 60 foundations can arrive as
+#: 59.99999999999999 and, floored, never make the one craft they are enough for
+#: (the M10 starter pack stood full and idle for 13 000 s).
+AMOUNT_EPS = 1e-9
 # A machine making one-off hardware to a limit (a mall) holds one craft's
 # ingredients: four crafts of rocket silo is 4000 steel parked in one machine.
 LIMITED_BUFFER_RECIPES = 1
@@ -197,6 +209,12 @@ class SimEntity:
     # A connected chest fed by filtered inserters shows only these items
     # (None: a little of everything, first come first served).
     filters: tuple[str, ...] | None = None
+    # Logistics v1 (live/beltnet.py): fed and emptied only by the belts,
+    # inserters and drill outputs actually built around it, never the bus.
+    belted: bool = False
+    # An underground belt's intended half ("input"/"output"), checked against
+    # what placement order makes it.
+    kind: str | None = None
 
     @property
     def pos(self) -> tuple[float, float]:
@@ -589,6 +607,13 @@ class SimWorld:
         self._footprint_cache: dict[tuple, list[tuple[int, int]]] = {}
         # Tile -> entity while an advance runs (only ghosts change then).
         self._occupied_cache: dict[tuple[int, int], SimEntity] | None = None
+        # Logistics v1: items on each traced belt network (keyed by its
+        # smallest tile) and the belt tiles each item was put on, so a
+        # consumer only gets what can flow downstream to it.
+        self.belt_pools: dict[tuple[int, int], dict[str, float]] = {}
+        self.belt_sources: dict[tuple[int, int], dict[str, set[tuple[int, int]]]] = {}
+        self._belts: beltnet.BeltNet | None = None
+        self._belt_budget: dict[tuple[int, int], float] = {}
 
     # -- helpers ----------------------------------------------------------
 
@@ -680,7 +705,10 @@ class SimWorld:
         if name in self.gd.labs:
             return True
         drill = self.gd.drills.get(name)
-        return drill is not None and drill["energy"] == "electric"
+        if drill is not None:
+            return drill["energy"] == "electric"
+        inserter = self.gd.inserters.get(name)
+        return inserter is not None and not inserter["burner"]
 
     def powered(self, ent: SimEntity) -> bool:
         """Is this electric consumer on a live network?
@@ -749,9 +777,12 @@ class SimWorld:
         }
 
     def hand_fed_assembler(self, ent: SimEntity) -> bool:
-        """A hand-placed assembling machine (not a furnace, not wired)."""
+        """A hand-placed assembling machine (not a furnace, not wired, not
+        emptied by an inserter)."""
         machine = self.gd.machines.get(ent.name)
-        return not ent.connected and machine is not None and machine.kind == "assembling-machine"
+        if ent.connected or machine is None or machine.kind != "assembling-machine":
+            return False
+        return not (ent.belted and self._belt_links(ent, "feeds"))
 
     def stack_size(self, item: str) -> int:
         return int(self.gd.items.get(item, {}).get("stack_size", 50))
@@ -795,6 +826,13 @@ class SimWorld:
 
     def _backed_up(self, ent: SimEntity, results) -> bool:
         """True when every product of a wired machine has nowhere left to go."""
+        if ent.belted and not ent.connected and results and self._belt_links(ent, "feeds"):
+            # Its output inserters could not keep up: a stack of each waits.
+            return all(
+                ent.outputs.get(res.name, 0.0) >= self.stack_size(res.name)
+                for res in results
+                if not self.gd.is_fluid(res.name)
+            )
         if not ent.connected or not results:
             return False
         return all(
@@ -804,6 +842,12 @@ class SimWorld:
         )
 
     def _produce(self, ent: SimEntity, item: str, amount: float) -> None:
+        if ent.belted and not ent.connected and not self.gd.is_fluid(item):
+            left = amount - self._belt_put(ent, item, amount)
+            if left > 1e-12:
+                ent.outputs[item] = ent.outputs.get(item, 0.0) + left
+            self.production[item] = self.production.get(item, 0.0) + amount
+            return
         if self.gd.is_fluid(item):
             pool = self.fluids if ent.connected else ent.outputs
         else:
@@ -862,6 +906,7 @@ class SimWorld:
         self._grid = self.pole_covered()
         self._occupied_cache = None
         self._occupied_cache = self.occupied()
+        self._trace_belts()
         try:
             for _ in range(steps):
                 self._step(dt)
@@ -878,15 +923,215 @@ class SimWorld:
         self._run_power(dt)
         self._run_fluids(dt)
         self._run_ghosts(dt)
+        if self._belts is not None:
+            self._belt_budget = {net: rate * dt for net, rate in self._belts.speed.items()}
         for ent in self.entities:
             if ent.ghost:
                 continue
+            if ent.belted and self._belts is not None:
+                self._run_belted(ent, dt)
             if ent.name in self.gd.drills:
                 self._run_drill(ent, dt)
             elif ent.name in self.gd.labs:
                 self._run_lab(ent, dt)
             elif self._machine(ent.name) is not None:
                 self._run_machine(ent, dt)
+
+    # -- logistics v1: traced belts ------------------------------------------
+
+    def _trace_belts(self) -> None:
+        """Trace the built belts (live/beltnet.py) and carry the pools over."""
+        if not any(e.belted for e in self.entities):
+            self._belts = None
+            return
+        net = beltnet.trace(self.gd, self.entities, self._footprint, lambda e: e.belted)
+        pools, sources = self.belt_pools, self.belt_sources
+        self.belt_pools, self.belt_sources = {}, {}
+        for key, pool in pools.items():
+            new = net.net_of.get(key)
+            if new is None:
+                continue  # that belt is gone, and its items with it
+            into = self.belt_pools.setdefault(new, {})
+            for item, amount in pool.items():
+                into[item] = into.get(item, 0.0) + amount
+            for item, tiles in sources.get(key, {}).items():
+                self.belt_sources.setdefault(new, {}).setdefault(item, set()).update(
+                    t for t in tiles if t in net.net_of
+                )
+        for problem in net.problems:
+            if problem not in self.events:
+                self.events.append(problem)
+                self.log(f"[sim] logistics: {problem}")
+        self._belts = net
+
+    def belt_problems(self) -> list[str]:
+        """What the traced logistics would leave dead (see live/beltnet.py)."""
+        self._trace_belts()
+        return list(self._belts.problems) if self._belts else []
+
+    def _belt_links(self, ent: SimEntity, which: str) -> list[beltnet.Link]:
+        if self._belts is None:
+            return []
+        return getattr(self._belts, which).get(id(ent), [])
+
+    def _link_live(self, link: beltnet.Link) -> bool:
+        """An inserter only moves items while it has power."""
+        if link.via is None:
+            return True
+        if self.gd.inserters.get(link.via.name, {}).get("burner"):
+            return True
+        return self.power_ratio > 1e-9 and self.powered(link.via)
+
+    def _belt_put(self, ent: SimEntity, item: str, amount: float) -> float:
+        """Hand `amount` of `item` to whatever `ent`'s output links reach."""
+        placed = 0.0
+        for link in self._belt_links(ent, "feeds"):
+            if placed >= amount - 1e-12:
+                break
+            if not self._link_live(link):
+                continue
+            want = amount - placed
+            if link.other is not None:
+                room = self.stack_size(item) * 2 - link.other.inputs.get(item, 0.0)
+                take = max(0.0, min(want, room))
+                if take > 0:
+                    link.other.inputs[item] = link.other.inputs.get(item, 0.0) + take
+                    self._maybe_set_furnace_recipe(link.other, item)
+                    placed += take
+                continue
+            pool = self.belt_pools.setdefault(link.net, {})
+            room = self._belts.capacity(link.net) - sum(pool.values())
+            take = max(0.0, min(want, room, self._belt_budget.get(link.net, 0.0)))
+            if take <= 1e-12:
+                continue
+            pool[item] = pool.get(item, 0.0) + take
+            self._belt_budget[link.net] = self._belt_budget.get(link.net, 0.0) - take
+            self.belt_sources.setdefault(link.net, {}).setdefault(item, set()).add(link.tile)
+            placed += take
+        return placed
+
+    def _belt_available(self, link: beltnet.Link, item: str) -> float:
+        """How much `item` on the link's network can flow to its pickup tile."""
+        pool = self.belt_pools.get(link.net)
+        if not pool or pool.get(item, 0.0) <= 1e-12:
+            return 0.0
+        tiles = self.belt_sources.get(link.net, {}).get(item, ())
+        if not any(self._belts.reaches(t, link.tile) for t in tiles):
+            return 0.0
+        return pool[item]
+
+    def _belt_take(self, link: beltnet.Link, item: str, amount: float) -> float:
+        take = min(amount, self._belt_available(link, item))
+        if take <= 1e-12:
+            return 0.0
+        pool = self.belt_pools[link.net]
+        left = pool[item] - take
+        if left <= 1e-9:
+            pool.pop(item)
+        else:
+            pool[item] = left
+        return take
+
+    def _belt_refill(self, ent: SimEntity, items: list[tuple[str, float]], dt: float) -> None:
+        """A belted machine's input inserters top its buffer up off the belts.
+
+        A burner machine's inserters also load its fuel slot, as the game's
+        do: a belted stone furnace burns only the coal that reaches it by belt
+        (it has no bus to pull from, see :meth:`_burn`).
+        """
+        recipes_ahead = LIMITED_BUFFER_RECIPES if ent.limits else INPUT_BUFFER_RECIPES
+        burner = getattr(self.gd.machines.get(ent.name), "energy", "") == "burner"
+        for link in self._belt_links(ent, "draws"):
+            if link.net is None or not self._link_live(link):
+                continue
+            budget = INSERTER_ITEMS_PER_SEC * dt * self.power_ratio
+            if burner:
+                budget -= self._belt_fuel(ent, link, budget)
+            for name, per_craft in items:
+                if budget <= 1e-12:
+                    break
+                if self.gd.is_fluid(name):
+                    continue
+                cap = max(1.0, per_craft * recipes_ahead)
+                want = min(cap - ent.inputs.get(name, 0.0), budget)
+                if want <= 1e-9:
+                    continue
+                got = self._belt_take(link, name, want)
+                if got > 0:
+                    ent.inputs[name] = ent.inputs.get(name, 0.0) + got
+                    budget -= got
+
+    def _belt_fuel(self, ent: SimEntity, link: beltnet.Link, budget: float) -> float:
+        """Top a burner's fuel slot up to BELT_FUEL_ITEMS from one link; returns
+        how many items the inserter spent on it."""
+        have = sum(ent.fuel.values())
+        moved = 0.0
+        for item in sorted(self.belt_pools.get(link.net, {})):
+            want = min(BELT_FUEL_ITEMS - have - moved, budget - moved)
+            if want <= 1e-9:
+                break
+            if self.gd.fuel_value(item) <= 0 or not self._burns(ent, item):
+                continue
+            got = self._belt_take(link, item, want)
+            if got > 0:
+                ent.fuel[item] = ent.fuel.get(item, 0.0) + got
+                moved += got
+        return moved
+
+    def _run_belted(self, ent: SimEntity, dt: float) -> None:
+        """Per step: empty what waits in the output, fill a belted chest, and
+        let a furnace adopt the recipe of the ore its inserters bring."""
+        for item in list(ent.outputs):
+            amount = ent.outputs[item]
+            moved = self._belt_put(ent, item, amount)
+            if moved > 1e-12:
+                left = amount - moved
+                if left <= 1e-9:
+                    ent.outputs.pop(item)
+                else:
+                    ent.outputs[item] = left
+        if self.is_container(ent.name) and ent.connected:
+            # A tap (live/compiler.add_taps): a chest on the shared bus whose
+            # inserter puts its filtered items onto a belt.
+            for item in ent.filters or ():
+                rate = INSERTER_ITEMS_PER_SEC * dt * self.power_ratio
+                moved = self._belt_put(ent, item, min(rate, self.bus.get(item, 0.0)))
+                if moved > 1e-12:
+                    self.bus[item] -= moved
+                    if self.bus[item] <= 1e-9:
+                        self.bus.pop(item)
+        elif self.is_container(ent.name):
+            # A chest's own contents go out first (inserters pulling from it).
+            for item in list(ent.inputs):
+                rate = INSERTER_ITEMS_PER_SEC * dt * self.power_ratio
+                moved = self._belt_put(ent, item, min(rate, ent.inputs[item]))
+                if moved > 1e-12:
+                    ent.inputs[item] -= moved
+                    if ent.inputs[item] <= 1e-9:
+                        ent.inputs.pop(item)
+            room = self.container_slots(ent.name)
+            for link in self._belt_links(ent, "draws"):
+                if link.net is None or not self._link_live(link):
+                    continue
+                budget = INSERTER_ITEMS_PER_SEC * dt * self.power_ratio
+                for item in sorted(self.belt_pools.get(link.net, {})):
+                    # One stack per kind, like the bus window it replaces.
+                    have = ent.inputs.get(item, 0.0)
+                    if have <= 1e-12 and len(ent.inputs) >= room:
+                        continue
+                    got = self._belt_take(link, item, min(budget, self.stack_size(item) - have))
+                    if got > 0:
+                        ent.inputs[item] = have + got
+                        budget -= got
+        elif not ent.recipe and getattr(self.gd.machines.get(ent.name), "kind", "") == "furnace":
+            for link in self._belt_links(ent, "draws"):
+                if link.net is None:
+                    continue
+                for item in sorted(self.belt_pools.get(link.net, {})):
+                    if self._belt_available(link, item) > 0:
+                        self._maybe_set_furnace_recipe(ent, item)
+                        if ent.recipe:
+                            return
 
     def _run_fluids(self, dt: float) -> None:
         for ent in self.entities:
@@ -1097,7 +1342,7 @@ class SimWorld:
 
     def _deliver_drill_output(self, ent: SimEntity, item: str, amount: float) -> None:
         """Drills feed the bus when wired, else the entity they point at, else a buffer."""
-        if ent.connected:
+        if ent.connected or (ent.belted and self._belt_links(ent, "feeds")):
             self._produce(ent, item, amount)
             return
         drill = self.gd.drills[ent.name]
@@ -1141,7 +1386,11 @@ class SimWorld:
         """Inserters topping a connected machine's input buffer up from the bus.
 
         Inserters are electric, so an unpowered module does not even get fed.
+        A belted machine is topped up by its own inserters off the belts.
         """
+        if ent.belted and not ent.connected:
+            self._belt_refill(ent, items, dt)
+            return
         if not ent.connected:
             return
         budget = INSERTER_ITEMS_PER_SEC * dt * self.power_ratio
@@ -1195,7 +1444,10 @@ class SimWorld:
         # produces whole items, so a read-back never sees 49.98 plates.
         affordable = math.inf
         for ing in recipe.ingredients:
-            affordable = min(affordable, math.floor(self._available(ent, ing.name) / ing.amount))
+            affordable = min(
+                affordable,
+                math.floor(self._available(ent, ing.name) / ing.amount + AMOUNT_EPS),
+            )
         if affordable < 1 and ent.progress < 1:
             ent.status = NO_INGREDIENTS
             return
@@ -1232,7 +1484,7 @@ class SimWorld:
         # on the last one, which then never completes (seen offline).
         while ent.progress >= 1.0 - 1e-9:
             for ing in recipe.ingredients:
-                if self._available(ent, ing.name) < ing.amount:
+                if self._available(ent, ing.name) < ing.amount - AMOUNT_EPS * ing.amount:
                     ent.progress = 0.0
                     ent.status = NO_INGREDIENTS
                     return
@@ -1635,6 +1887,8 @@ class SimWorld:
             y=y,
             direction=direction,
             connected=bool(step.params.get("connected", False)),
+            belted=bool(step.params.get("belted", False)),
+            kind=step.params.get("type"),
         )
         if step.params.get("recipe"):
             ent.recipe = step.params["recipe"]
