@@ -481,68 +481,70 @@ def _l5_step_ticks(trace, fam: Family) -> LabelSet:
     return b.finish(target_names=("log1p(ticks)",), note="log1p of the game ticks the step takes")
 
 
-def _fam(name, kind, description, fn, context=False, version=1) -> tuple[str, Family]:
-    return name, Family(name, version, description, kind, CONTEXT_NAMES if context else (), fn)
+def _fam(name, kind, description, fn, context=False, version=1) -> Family:
+    return Family(name, version, description, kind, CONTEXT_NAMES if context else (), fn)
 
 
-FAMILIES: dict[str, Family] = dict(
-    [
-        _fam("L1_action", "class", "the primitive kind of the step about to run", _l1_action),
-        _fam("L1_macro", "class", "the macro action id (108) of a macro trace", _l1_macro),
-        _fam(
-            "L2_to_next_milestone",
-            "regress",
-            "log1p game seconds to the next milestone-tag change",
-            _l2_to_next_milestone,
-        ),
-        _fam("L2_to_end", "regress", "log1p game seconds to the end of the episode", _l2_to_end),
-        _fam(
-            "L2_success", "class", "whether the episode reached its target milestone", _l2_success
-        ),
-        _fam(
-            "L3_next_inventory",
-            "regress",
-            "change of the key items in the inventory over the step",
-            _l3_next_inventory,
-            context=True,
-        ),
-        _fam(
-            "L3_next_entities",
-            "regress",
-            "change of the built-entity count per name over the step",
-            _l3_next_entities,
-            context=True,
-        ),
-        _fam(
-            "L3_next_power",
-            "regress",
-            "change of powered pole groups, powered consumers and groups over the step",
-            _l3_next_power,
-            context=True,
-        ),
-        _fam(
-            "L4_step_recovered",
-            "class",
-            "whether the step needs recovery or fails (outcome != accepted)",
-            _l4_step_recovered,
-            context=True,
-        ),
-        _fam(
-            "L5_wall_ratio",
-            "regress",
-            "log wall seconds per game second of the step",
-            _l5_wall_ratio,
-            context=True,
-        ),
-        _fam(
-            "L5_step_ticks",
-            "regress",
-            "log1p game ticks the step takes",
-            _l5_step_ticks,
-            context=True,
-        ),
-    ]
-)
+FAMILIES: dict[str, Family] = {
+    "L1_action": _fam(
+        "L1_action", "class", "the primitive kind of the step about to run", _l1_action
+    ),
+    "L1_macro": _fam("L1_macro", "class", "the macro action id (108) of a macro trace", _l1_macro),
+    "L2_to_next_milestone": _fam(
+        "L2_to_next_milestone",
+        "regress",
+        "log1p game seconds to the next milestone-tag change",
+        _l2_to_next_milestone,
+    ),
+    "L2_to_end": _fam(
+        "L2_to_end", "regress", "log1p game seconds to the end of the episode", _l2_to_end
+    ),
+    "L2_success": _fam(
+        "L2_success", "class", "whether the episode reached its target milestone", _l2_success
+    ),
+    "L3_next_inventory": _fam(
+        "L3_next_inventory",
+        "regress",
+        "change of the key items in the inventory over the step",
+        _l3_next_inventory,
+        context=True,
+    ),
+    "L3_next_entities": _fam(
+        "L3_next_entities",
+        "regress",
+        "change of the built-entity count per name over the step",
+        _l3_next_entities,
+        context=True,
+    ),
+    "L3_next_power": _fam(
+        "L3_next_power",
+        "regress",
+        "change of powered pole groups, powered consumers and groups over the step",
+        _l3_next_power,
+        context=True,
+    ),
+    "L4_step_recovered": _fam(
+        "L4_step_recovered",
+        "class",
+        "whether the step needs recovery or fails (outcome != accepted)",
+        _l4_step_recovered,
+        context=True,
+    ),
+    "L5_wall_ratio": _fam(
+        "L5_wall_ratio",
+        "regress",
+        "log wall seconds per game second of the step",
+        _l5_wall_ratio,
+        context=True,
+    ),
+    "L5_step_ticks": _fam(
+        "L5_step_ticks",
+        "regress",
+        "log1p game ticks the step takes",
+        _l5_step_ticks,
+        context=True,
+    ),
+}
 
 
 def compute(family: str | Family, trace) -> LabelSet:

@@ -78,6 +78,43 @@ def entity_row(e) -> dict:
     }
 
 
+def _classify_entities(
+    ents, pos: tuple[float, float], cfg: RecorderConfig, is_built: Callable[[str], bool]
+) -> tuple[list[dict], dict[str, int], dict[str, int], list[tuple[float, list]]]:
+    built, natural, resources, tiles = [], {}, {}, []
+    r2 = cfg.resource_radius**2
+    for e in ents:
+        if e.cls == "Character":
+            continue
+        if e.cls == "ResourceEntity":
+            resources[e.name] = resources.get(e.name, 0) + 1
+            d2 = (e.x - pos[0]) ** 2 + (e.y - pos[1]) ** 2
+            if d2 <= r2:
+                tiles.append((d2, [e.name, round(float(e.x), 2), round(float(e.y), 2)]))
+        elif is_built(e.name):
+            built.append(entity_row(e))
+        else:
+            natural[e.name] = natural.get(e.name, 0) + 1
+    built.sort(key=lambda r: (r["name"], r["x"], r["y"]))
+    tiles.sort(key=lambda t: t[0])
+    return built, natural, resources, tiles
+
+
+def _format_research(prog: dict | None, age_s: float | None) -> dict | None:
+    if prog is None:
+        return None
+    return {
+        "researched": sorted(prog.get("researched") or []),
+        "current": prog.get("current"),
+        "queue": list(prog.get("queue") or []),
+        "progress": prog.get("progress"),
+        "production": prog.get("production") or {},
+        "finished": prog.get("finished"),
+        "autosave_tick": prog.get("ticks"),
+        "age_s": age_s,
+    }
+
+
 def build_snapshot(readers: Readers, cfg: RecorderConfig, after_step: int) -> dict | None:
     """One raw world snapshot, or None when the character cannot be read."""
     pos = readers.position()
@@ -85,35 +122,10 @@ def build_snapshot(readers: Readers, cfg: RecorderConfig, after_step: int) -> di
         return None
     tick = readers.tick()
     ents = readers.entities(pos[0], pos[1], cfg.radius)
-    built, natural, resources, tiles = [], {}, {}, []
-    for e in ents:
-        if e.cls == "Character":
-            continue
-        if e.cls == "ResourceEntity":
-            resources[e.name] = resources.get(e.name, 0) + 1
-            d2 = (e.x - pos[0]) ** 2 + (e.y - pos[1]) ** 2
-            if d2 <= cfg.resource_radius**2:
-                tiles.append((d2, [e.name, round(float(e.x), 2), round(float(e.y), 2)]))
-        elif readers.is_built(e.name):
-            built.append(entity_row(e))
-        else:
-            natural[e.name] = natural.get(e.name, 0) + 1
-    built.sort(key=lambda r: (r["name"], r["x"], r["y"]))
-    tiles.sort(key=lambda t: t[0])
+    built, natural, resources, tiles = _classify_entities(ents, pos, cfg, readers.is_built)
     cursor = readers.cursor()
     prog = readers.research()
-    research = None
-    if prog is not None:
-        research = {
-            "researched": sorted(prog.get("researched") or []),
-            "current": prog.get("current"),
-            "queue": list(prog.get("queue") or []),
-            "progress": prog.get("progress"),
-            "production": prog.get("production") or {},
-            "finished": prog.get("finished"),
-            "autosave_tick": prog.get("ticks"),
-            "age_s": readers.research_age_s(),
-        }
+    research = _format_research(prog, readers.research_age_s() if prog is not None else None)
     return {
         "tick": tick,
         "wall": round(readers.wall(), 3),

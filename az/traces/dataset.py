@@ -65,6 +65,36 @@ def _rows(traces, family: str, extractor: F.Extractor):
     return xs, ys, ms, sets, used
 
 
+def _build_split(
+    traces, family: str, name: str, ext, spec: dict | None
+) -> tuple[dict | None, dict[str, np.ndarray]]:
+    xs, ys, ms, sets, used = _rows(traces, family, ext)
+    if not xs:
+        return spec, {}
+    spec = spec or head_spec(sets[0])
+    x = np.concatenate(xs).astype(np.float32)
+    y = np.concatenate(ys)
+    m = np.concatenate(ms)
+    if name == "value":
+        parts = [
+            value_target(ls.y[:, 0], L.is_success(t)) for ls, t in zip(sets, used, strict=True)
+        ]
+        y = np.concatenate(parts)
+        m = np.ones(len(y), dtype=bool)
+    elif name != "policy" and spec["kind"] == "regress":
+        y = y.astype(np.float32)
+    seed_arr = np.concatenate([np.full(len(ls.rows), ls.seed, dtype=np.int64) for ls in sets])
+    return spec, {"x": x, "y": y, "mask": m, "seed": seed_arr}
+
+
+def _finalize_head_spec(name: str, spec: dict) -> dict:
+    if name == "value":
+        return {**spec, "kind": "value", "dim": 1}
+    if name == "policy":
+        return {**spec, "kind": "policy", "dim": macro.N_ACTIONS}
+    return spec
+
+
 def build(train_traces, heldout_traces, passing: list[tuple[str, str]], extractors=None) -> dict:
     """The dataset for one epoch: {'meta': {...}, arrays...} (see ``save``). `passing` is the
     signal test's list of (family, extractor); only az172 pairs make heads."""
@@ -72,38 +102,16 @@ def build(train_traces, heldout_traces, passing: list[tuple[str, str]], extracto
     families = sorted({fam for fam, name in passing if name == EXTRACTOR})
     arrays: dict[str, np.ndarray] = {}
     heads: dict[str, dict] = {}
+    splits = (("train", train_traces), ("heldout", heldout_traces))
     for family in families:
         name = {VALUE_FAMILY: "value", POLICY_FAMILY: "policy"}.get(family, f"aux:{family}")
         spec = None
-        for split, traces in (("train", train_traces), ("heldout", heldout_traces)):
-            xs, ys, ms, sets, used = _rows(traces, family, ext)
-            if not xs:
-                continue
-            spec = spec or head_spec(sets[0])
-            x = np.concatenate(xs).astype(np.float32)
-            y = np.concatenate(ys)
-            m = np.concatenate(ms)
-            if name == "value":
-                parts = [
-                    value_target(ls.y[:, 0], L.is_success(t))
-                    for ls, t in zip(sets, used, strict=True)
-                ]
-                y = np.concatenate(parts)
-                m = np.ones(len(y), dtype=bool)
-            elif name != "policy" and spec["kind"] == "regress":
-                y = y.astype(np.float32)
-            arrays[f"{split}.{name}.x"] = x
-            arrays[f"{split}.{name}.y"] = y
-            arrays[f"{split}.{name}.mask"] = m
-            arrays[f"{split}.{name}.seed"] = np.concatenate(
-                [np.full(len(ls.rows), ls.seed, dtype=np.int64) for ls in sets]
-            )
+        for split, traces in splits:
+            spec, split_arrays = _build_split(traces, family, name, ext, spec)
+            for suffix, arr in split_arrays.items():
+                arrays[f"{split}.{name}.{suffix}"] = arr
         if spec is not None:
-            if name == "value":
-                spec = {**spec, "kind": "value", "dim": 1}
-            elif name == "policy":
-                spec = {**spec, "kind": "policy", "dim": macro.N_ACTIONS}
-            heads[name] = spec
+            heads[name] = _finalize_head_spec(name, spec)
     meta = {
         "extractor": EXTRACTOR,
         "n_in": macro.N_FEATURES,

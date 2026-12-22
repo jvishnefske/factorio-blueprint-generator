@@ -93,8 +93,10 @@ def test_ledger_lines_all_carry_the_seed(tmp_path):
         led.append("signal", 1, None)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="unknown"):
         led.append("nope", 1, 5)
-    assert led.used_seeds() == {5} and led.find(1, "seed-chosen")["seed"] == 5
-    assert led.find(2, "seed-chosen") is None and led.done_epochs() == []
+    assert led.used_seeds() == {5}
+    assert led.find(1, "seed-chosen")["seed"] == 5
+    assert led.find(2, "seed-chosen") is None
+    assert led.done_epochs() == []
 
 
 def test_an_epoch_with_signal_trains_and_every_line_has_the_seed(tmp_path):
@@ -106,7 +108,8 @@ def test_an_epoch_with_signal_trains_and_every_line_has_the_seed(tmp_path):
     out = epochs.run_epoch(
         cfg, 1, ledger, screen=ok_screen, collect=world.collect, train=fake_train_factory(trained)
     )
-    assert out["seed"] == first[0] and out["epoch"] == 1
+    assert out["seed"] == first[0]
+    assert out["epoch"] == 1
     recs = ledger.records()
     assert [r["event"] for r in recs] == [
         "seed-chosen",
@@ -122,16 +125,19 @@ def test_an_epoch_with_signal_trains_and_every_line_has_the_seed(tmp_path):
         "epoch-done",
     ]
     assert all(r["seed"] == first[0] for r in recs)
-    assert world.calls and {s.seed for s in world.calls[0]} == {first[0]}
+    assert world.calls
+    assert {s.seed for s in world.calls[0]} == {first[0]}
     assert recs[1]["added"] == 6
     sig = ledger.find(1, "signal")
-    assert sig["n_heldout_seeds"] == len(HELD) and sig["n_train_seeds"] == 1
-    assert (
-        cfg.path("signal", "epoch-01.json").exists() and cfg.path("signal", "epoch-01.txt").exists()
-    )
+    assert sig["n_heldout_seeds"] == len(HELD)
+    assert sig["n_train_seeds"] == 1
+    assert cfg.path("signal", "epoch-01.json").exists()
+    assert cfg.path("signal", "epoch-01.txt").exists()
     if trained:
-        assert trained[0]["init"] is None and trained[0]["seed"] == first[0]
-        assert out["trained"] and ledger.find(1, "train")["checkpoint"] == "ckpt/epoch-01.npz"
+        assert trained[0]["init"] is None
+        assert trained[0]["seed"] == first[0]
+        assert out["trained"]
+        assert ledger.find(1, "train")["checkpoint"] == "ckpt/epoch-01.npz"
         assert (cfg.path("datasets", "epoch-01.npz")).exists()
 
 
@@ -143,10 +149,13 @@ def test_no_signal_epoch_trains_nothing_and_says_why(tmp_path):
     out = epochs.run_epoch(
         cfg, 1, ledger, screen=ok_screen, collect=world.collect, train=fake_train_factory(trained)
     )
-    assert not trained and out["trained"] is False
+    assert not trained
+    assert out["trained"] is False
     ns = ledger.find(1, "no-signal")
-    assert ns is not None and "no (family, extractor) pair passed" in ns["reason"]
-    assert ns["seed"] == out["seed"] and ns["verdicts"]
+    assert ns is not None
+    assert "no (family, extractor) pair passed" in ns["reason"]
+    assert ns["seed"] == out["seed"]
+    assert ns["verdicts"]
     assert ledger.find(1, "train") is None
 
 
@@ -168,7 +177,8 @@ def test_restart_reuses_the_recorded_seed_and_does_not_collect_twice(tmp_path):
     n_calls = len(world.calls)
     # a second pass through run_epochs finds the epoch done and replays nothing
     results = epochs.run_epochs(cfg, 1, screen=ok_screen, collect=world.collect)
-    assert results[0]["event"] == "epoch-done" and len(world.calls) == n_calls
+    assert results[0]["event"] == "epoch-done"
+    assert len(world.calls) == n_calls
 
 
 def test_epochs_use_different_seeds_never_a_held_out_one(tmp_path):
@@ -179,7 +189,8 @@ def test_epochs_use_different_seeds_never_a_held_out_one(tmp_path):
         cfg, 3, screen=ok_screen, collect=world.collect, train=fake_train_factory([])
     )
     chosen = [r["seed"] for r in results]
-    assert len(set(chosen)) == 3 and not set(chosen) & set(cfg.heldout)
+    assert len(set(chosen)) == 3
+    assert not set(chosen) & set(cfg.heldout)
     assert chosen == stream_seeds(4)[1:]
     rows = epochs.EpochLedger(cfg.path("epochs.jsonl")).records()
     assert all("seed" in r for r in rows)
@@ -199,7 +210,8 @@ def test_load_corpus_splits_roles_and_skips_invalid(tmp_path):
     world.write(cfg.path("corpus"), 555, 0, "train", 1)
     jobs.rebuild_index(cfg.path("corpus"), cfg.path("corpus-index.jsonl"))
     train, held = epochs.load_corpus(cfg)
-    assert {t.seed for t in held} == set(HELD) and {t.seed for t in train} == {555}
+    assert {t.seed for t in held} == set(HELD)
+    assert {t.seed for t in train} == {555}
     # an invalid trace (no close) is not in the index, so it never reaches the signal test
     make_trace(cfg.path("corpus"), 556, 0, closed=False, role="train")
     jobs.rebuild_index(cfg.path("corpus"), cfg.path("corpus-index.jsonl"))
@@ -222,7 +234,8 @@ def test_rocm_train_builds_the_command(tmp_path, monkeypatch):
     )
     assert got == {"heads": {}}
     assert seen["cmd"][:4] == ["nix-shell", "--impure", "-p", epochs.ROCM]
-    assert "--init" in seen["cmd"][-1] and "--data-seed 77" in seen["cmd"][-1]
+    assert "--init" in seen["cmd"][-1]
+    assert "--data-seed 77" in seen["cmd"][-1]
     epochs.rocm_train(cfg, tmp_path / "d.npz", tmp_path / "ck", "epoch-02", None, 2, 77)
     assert "--init" not in seen["cmd"][-1]
 
@@ -247,7 +260,8 @@ def test_default_collect_and_screen_use_the_pool_and_probe(tmp_path, monkeypatch
     screen = epochs.default_screen(cfg)
     assert screen(1) == (True, "ok")
     ok, why = screen(2)
-    assert not ok and "screen:" in why
+    assert not ok
+    assert "screen:" in why
     assert cfg.path("probes", "seed-2.json").exists()
 
 
@@ -272,11 +286,16 @@ def test_a_restart_after_the_signal_step_trains_from_the_recorded_verdict(tmp_pa
     )
     log = []
     out = epochs.run_epoch(cfg, 2, ledger, train=fake_train_factory(log))
-    assert out["trained"] and out["metrics"]
-    assert log[0]["init"] == cfg.path("ckpt", "epoch-01.npz") and log[0]["seed"] == 321
+    assert out["trained"]
+    assert out["metrics"]
+    assert log[0]["init"] == cfg.path("ckpt", "epoch-01.npz")
+    assert log[0]["seed"] == 321
     rec = ledger.find(2, "train")
-    assert rec["heads"] == ["aux:L4_step_recovered"] and rec["warm_start"] == "epoch-01.npz"
-    assert rec["corpus_ids"] and rec["heldout_ids"] and rec["seed"] == 321
+    assert rec["heads"] == ["aux:L4_step_recovered"]
+    assert rec["warm_start"] == "epoch-01.npz"
+    assert rec["corpus_ids"]
+    assert rec["heldout_ids"]
+    assert rec["seed"] == 321
     assert ledger.find(2, "epoch-done")["trained"] is True
 
 

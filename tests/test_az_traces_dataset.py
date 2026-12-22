@@ -42,7 +42,8 @@ def test_build_makes_heads_only_for_az172_pairs(corpus):
         meta["heads"]["aux:L4_step_recovered"]["classes"] == ["accepted", "failed"]
         or meta["heads"]["aux:L4_step_recovered"]["kind"] == "class"
     )
-    assert meta["train_seeds"] == [1, 2] and meta["heldout_seeds"] == [8, 9]
+    assert meta["train_seeds"] == [1, 2]
+    assert meta["heldout_seeds"] == [8, 9]
     assert set(meta["train_seeds"]).isdisjoint(meta["heldout_seeds"])
     for split in ("train", "heldout"):
         x = a[f"{split}.value.x"]
@@ -51,7 +52,8 @@ def test_build_makes_heads_only_for_az172_pairs(corpus):
     assert set(np.unique(a["train.value.seed"])) == {1, 2}
     assert set(np.unique(a["heldout.value.seed"])) == {8, 9}
     assert ((a["train.value.y"] <= 0) & (a["train.value.y"] >= -1)).all()
-    assert ds_mod.n_rows(ds, "train", "value") > 0 and ds_mod.n_rows(ds, "train", "nope") == 0
+    assert ds_mod.n_rows(ds, "train", "value") > 0
+    assert ds_mod.n_rows(ds, "train", "nope") == 0
 
 
 def test_dataset_round_trip(corpus, tmp_path):
@@ -74,7 +76,10 @@ def test_standardiser_ignores_masked_entries():
     y = np.array([[1.0, 5.0], [3.0, 100.0], [5.0, 7.0]])
     m = np.array([[True, True], [True, False], [True, True]])
     mu, sd = ds_mod.standardiser(y, m)
-    assert mu.tolist() == [3.0, 6.0] and sd[0] == pytest.approx(np.std([1, 3, 5]), rel=1e-5)
+    assert mu.tolist() == [3.0, 6.0]
+    assert sd[0] == pytest.approx(np.std([1, 3, 5]), rel=1e-5)
     mu0, sd0 = ds_mod.standardiser(np.zeros((2, 1)), np.zeros((2, 1), dtype=bool))
-    assert mu0.tolist() == [0.0] and sd0.tolist() == [1.0]
-    assert ds_mod.finite(float("nan")) is None and ds_mod.finite(1.5) == 1.5
+    assert mu0.tolist() == [0.0]
+    assert sd0.tolist() == [1.0]
+    assert ds_mod.finite(float("nan")) is None
+    assert ds_mod.finite(1.5) == 1.5

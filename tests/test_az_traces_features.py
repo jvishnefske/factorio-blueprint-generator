@@ -39,7 +39,8 @@ def test_registry_and_info():
     assert {i["name"] for i in info} == set(F.EXTRACTORS)
     for i in info:
         ex = F.EXTRACTORS[i["name"]]
-        assert i["version"] == ex.version and i["dim"] == ex.dim == len(ex.names)
+        assert i["version"] == ex.version
+        assert i["dim"] == ex.dim == len(ex.names)
         assert len(set(ex.names)) == ex.dim, "column names are unique"
 
 
@@ -111,7 +112,8 @@ def test_raw_counts_tolerates_missing_and_null_fields():
         ]
 
     x = ex.extract(T())
-    assert x.shape == (2, ex.dim) and np.isfinite(x).all()
+    assert x.shape == (2, ex.dim)
+    assert np.isfinite(x).all()
     assert x[1, ex.names.index("cursor:held")] == 1.0
 
 
@@ -156,11 +158,18 @@ def test_pole_groups_two_groups_one_with_a_steam_engine():
     assert sizes == [2, 3]
     big = max(pg, key=lambda g: g.n_poles)
     small = min(pg, key=lambda g: g.n_poles)
-    assert big.powered and big.touches_plant and big.consumers == 2
-    assert not small.powered and small.consumers == 1
+    assert big.powered
+    assert big.touches_plant
+    assert big.consumers == 2
+    assert not small.powered
+    assert small.consumers == 1
     s = F.power_summary(ents)
-    assert s["groups"] == 2 and s["powered_groups"] == 1 and s["largest"] == 3
-    assert s["consumers"] == 3 and s["powered_consumers"] == 2 and s["poles"] == 5
+    assert s["groups"] == 2
+    assert s["powered_groups"] == 1
+    assert s["largest"] == 3
+    assert s["consumers"] == 3
+    assert s["powered_consumers"] == 2
+    assert s["poles"] == 5
 
 
 def test_pole_wire_reach_is_the_smaller_of_the_two():
@@ -185,7 +194,9 @@ def test_pole_groups_chain_and_edges():
     assert F.pole_groups([ent("lab", 0, 0)]) == []
     chain = [pole(7 * i, 0) for i in range(6)]
     pg = F.pole_groups(chain)
-    assert len(pg) == 1 and pg[0].n_poles == 6 and not pg[0].powered
+    assert len(pg) == 1
+    assert pg[0].n_poles == 6
+    assert not pg[0].powered
     assert F.power_summary([])["groups"] == 0
 
 
@@ -200,7 +211,8 @@ def test_supply_area_uses_the_entity_body_and_rotation():
     assert F.pole_groups(far_x_rotated)[0].powered
     # a boiler or pump alone marks the plant but does not power the group
     only_boiler = F.pole_groups([*p, ent("boiler", 0, 2)])[0]
-    assert only_boiler.touches_plant and not only_boiler.powered
+    assert only_boiler.touches_plant
+    assert not only_boiler.powered
     medium = F.pole_groups([pole(0, 0, "medium-electric-pole"), ent("lab", 4.9, 0)])[0]
     assert medium.consumers == 1  # 3.5 + 1.5 > 4.9
     assert F.pole_groups([pole(0, 0), ent("lab", 4.9, 0)])[0].consumers == 0  # 2.5 + 1.5 < 4.9
@@ -214,7 +226,8 @@ def test_az172_passes_macro_features_through(macro_trace):
     assert ex.dim == 172 + 2 == len(ex.names)
     assert F.az172_quality(macro_trace) == "full"
     x = ex.extract(macro_trace)
-    assert x.shape == (len(macro_trace.snapshots), ex.dim) and np.isfinite(x).all()
+    assert x.shape == (len(macro_trace.snapshots), ex.dim)
+    assert np.isfinite(x).all()
     m = macro_trace.macro
     valid, full = ex.names.index("az172:valid"), ex.names.index("az172:full")
     seen = set()
@@ -225,10 +238,12 @@ def test_az172_passes_macro_features_through(macro_trace):
         seen.add(j)
         row = x[st["snap_before"]]
         assert np.array_equal(row[:172], m["features"][j])
-        assert row[valid] == 1.0 and row[full] == 1.0
+        assert row[valid] == 1.0
+        assert row[full] == 1.0
     assert len(seen) == len(m["action"])
     other = [k for k in range(len(x)) if x[k, valid] == 0.0]
-    assert other and all(not x[k, :172].any() for k in other)
+    assert other
+    assert all(not x[k, :172].any() for k in other)
     assert np.array_equal(ex(macro_trace, macro_trace.steps[0]["snap_before"]), x[0])
 
 
@@ -238,9 +253,11 @@ def test_az172_best_effort_from_a_compiler_trace(compiler_trace):
     ex = F.EXTRACTORS["az172-v1"]
     assert F.az172_quality(compiler_trace) == "partial"
     x = ex.extract(compiler_trace)
-    assert x.shape == (len(compiler_trace.snapshots), ex.dim) and np.isfinite(x).all()
+    assert x.shape == (len(compiler_trace.snapshots), ex.dim)
+    assert np.isfinite(x).all()
     valid, full = ex.names.index("az172:valid"), ex.names.index("az172:full")
-    assert (x[:, valid] == 1.0).all() and (x[:, full] == 0.0).all()
+    assert (x[:, valid] == 1.0).all()
+    assert (x[:, full] == 0.0).all()
     k = 35
     snap = compiler_trace.snapshots[k]
     assert x[k, 0] == pytest.approx(snap["tick"] / 60.0 / macro.T_SCALE, rel=1e-5)
@@ -249,11 +266,13 @@ def test_az172_best_effort_from_a_compiler_trace(compiler_trace):
         math.log1p(snap["inventory"]["iron-plate"]) / 5.0, rel=1e-5
     )
     # steam-power researched in the raw snapshot -> bit 0 -> feature 25
-    assert x[k, 25] == 1.0 and x[0, 25] == 0.0
+    assert x[k, 25] == 1.0
+    assert x[0, 25] == 0.0
     # the legality mask is all False in the derived vector
     assert not x[k, macro.N_STATE_FEATURES : 172].any()
     # the power plant is there from step n//4: feature 33
-    assert x[k, 33] == 1.0 and x[0, 33] == 0.0
+    assert x[k, 33] == 1.0
+    assert x[0, 33] == 0.0
 
 
 def test_az172_on_an_empty_trace():
@@ -263,7 +282,8 @@ def test_az172_on_an_empty_trace():
         steps = []
 
     x = F.EXTRACTORS["az172-v1"].extract(T())
-    assert x.shape == (1, 174) and np.isfinite(x).all()
+    assert x.shape == (1, 174)
+    assert np.isfinite(x).all()
 
 
 def test_az172_ignores_macro_indices_outside_the_stream(macro_trace):
@@ -274,4 +294,5 @@ def test_az172_ignores_macro_indices_outside_the_stream(macro_trace):
 
     x = F.EXTRACTORS["az172-v1"].extract(T())
     valid = F.EXTRACTORS["az172-v1"].names.index("az172:valid")
-    assert x[3, valid] == 0.0 and x[4, valid] == 0.0
+    assert x[3, valid] == 0.0
+    assert x[4, valid] == 0.0

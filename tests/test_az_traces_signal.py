@@ -48,11 +48,14 @@ def test_planted_state_signal_is_found(planted_coal):
     tab = S.signal_table(train, held, ["L4_step_recovered"], ["raw-counts-v1"], seed=1)
     r = one(tab, "L4_step_recovered")
     assert r.verdict == "SIGNAL", r.reason
-    assert r.skill_best_null > 0.2 and r.boot_lower > 0
+    assert r.skill_best_null > 0.2
+    assert r.boot_lower > 0
     assert r.loss_probe < r.shuffle_p5 < r.shuffle_p50 < r.shuffle_p95
     assert r.loss_probe < min(r.loss_const, r.loss_step)
-    assert r.n_train_seeds == len(TRAIN) and r.n_test_seeds == len(HELD)
-    assert r.n_train_rows == len(TRAIN) * 2 * 60 and r.n_test_rows == len(HELD) * 2 * 60
+    assert r.n_train_seeds == len(TRAIN)
+    assert r.n_test_seeds == len(HELD)
+    assert r.n_train_rows == len(TRAIN) * 2 * 60
+    assert r.n_test_rows == len(HELD) * 2 * 60
     assert S.passing(tab) == [("L4_step_recovered", "raw-counts-v1")]
 
 
@@ -74,7 +77,8 @@ def test_planted_regression_signal(tmp_path):
     tab = S.signal_table(train, held, ["L5_step_ticks"], ["raw-counts-v1"], seed=2)
     r = one(tab, "L5_step_ticks")
     assert r.verdict == "SIGNAL", r.reason
-    assert r.skill_const > 0.3 and r.model in ("linear", "mlp")
+    assert r.skill_const > 0.3
+    assert r.model in ("linear", "mlp")
 
 
 # -- (b) pure noise: nothing passes ----------------------------------------------------------------
@@ -100,8 +104,10 @@ def test_a_single_class_family_is_degenerate_not_faked(noise_all_success):
     train, held = noise_all_success
     tab = S.signal_table(train, held, ["L2_success", "L1_macro"], ["raw-counts-v1"], seed=3)
     for r in tab:
-        assert r.verdict == "DEGENERATE" and r.reason
-        assert np.isnan(r.skill_best_null) and r.n_train_rows in (0, len(TRAIN) * 2 * 60)
+        assert r.verdict == "DEGENERATE"
+        assert r.reason
+        assert np.isnan(r.skill_best_null)
+        assert r.n_train_rows in (0, len(TRAIN) * 2 * 60)
     assert S.passing(tab) == []
 
 
@@ -115,7 +121,8 @@ def test_a_label_explained_by_progress_has_no_signal(tmp_path):
     assert r.skill_const > 0.7, "the probe does fit it well"
     assert r.verdict == "NO-SIGNAL"
     assert r.loss_step < 0.1 * r.loss_const, "the step-index null explains it"
-    assert r.skill_step <= S.DEFAULT_MARGIN and r.skill_best_null <= S.DEFAULT_MARGIN
+    assert r.skill_step <= S.DEFAULT_MARGIN
+    assert r.skill_best_null <= S.DEFAULT_MARGIN
     assert "step-index null" in r.reason
 
 
@@ -134,7 +141,8 @@ def test_fewer_than_three_heldout_seeds_is_insufficient(tmp_path):
     train, held = make_corpus(tmp_path, TRAIN, (200, 201), plant="coal-fail")
     tab = S.signal_table(train, held, ["L4_step_recovered", "L5_step_ticks"], ["raw-counts-v1"])
     assert [r.verdict for r in tab] == ["INSUFFICIENT"] * 2
-    assert "held-out seeds" in tab[0].reason and "2" in tab[0].reason
+    assert "held-out seeds" in tab[0].reason
+    assert "2" in tab[0].reason
     assert S.passing(tab) == []
 
 
@@ -143,12 +151,14 @@ def test_too_few_rows_or_train_seeds_is_insufficient(tmp_path):
     r = one(
         S.signal_table(train, held, ["L4_step_recovered"], ["raw-counts-v1"]), "L4_step_recovered"
     )
-    assert r.verdict == "INSUFFICIENT" and "rows" in r.reason
+    assert r.verdict == "INSUFFICIENT"
+    assert "rows" in r.reason
     train, held = make_corpus(tmp_path / "b", (1,), HELD, n_steps=100)
     r = one(
         S.signal_table(train, held, ["L4_step_recovered"], ["raw-counts-v1"]), "L4_step_recovered"
     )
-    assert r.verdict == "INSUFFICIENT" and "train seeds" in r.reason
+    assert r.verdict == "INSUFFICIENT"
+    assert "train seeds" in r.reason
 
 
 # -- determinism, the table, the report ------------------------------------------------------------
@@ -209,9 +219,11 @@ def test_shuffle_modes(tmp_path):
         np.array([0, 0, 0, 1, 1, 2, 2]),
     )
     within = S._shuffle_perm(pool, np.random.default_rng(0), "within")
-    assert (pool.block[within] == pool.block).all() and sorted(within) == list(range(7))
+    assert (pool.block[within] == pool.block).all()
+    assert sorted(within) == list(range(7))
     across = S._shuffle_perm(pool, np.random.default_rng(0), "traces")
-    assert across.min() >= 0 and across.max() < 7
+    assert across.min() >= 0
+    assert across.max() < 7
 
 
 # -- the probes ------------------------------------------------------------------------------------
@@ -245,7 +257,8 @@ def test_class_probe_separates_classes_and_gives_probabilities():
     spec = S.select_probe(x, y, m, seeds, "class", np.random.default_rng(1), n_classes=3)
     pred = S.fit_probe(x, y, m, "class", spec, np.random.default_rng(2), n_classes=3)
     p = pred.predict(x)
-    assert p.shape == (450, 3) and np.allclose(p.sum(1), 1.0)
+    assert p.shape == (450, 3)
+    assert np.allclose(p.sum(1), 1.0)
     assert (p.argmax(1) == y).mean() > 0.9
 
 
@@ -258,7 +271,9 @@ def test_absent_classes_get_a_small_floor_probability():
         x, y, np.ones(100, bool), "class", spec, np.random.default_rng(0), n_classes=4
     )
     p = pred.predict(x)
-    assert p.shape == (100, 4) and (p[:, 2:] > 0).all() and np.allclose(p.sum(1), 1.0)
+    assert p.shape == (100, 4)
+    assert (p[:, 2:] > 0).all()
+    assert np.allclose(p.sum(1), 1.0)
     assert p[:, 2:].max() < 1e-2
 
 
@@ -305,9 +320,11 @@ def test_load_traces_and_cli(tmp_path, capsys, monkeypatch):
         ]
     )
     text = capsys.readouterr().out
-    assert rc == 0 and "SIGNAL" in text
+    assert rc == 0
+    assert "SIGNAL" in text
     data = json.loads(out.read_text())
-    assert data[0]["family"] == "L4_step_recovered" and data[0]["verdict"] == "SIGNAL"
+    assert data[0]["family"] == "L4_step_recovered"
+    assert data[0]["verdict"] == "SIGNAL"
     rc = S.main(
         [
             "--train",
