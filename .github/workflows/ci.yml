@@ -27,8 +27,47 @@ jobs:
         run: uv run --no-sync ruff check .
       - name: Tests with coverage floor
         run: uv run --no-sync pytest -m "not game and not slow" --cov --cov-fail-under=93 -q
+
+  slow-sim:
+    # The whole-mission simulator runs (`-m slow`), one job per long mission so the
+    # wall clock is the longest mission, not their sum (in one step they ran 1.5-4 h
+    # and crowded GitHub's 6 h job limit). `rest` runs every other slow test, so a
+    # new one is never left out. `game` tests need the headless Factorio binary
+    # from the nix store, which this runner never has (as in the test job above).
+    name: slow-sim (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [m8, m10, lp, rest]
+        include:
+          - shard: m8
+            select: tests/test_speedrun_sim.py::test_m8_reaches_blue_science_at_rate
+          - shard: m10
+            select: tests/test_speedrun_sim.py::test_m10_launches_a_rocket
+          - shard: lp
+            select: tests/test_speedrun_sim.py::test_the_lp_build_order_launches_a_rocket_sooner_than_the_default
+          - shard: rest
+            select: >-
+              --deselect tests/test_speedrun_sim.py::test_m8_reaches_blue_science_at_rate
+              --deselect tests/test_speedrun_sim.py::test_m10_launches_a_rocket
+              --deselect tests/test_speedrun_sim.py::test_the_lp_build_order_launches_a_rocket_sooner_than_the_default
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install
+        # Same locked, prebuilt-wheel install as the test job.
+        run: >-
+          uv sync --locked --python 3.13 --no-build --no-install-project
+          --extra lp --extra rx --extra plot --extra az --group dev
       - name: Whole-mission simulator runs
-        run: uv run --no-sync pytest -m slow -q
+        env:
+          SELECT: ${{ matrix.select }}
+        # SELECT is word-split on purpose: node ids and --deselect flags, no globs.
+        run: uv run --no-sync pytest -m "slow and not game" -q --durations=0 $SELECT
 
   az-torch:
     # The offline AZ training tools import torch, which the job above never installs:
