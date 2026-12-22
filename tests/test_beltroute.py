@@ -458,3 +458,53 @@ def test_belt_tiles():
     pieces = [Entity("transport-belt", 1.5, 2.5, E), Entity("transport-belt", -0.5, -3.5, N)]
     assert belt_tiles(pieces) == {(1, 2), (-1, -4)}
     assert belt_tiles([]) == set()
+
+
+# ---------------------------------------------------------------- start_dir
+
+
+def _collector_case():
+    """The model-map m5-6333 shape: a drill collector belt at (0, -1) runs
+    south into the start (0, 0); the goal lies north, past the collector."""
+    built = {(0, -1), (-1, -1), (-2, -1), (1, -1)}  # collector + its neighbours
+    return built.__contains__, (0, 0), (0, -6)
+
+
+def test_without_start_dir_the_route_may_hop_back_over_its_feeder():
+    """The old behaviour, kept as the default: an entrance on the start facing
+    north, which the collector belt (moving south) would feed from its front."""
+    blocked, start, goal = _collector_case()
+    pieces = route_belt(start, goal, blocked, bounds=(-4, -8, 4, 2))
+    assert pieces[0].extra == {"type": "input"}
+    assert pieces[0].direction == N
+
+
+def test_start_dir_never_doubles_back_against_the_feeding_flow():
+    blocked, start, goal = _collector_case()
+    pieces = route_belt(start, goal, blocked, start_dir=S, bounds=(-4, -8, 4, 2))
+    walk(pieces, start, goal)
+    first = pieces[0]
+    assert first.direction != N, "leaves the start against the flow arriving from the north"
+    if first.extra.get("type") == "input":
+        assert first.direction == S
+
+
+def test_start_dir_allows_a_straight_hop_from_the_start():
+    pieces = route_belt((0, 0), (5, 0), wall(1, 3), start_dir=E, bounds=(0, -2, 5, 2))
+    walk(pieces, (0, 0), (5, 0))
+    assert pieces[0].extra == {"type": "input"}
+    assert pieces[0].direction == E
+
+
+def test_start_dir_forbids_a_hop_sideways_from_the_start():
+    # Only a hop east would cross the wall at once; arriving travelling
+    # north the start's entrance cannot face east, so the surface detour wins.
+    blocked = wall(1, 3, y0=-1, y1=1)
+    pieces = route_belt((0, 0), (5, 0), blocked, start_dir=N, bounds=(0, -4, 5, 4))
+    walk(pieces, (0, 0), (5, 0))
+    assert pieces[0].extra.get("type") != "input" or pieces[0].direction == N
+
+
+def test_start_dir_must_be_a_cardinal_direction():
+    with pytest.raises(RouteError, match="start_dir"):
+        route_belt((0, 0), (3, 0), never, start_dir=2)

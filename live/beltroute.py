@@ -15,8 +15,12 @@ Rules: an underground entrance must be entered travelling the hop direction
 belt may then turn), an exit cannot immediately be another entrance, a hop
 never passes over the start or the goal, the goal is an exit only if the
 hop's direction matches `end_dir`, and the goal is never fed from the tile it
-faces (head-on belts). Ties break by insertion order, so the result is
-deterministic.
+faces (head-on belts). With `start_dir` (the direction items already
+travel as they arrive on the start tile, from a drill collector or a
+module's output lane) the route never leaves the start against that flow:
+no surface step back and no underground hop except straight on - an
+entrance fed from its front takes nothing. Ties break by insertion order,
+so the result is deterministic.
 
 Not modelled: an unrelated underground of the same tier lying inside a hop's
 gap (Factorio would pair with it). The caller's `blocked` should cover that.
@@ -76,6 +80,7 @@ class _RouteContext:
     blocked: Callable[[Tile], bool]
     underground: str | None
     max_gap: int
+    start_dir: int | None = None
     free: dict[Tile, bool] = field(default_factory=dict)
 
     def inside(self, t: Tile) -> bool:
@@ -134,6 +139,8 @@ def _expand_surface(
     for d in DIRS:
         if not _surface_dir_allowed(arr, hopped, d):
             continue
+        if arr is None and ctx.start_dir is not None and d == _opposite(ctx.start_dir):
+            continue  # back against the flow arriving on the start tile
         dx, dy = STEP[d]
         nt = (tile[0] + dx, tile[1] + dy)
         if nt == ctx.start or not ctx.is_free(nt):
@@ -174,7 +181,13 @@ def _expand_underground(
     _, arr, hopped = state
     if ctx.underground is None or hopped:
         return
-    for d in DIRS if arr is None else (arr,):
+    if arr is not None:
+        dirs: tuple[int, ...] = (arr,)
+    elif ctx.start_dir is not None:
+        dirs = (ctx.start_dir,)  # the start's entrance is fed from behind
+    else:
+        dirs = DIRS
+    for d in dirs:
         _expand_underground_dir(ctx, state, g, d, push)
 
 
@@ -256,6 +269,7 @@ def route_belt(
     blocked: Callable[[Tile], bool],
     *,
     end_dir: int | None = None,
+    start_dir: int | None = None,
     belt: str = "transport-belt",
     underground: str | None = "underground-belt",
     max_gap: int = 4,
@@ -264,12 +278,15 @@ def route_belt(
     """Belt pieces from start to goal inclusive, in travel order.
 
     Surface belts face the next tile; the goal faces `end_dir` (or keeps the
-    last step's direction). Underground pairs carry extra={"type": "input"} /
-    {"type": "output"} and both face the direction of travel.
+    last step's direction). `start_dir`, when given, is the direction items
+    travel as they reach `start`; the route does not double back against it.
+    Underground pairs carry extra={"type": "input"} / {"type": "output"} and
+    both face the direction of travel.
     """
     start, goal = (int(start[0]), int(start[1])), (int(goal[0]), int(goal[1]))
-    if end_dir is not None and end_dir not in STEP:
-        raise RouteError(f"end_dir {end_dir} is not one of N/E/S/W")
+    for label, d in (("end_dir", end_dir), ("start_dir", start_dir)):
+        if d is not None and d not in STEP:
+            raise RouteError(f"{label} {d} is not one of N/E/S/W")
     if bounds is None:
         bounds = (
             min(start[0], goal[0]) - DEFAULT_PAD,
@@ -285,6 +302,7 @@ def route_belt(
         blocked=blocked,
         underground=underground,
         max_gap=max_gap,
+        start_dir=start_dir,
     )
     _validate_endpoints(ctx)
     if start == goal:

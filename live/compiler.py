@@ -2966,12 +2966,24 @@ class Compiler:
         ox, oy = src.origin
         sx, sy = STEP_OF[src.port_dir]
         start = (src.out_port[0] + ox + sx, src.out_port[1] + oy + sy)
-        return self.route_into(start, dst, item, src.name)
+        return self.route_into(start, dst, item, src.name, start_dir=src.port_dir)
 
     def route_into(
-        self, start: tuple[int, int], dst: Module, item: str, src_name: str
+        self,
+        start: tuple[int, int],
+        dst: Module,
+        item: str,
+        src_name: str,
+        start_dir: int | None = None,
     ) -> list[Entity]:
-        """Lay a belt from the free tile `start` into `dst`'s input port for `item`."""
+        """Lay a belt from the free tile `start` into `dst`'s input port for `item`.
+
+        `start_dir` is the direction items already travel as they reach
+        `start`. Without it the router once began a drill column's lane with
+        an underground entrance facing back up the column, fed from its front
+        by the collector belt: it took nothing, and red science's copper
+        column starved (model map, m5-6333-wait with the hand columns).
+        """
         if item not in dst.in_ports:
             raise CompileError(f"no belt port on {dst.name} for {item}")
         hx, hy = dst.in_ports[item]
@@ -2997,7 +3009,9 @@ class Compiler:
             )
 
         try:
-            pieces = beltroute.route_belt(start, goal, blocked, end_dir=dst.port_dir)
+            pieces = beltroute.route_belt(
+                start, goal, blocked, end_dir=dst.port_dir, start_dir=start_dir
+            )
         except beltroute.RouteError as exc:
             raise CompileError(f"belt {src_name} -> {dst.name} ({item}): {exc}") from exc
         tiles = sorted(beltroute.belt_tiles(pieces))
@@ -3087,7 +3101,8 @@ class Compiler:
         for t in pole_tiles:
             self.clear_block(t[0], t[1], 1, 1)
             self.place(CELL_POLE, t, belted=True, tag=tag)
-        self.route_into(start, dst, item, f"drills-{resource}")
+        # The collector runs south (direction 8) into `start`.
+        self.route_into(start, dst, item, f"drills-{resource}", start_dir=8)
         self.notes.append(f"{dst.name}: {count}x {drill} on {resource} belted into its {item} lane")
 
     def recipe_limit(self, mod: Module, recipe: str) -> dict[str, int] | None:
