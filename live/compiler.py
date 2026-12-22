@@ -37,7 +37,7 @@ with their recipes set but without pipes, and the module is recorded in
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from factorio_bot import gamedata, layout, lp, solver, techstate
 from factorio_bot.blueprint import Entity, assemble, encode
@@ -219,6 +219,79 @@ class SiteBook:
         self.reserve_tiles(tiles)
         return site
 
+    def _tile_free(self, tile: tuple[int, int]) -> bool:
+        return tile not in self.reserved and tile not in self.terrain.water
+
+    @staticmethod
+    def _column_tiles(
+        x0: int, y0: int, count: int
+    ) -> tuple[list[tuple[int, int]], list[tuple[int, int]], list[tuple[int, int]]]:
+        last = 3 * (count - 1) + 2  # collector rows y0+1 .. y0+last
+        drills = [(x0 + i, y0 + j) for i in range(3) for j in range(3 * count)]
+        belt = [(x0 + 3, y0 + j) for j in range(1, last + 1)]
+        poles = [(x0 - 1, y0 + 3 * k + 1) for k in range(count)]
+        return drills, belt, poles
+
+    def _column_fits(
+        self,
+        drills: list[tuple[int, int]],
+        extras: list[tuple[int, int]],
+        patch_set: set[tuple[int, int]],
+    ) -> bool:
+        if not all(t in patch_set and self._tile_free(t) for t in drills):
+            return False
+        return all(self._tile_free(t) for t in extras)
+
+    def _column_ore(
+        self,
+        gd: GameData,
+        drill: str,
+        count: int,
+        x0: int,
+        y0: int,
+        patch_set: set[tuple[int, int]],
+        excluded: set[tuple[int, int]],
+    ) -> tuple[float, bool]:
+        """What the column can mine that no other drill does, and whether
+        it shares any ore with one."""
+        area: set[tuple[int, int]] = set()
+        for k in range(count):
+            cx, cy = gd.entity_center(drill, x0, y0 + 3 * k)
+            area.update(mining_area(drill, cx, cy, gd))
+        shared = {t for t in area if t in excluded and t in patch_set}
+        held = sum(self.terrain.amount(t) for t in area - shared if t in patch_set)
+        return held, bool(shared)
+
+    def _candidate_column(
+        self, x0: int, y0: int, count: int, patch_set: set[tuple[int, int]]
+    ) -> list[tuple[int, int]] | None:
+        drills, belt, poles = self._column_tiles(x0, y0, count)
+        if not self._column_fits(drills, belt + poles, patch_set):
+            return None
+        return drills + belt + poles
+
+    def _iter_column_candidates(
+        self,
+        patch: list[tuple[int, int]],
+        near: tuple[float, float],
+        count: int,
+        patch_set: set[tuple[int, int]],
+    ):
+        def dist(t: tuple[int, int]) -> float:
+            return math.hypot(t[0] - near[0], t[1] - near[1])
+
+        limit: float | None = None
+        for x0, y0 in sorted(patch, key=lambda t: (dist(t), t)):
+            d = dist((x0, y0))
+            if limit is not None and d > limit:
+                break
+            tiles = self._candidate_column(x0, y0, count, patch_set)
+            if tiles is None:
+                continue
+            if limit is None:
+                limit = d + self.COLUMN_REACH
+            yield (x0, y0), tiles
+
     def find_column(
         self,
         gd: GameData,
@@ -242,53 +315,23 @@ class SiteBook:
         row's column, and the calibrated x10 sim ran every boiler dry at
         m5-4345.
         """
-        w, h = gd.entity_size(drill)
-        if (w, h) != (3, 3):
+        if gd.entity_size(drill) != (3, 3):
             raise CompileError(f"a drill column wants 3x3 drills, not {drill}")
         patch = self.terrain.patch(resource)
         if not patch:
             raise CompileError(f"no {resource} on this map")
         patch_set = set(patch)
         excluded = set(exclude)
-        last = 3 * (count - 1) + 2  # collector rows y0+1 .. y0+last
-
-        def free(t: tuple[int, int]) -> bool:
-            return t not in self.reserved and t not in self.terrain.water
-
-        def ore(x0: int, y0: int) -> tuple[float, bool]:
-            """What the column can mine that no other drill does, and whether
-            it shares any ore with one."""
-            area: set[tuple[int, int]] = set()
-            for k in range(count):
-                cx, cy = gd.entity_center(drill, x0, y0 + 3 * k)
-                area.update(mining_area(drill, cx, cy, gd))
-            shared = {t for t in area if t in excluded and t in patch_set}
-            held = sum(self.terrain.amount(t) for t in area - shared if t in patch_set)
-            return held, bool(shared)
-
-        def dist(t: tuple[int, int]) -> float:
-            return math.hypot(t[0] - near[0], t[1] - near[1])
 
         # A column sharing ore only when no other fits (a small patch).
         best: tuple[bool, float, tuple[int, int], list[tuple[int, int]]] | None = None
-        first = None
-        for x0, y0 in sorted(patch, key=lambda t: (dist(t), t)):
-            if first is not None and dist((x0, y0)) > first + self.COLUMN_REACH:
-                break
-            drills = [(x0 + i, y0 + j) for i in range(3) for j in range(3 * count)]
-            belt = [(x0 + 3, y0 + j) for j in range(1, last + 1)]
-            poles = [(x0 - 1, y0 + 3 * k + 1) for k in range(count)]
-            if not all(t in patch_set and free(t) for t in drills):
-                continue
-            if not all(free(t) for t in belt + poles):
-                continue
-            if first is None:
-                first = dist((x0, y0))
-            held, shared = ore(x0, y0)
+        for (x0, y0), tiles in self._iter_column_candidates(patch, near, count, patch_set):
+            held, shared = self._column_ore(gd, drill, count, x0, y0, patch_set, excluded)
             if held >= need and not shared:
-                return (x0, y0), held, drills + belt + poles
-            if best is None or (not shared, held) > best[:2]:
-                best = (not shared, held, (x0, y0), drills + belt + poles)
+                return (x0, y0), held, tiles
+            candidate = (not shared, held, (x0, y0), tiles)
+            if best is None or candidate[:2] > best[:2]:
+                best = candidate
         if best is None:
             raise CompileError(f"no column of {count} {drill} fits on the {resource} patch")
         return best[2], best[1], best[3]
@@ -535,6 +578,11 @@ class Config:
     cell_machines: int = 8
     #: Route-aware reordering of build layers (live/routeopt.py, campaign C10 step 2).
     route_opt: bool = True
+    #: C4 m5-2819: the plates the run's hands take come from belted smelting
+    #: columns of their own that end in a chest (Compiler.hand_feeders), not
+    #: from the monitor chest, which only the simulator fills. A map with no
+    #: room for their drill columns compiles without them (a layout gap).
+    hand_columns: bool = True
 
 
 #: Researched with hand-made science at the end of M3 (what M5 needs first).
@@ -567,6 +615,7 @@ class Compiler:
     ):
         self.gd = gd or gamedata.load()
         source = terrain or SimMap.nauvis_like()
+        self._source = source
         # The compiler owns a copy: clearing a block or chopping a tree is a
         # projection of what the run will have done by that point, and the
         # caller's map must not change underneath it.
@@ -592,6 +641,15 @@ class Compiler:
         self._milestone = "M0"
         self._bus_chest: tuple[float, float] | None = None
         self._bus_chest_step: m.Step | None = None
+        # Logistics v1 (C4, m5-2819): plate -> the chest a belted smelting
+        # column of its own fills, where the run's hands take that plate.
+        self.plate_chests: dict[str, tuple[float, float]] = {}
+        # The plates that get such a column: the hands take them there, so the
+        # bus smeltery makes no hand allowance of them (extend_smeltery).
+        self.hand_plates: frozenset[str] = frozenset()
+        # The tile in front of each belted module's input port: where that
+        # lane's belt has to come in, so no pole may stand there.
+        self.port_fronts: set[tuple[int, int]] = set()
         # (drill, furnace, plate) pairs from M2: they mine and smelt on their
         # own, so later milestones only have to fuel them and take the output.
         self.pairs: list[tuple[tuple[float, float], tuple[float, float], str]] = []
@@ -1032,6 +1090,53 @@ class Compiler:
         for res in self.gd.minables[name].results if name in self.gd.minables else ():
             self.stock[res.name] = self.stock.get(res.name, 0) + int(res.amount)
 
+    @staticmethod
+    def _place_params(
+        entity: str,
+        cx: float,
+        cy: float,
+        direction: int,
+        connected: bool,
+        belted: bool,
+        kind: str | None,
+        filters: list[str] | None,
+    ) -> dict:
+        params: dict = {"entity": entity, "x": cx, "y": cy, "direction": direction}
+        if connected:
+            params["connected"] = True
+        if belted:
+            params["belted"] = True
+        if kind:
+            params["type"] = kind
+        if filters is not None:
+            params["filters"] = list(filters)
+        return params
+
+    def _record_placed_entity(
+        self,
+        entity: str,
+        cx: float,
+        cy: float,
+        footprint: set[tuple[int, int]],
+        connected: bool,
+        belted: bool,
+    ) -> None:
+        self.built.update(footprint)
+        if entity in self.gd.machines or entity in self.gd.silos:
+            self.machine_at[(cx, cy)] = entity
+        if walk_over(entity):
+            self.walk_over.update(footprint)
+        if entity in self.gd.drills:
+            self.drilled.update(mining_area(entity, cx, cy, self.gd))
+        if self._burner(entity):
+            # Empty when placed; a belt's inserter may fuel it on its own, so
+            # a belted burner is only ever topped up to a level.
+            self.fuel_bound[(cx, cy)] = self._stack(FUEL) if belted else 0
+        if entity in self.gd.poles:
+            self.poles.append((cx, cy))
+            if not connected:
+                self.wired_poles.append((cx, cy))
+
     def place(
         self,
         entity: str,
@@ -1052,6 +1157,7 @@ class Compiler:
         cx, cy = self.gd.entity_center(entity, tile[0], tile[1], direction)
         item = self.gd.entities[entity].item if entity in self.gd.entities else entity
         w, h = self.gd.entity_size(entity, direction)
+        footprint = {(tile[0] + i, tile[1] + j) for i in range(w) for j in range(h)}
         # Stand well clear and arrive accurately: the walk's tolerance has to
         # be smaller than the stand-off, or the character can end up on the
         # build site anyway (its collision then blocks the placement).
@@ -1061,21 +1167,9 @@ class Compiler:
             reach=7.0,
             tol=1.0,
             stand_off=3.0 + max(w, h) / 2,
-            seal=(
-                frozenset()
-                if walk_over(entity)
-                else frozenset((tile[0] + i, tile[1] + j) for i in range(w) for j in range(h))
-            ),
+            seal=frozenset() if walk_over(entity) else frozenset(footprint),
         )
-        params: dict = {"entity": entity, "x": cx, "y": cy, "direction": direction}
-        if connected:
-            params["connected"] = True
-        if belted:
-            params["belted"] = True
-        if kind:
-            params["type"] = kind
-        if filters is not None:
-            params["filters"] = list(filters)
+        params = self._place_params(entity, cx, cy, direction, connected, belted, kind, filters)
         self.emit(
             "place",
             params,
@@ -1090,22 +1184,7 @@ class Compiler:
             timeout=60.0,
         )
         self.stock[item] = max(0, self.stock.get(item, 0) - 1)
-        footprint = {(tile[0] + i, tile[1] + j) for i in range(w) for j in range(h)}
-        self.built.update(footprint)
-        if entity in self.gd.machines or entity in self.gd.silos:
-            self.machine_at[(cx, cy)] = entity
-        if walk_over(entity):
-            self.walk_over.update(footprint)
-        if entity in self.gd.drills:
-            self.drilled.update(mining_area(entity, cx, cy, self.gd))
-        if self._burner(entity):
-            # Empty when placed; a belt's inserter may fuel it on its own, so
-            # a belted burner is only ever topped up to a level.
-            self.fuel_bound[(cx, cy)] = self._stack(FUEL) if belted else 0
-        if entity in self.gd.poles:
-            self.poles.append((cx, cy))
-            if not connected:
-                self.wired_poles.append((cx, cy))
+        self._record_placed_entity(entity, cx, cy, footprint, connected, belted)
         if recipe is not None:
             self.set_recipe((cx, cy), recipe)
         return (cx, cy)
@@ -1662,7 +1741,7 @@ class Compiler:
         long it drifts. A wait-then-take against the chest is checked at
         runtime, so a drifted projection cannot strand a craft.
         """
-        if self._bus_chest is not None and self.smelter_built.get(item):
+        if self.plate_source(item) is not None:
             # Not "top up to count" but "fetch count": the projection is never
             # trusted for plates, because the take is verified at runtime and
             # a spare plate in the pocket costs nothing.
@@ -1787,8 +1866,7 @@ class Compiler:
                 pairs = any(p[2] == plate for p in self.pairs)
                 if (
                     pairs
-                    and self._bus_chest is not None
-                    and self.smelter_built.get(plate)
+                    and self.plate_source(plate) is not None
                     and not self.pairs_have_ore(plate, want)
                 ):
                     # The bootstrap pairs' ore is spent (the map says how much
@@ -2232,6 +2310,89 @@ class Compiler:
             self.place(CELL_POLE, tile, tag="cell-pole")
         raise CompileError(f"pole line to {target} did not converge")
 
+    @staticmethod
+    def _wire_hops(reach: float) -> list[tuple[int, int]]:
+        r = int(reach)
+        return [
+            (dx, dy)
+            for dx in range(-r, r + 1)
+            for dy in range(-r, r + 1)
+            if (dx or dy) and math.hypot(dx, dy) <= reach
+        ]
+
+    def _can_place_wire_pole(
+        self,
+        tile: tuple[int, int],
+        bounds: tuple[int, int, int, int],
+        came: dict[tuple[int, int], tuple[int, int] | None],
+        avoid: set[tuple[int, int]] | frozenset[tuple[int, int]],
+    ) -> bool:
+        x0, y0, x1, y1 = bounds
+        if tile in came or not (x0 <= tile[0] <= x1 and y0 <= tile[1] <= y1):
+            return False
+        if tile in self.built or tile in avoid or tile in self.terrain.water:
+            return False
+        return tile not in self.port_fronts  # a lane's belt comes in here
+
+    def _seed_wire_frontier(
+        self,
+        bounds: tuple[int, int, int, int],
+        target: tuple[float, float],
+        reach: float,
+    ) -> tuple[list, dict[tuple[int, int], tuple[int, int] | None]]:
+        import heapq
+
+        x0, y0, x1, y1 = bounds
+        frontier: list = []
+        came: dict[tuple[int, int], tuple[int, int] | None] = {}
+        for p in self.wired_poles:
+            if x0 <= p[0] <= x1 and y0 <= p[1] <= y1:
+                t = (int(math.floor(p[0])), int(math.floor(p[1])))
+                came[t] = None
+                heapq.heappush(
+                    frontier, (math.hypot(p[0] - target[0], p[1] - target[1]) / reach, 0, t)
+                )
+        return frontier, came
+
+    def _search_wire_goal(
+        self,
+        targets: list[tuple[float, float]],
+        target: tuple[float, float],
+        bounds: tuple[int, int, int, int],
+        reach: float,
+        avoid: set[tuple[int, int]] | frozenset[tuple[int, int]],
+    ) -> tuple[dict[tuple[int, int], tuple[int, int] | None], tuple[int, int] | None]:
+        import heapq
+
+        hops = self._wire_hops(reach)
+        frontier, came = self._seed_wire_frontier(bounds, target, reach)
+        while frontier:
+            _f, g, t = heapq.heappop(frontier)
+            cx, cy = t[0] + 0.5, t[1] + 0.5
+            if came[t] is not None and any(
+                math.hypot(cx - tx, cy - ty) <= reach for tx, ty in targets
+            ):
+                return came, t
+            for dx, dy in hops:
+                n = (t[0] + dx, t[1] + dy)
+                if not self._can_place_wire_pole(n, bounds, came, avoid):
+                    continue
+                came[n] = t
+                h = math.hypot(n[0] + 0.5 - target[0], n[1] + 0.5 - target[1]) / reach
+                heapq.heappush(frontier, (g + 1 + h, g + 1, n))
+        return came, None
+
+    @staticmethod
+    def _reconstruct_wire_chain(
+        came: dict[tuple[int, int], tuple[int, int] | None], goal: tuple[int, int]
+    ) -> list[tuple[int, int]]:
+        chain: list[tuple[int, int]] = []
+        t: tuple[int, int] | None = goal
+        while t is not None and came[t] is not None:
+            chain.append(t)
+            t = came[t]
+        return chain
+
     def _wire_chain(
         self, targets: list[tuple[float, float]], avoid: set[tuple[int, int]] = frozenset()
     ) -> None:
@@ -2243,64 +2404,27 @@ class Compiler:
         on (`avoid`: tiles about to be built on), reserved or not: a module's
         own margin is where its wire usually comes in.
         """
-        import heapq
-
         reach = self.gd.poles[CELL_POLE]["wire_reach"]
         if not self.wired_poles:
             raise CompileError(f"no wired pole to reach {targets[0]} from")
 
-        def gap(a: tuple[float, float], b: tuple[float, float]) -> float:
-            return math.hypot(a[0] - b[0], a[1] - b[1])
-
-        def near_target(c: tuple[float, float]) -> bool:
-            return any(gap(c, t) <= reach for t in targets)
-
         src, target = min(
-            ((p, t) for p in self.wired_poles for t in targets), key=lambda pt: gap(*pt)
+            ((p, t) for p in self.wired_poles for t in targets),
+            key=lambda pt: math.hypot(pt[0][0] - pt[1][0], pt[0][1] - pt[1][1]),
         )
-        if gap(src, target) <= reach:
+        if math.hypot(src[0] - target[0], src[1] - target[1]) <= reach:
             return
         pad = 12
-        x0 = int(min(src[0], target[0])) - pad
-        x1 = int(max(src[0], target[0])) + pad
-        y0 = int(min(src[1], target[1])) - pad
-        y1 = int(max(src[1], target[1])) + pad
-        r = int(reach)
-        hops = [
-            (dx, dy)
-            for dx in range(-r, r + 1)
-            for dy in range(-r, r + 1)
-            if (dx or dy) and math.hypot(dx, dy) <= reach
-        ]
-        frontier: list = []
-        came: dict[tuple[int, int], tuple[int, int] | None] = {}
-        for p in self.wired_poles:
-            if x0 <= p[0] <= x1 and y0 <= p[1] <= y1:
-                t = (int(math.floor(p[0])), int(math.floor(p[1])))
-                came[t] = None
-                heapq.heappush(frontier, (gap(p, target) / reach, 0, t))
-        goal = None
-        while frontier:
-            _f, g, t = heapq.heappop(frontier)
-            if came[t] is not None and near_target((t[0] + 0.5, t[1] + 0.5)):
-                goal = t
-                break
-            for dx, dy in hops:
-                n = (t[0] + dx, t[1] + dy)
-                if n in came or not (x0 <= n[0] <= x1 and y0 <= n[1] <= y1):
-                    continue
-                if n in self.built or n in avoid or n in self.terrain.water:
-                    continue
-                came[n] = t
-                h = gap((n[0] + 0.5, n[1] + 0.5), target) / reach
-                heapq.heappush(frontier, (g + 1 + h, g + 1, n))
+        bounds = (
+            int(min(src[0], target[0])) - pad,
+            int(min(src[1], target[1])) - pad,
+            int(max(src[0], target[0])) + pad,
+            int(max(src[1], target[1])) + pad,
+        )
+        came, goal = self._search_wire_goal(targets, target, bounds, reach, avoid)
         if goal is None:
             raise CompileError(f"cannot wire a pole line from {src} to {target}")
-        chain = []
-        t = goal
-        while came[t] is not None:
-            chain.append(t)
-            t = came[t]
+        chain = self._reconstruct_wire_chain(came, goal)
         # Poles of its own: the module's are already in the stock, and topping
         # up to one (ensure_item) spent them on the wire, leaving the module
         # short (offline, model map: m5-3050 had no pole left to place).
@@ -2340,11 +2464,11 @@ class Compiler:
         """
         tech = techstate.TechState(gd=self.gd, researched=frozenset(self.researched))
         plan = handcraft(self.gd, tech, {item: count}, stock=self._budget(frozenset({item})))
-        on_the_bus = self._bus_chest is not None and self.smelter_built.get(item)
-        if not plan.missing and not on_the_bus:
+        source = self.plate_source(item)
+        if not plan.missing and source is None:
             self.supply({item: count}, ignore_stock=frozenset({item}))
             return
-        chest = self.bus_chest()
+        chest = source or self.bus_chest()
         self.notes.append(f"{item} x{count} comes from the factory")
         # The monitor chest shows one stack of each item, so a big order is
         # taken in stack-sized rounds.
@@ -2699,12 +2823,18 @@ class Compiler:
         self.acquire(self.module_items(mod))
         self.modules.append(mod)
         self.extra_watts += self.module_watts(mod)
-        if mod.smelt_recipe:
+        if mod.smelt_recipe and not belted:
+            # A belted column's plates ride its own belt, not the bus.
             self.smelter_built[mod.smelt_recipe] = self.smelter_rate.get(mod.smelt_recipe, 1.0)
         # Stamping a blueprint only helps once there are bots to build the
         # ghosts: before the first roboport, a stamped module stays a field of
         # ghosts forever (seen offline). Hand-placing always works.
         if belted:
+            sx, sy = STEP_OF[mod.port_dir]
+            self.port_fronts |= {
+                (hx + mod.origin[0] - sx, hy + mod.origin[1] - sy)
+                for hx, hy in mod.in_ports.values()
+            }
             self._place_module(mod, belted=True)
         elif (
             self.cfg.use_blueprints
@@ -2794,12 +2924,20 @@ class Compiler:
         end = 4 * count
         for i in range(count):
             bx = 4 * i
-            ents.append(Entity("lab", bx + 1.5, 3.5))
-            ents.append(Entity("inserter", bx + 1.5, 1.5, 0))  # picks (bx+1, 0)
-            ents.append(Entity(CELL_POLE, bx + 3.5, 1.5))
+            ents.extend(
+                [
+                    Entity("lab", bx + 1.5, 3.5),
+                    Entity("inserter", bx + 1.5, 1.5, 0),  # picks (bx+1, 0)
+                    Entity(CELL_POLE, bx + 3.5, 1.5),
+                ]
+            )
             if tapped:
-                ents.append(Entity(CELL_POLE, bx + 3.5, 5.5))
-                ents.append(Entity("inserter", bx + 1.5, 5.5, 8))  # picks (bx+1, 6)
+                ents.extend(
+                    [
+                        Entity(CELL_POLE, bx + 3.5, 5.5),
+                        Entity("inserter", bx + 1.5, 5.5, 8),  # picks (bx+1, 6)
+                    ]
+                )
             if len(tapped) > 1:
                 ents.append(Entity("long-handed-inserter", bx + 2.5, 5.5, 8))  # (bx+2, 7)
         ents += [Entity("transport-belt", x + 0.5, 0.5, 4) for x in range(end)]
@@ -2831,12 +2969,26 @@ class Compiler:
         ox, oy = src.origin
         sx, sy = STEP_OF[src.port_dir]
         start = (src.out_port[0] + ox + sx, src.out_port[1] + oy + sy)
-        return self.route_into(start, dst, item, src.name)
+        return self.route_into(start, dst, item, src.name, start_dir=src.port_dir)
 
     def route_into(
-        self, start: tuple[int, int], dst: Module, item: str, src_name: str
+        self,
+        start: tuple[int, int],
+        dst: Module,
+        item: str,
+        src_name: str,
+        start_dir: int | None = None,
     ) -> list[Entity]:
-        """Lay a belt from the free tile `start` into `dst`'s input port for `item`."""
+        """Lay a belt from the free tile `start` into `dst`'s input port for `item`.
+
+        `start_dir` is the direction items already travel as they reach
+        `start`. Without it the router once began a drill column's lane with
+        an underground entrance facing back up the column, fed from its front
+        by the collector belt: it took nothing, and red science's copper
+        column starved (model map, m5-6333-wait with the hand columns).
+        Turning off the start, on the surface or into an entrance, side-loads
+        and is kept.
+        """
         if item not in dst.in_ports:
             raise CompileError(f"no belt port on {dst.name} for {item}")
         hx, hy = dst.in_ports[item]
@@ -2862,7 +3014,9 @@ class Compiler:
             )
 
         try:
-            pieces = beltroute.route_belt(start, goal, blocked, end_dir=dst.port_dir)
+            pieces = beltroute.route_belt(
+                start, goal, blocked, end_dir=dst.port_dir, start_dir=start_dir
+            )
         except beltroute.RouteError as exc:
             raise CompileError(f"belt {src_name} -> {dst.name} ({item}): {exc}") from exc
         tiles = sorted(beltroute.belt_tiles(pieces))
@@ -2952,7 +3106,8 @@ class Compiler:
         for t in pole_tiles:
             self.clear_block(t[0], t[1], 1, 1)
             self.place(CELL_POLE, t, belted=True, tag=tag)
-        self.route_into(start, dst, item, f"drills-{resource}")
+        # The collector runs south (direction 8) into `start`.
+        self.route_into(start, dst, item, f"drills-{resource}", start_dir=8)
         self.notes.append(f"{dst.name}: {count}x {drill} on {resource} belted into its {item} lane")
 
     def recipe_limit(self, mod: Module, recipe: str) -> dict[str, int] | None:
@@ -3495,6 +3650,20 @@ class Compiler:
             f"(now {self.power_capacity / 1e6:.1f} MW), {drills} coal drills"
         )
 
+    def plate_source(self, item: str) -> tuple[float, float] | None:
+        """Where the run's hands take `item` from the factory, if anywhere.
+
+        A plate with a belted hand column (`hand_column`) comes out of that
+        column's chest, which the game really fills. Otherwise a plate the
+        bus smeltery makes comes out of the monitor chest (the shared-pool
+        model: live, nothing fills it - m5-2819 waited 1800 s on 0 plates).
+        """
+        if item in self.plate_chests:
+            return self.plate_chests[item]
+        if self._bus_chest is not None and self.smelter_built.get(item):
+            return self._bus_chest
+        return None
+
     def bus_chest(self) -> tuple[float, float]:
         """A connected chest: the factory's observable window (and our stock)."""
         if self._bus_chest is None:
@@ -3651,8 +3820,12 @@ class Compiler:
         red = self.module_from_target(
             "red-science", "automation-science-pack", rate, inputs=frozenset(PLATES)
         )
-        smelters = self.smeltery(plan)
         belted = self.cfg.belt_logistics and red.out_port is not None
+        # The hand columns are chosen before the smeltery is sized: the hand
+        # allowance of their plates is theirs, not the bus's.
+        hands = self.hand_feeders() if belted and self.cfg.hand_columns else {}
+        self.hand_plates = frozenset(hands)
+        smelters = self.smeltery(plan)
         feeders: dict[str, Module] = {}
         feed_watts = 0.0
         if belted:
@@ -3665,7 +3838,8 @@ class Compiler:
             labs = self.lab_row(self.cfg.labs, pack, sorted(later))
         else:
             labs = self.module_from_lines("labs", [(None, "lab", self.cfg.labs)])
-        load = [red, labs, *smelters, *feeders.values()]
+        feed_watts += self.feed_watts(hands)
+        load = [red, labs, *smelters, *feeders.values(), *hands.values()]
         watts = self.power_for(load, extra_watts=1.0e6 + feed_watts)
 
         self.mining_module(FUEL, 1.0 + watts / 4.0e6, drill="burner-mining-drill")
@@ -3673,6 +3847,8 @@ class Compiler:
         # the first, hand-fuelled boiler alone drains it, and the assembler
         # cell (the hand-craft limit) hangs off the same network.
         self.power_module(self.power_for(load, extra_watts=1.0e6 + feed_watts))
+        for plate, column in sorted(hands.items()):
+            self.build_hand_column(plate, column)
         self.supply_ore(smelters)
         for mod in smelters:
             self.build_module(mod, near=(chest[0] + 10, chest[1] - 30))
@@ -3750,6 +3926,69 @@ class Compiler:
         for item, count in sorted(self.feed_drills(feeder).items()):
             self.belted_feed(item, count, feeder, item, rate=feeder.inputs[item])
 
+    def hand_feeders(self) -> dict[str, Module]:
+        """A belted smelting column per hand plate, sized for the hands alone.
+
+        The run's own crafting takes plates out of the factory (ensure_item).
+        The bus smeltery's monitor chest is the shared-pool model, and live
+        nothing fills it: m5-2819 waited 1800 s for 24 iron plates in a chest
+        that held the 100 coal put in by hand. These columns are fed by their
+        own belted drills and end in a chest (`chest_sink`), so the plates the
+        run takes are ones the game made. A plate whose column gets no belt
+        ports stays on the bus (a layout gap).
+        """
+        out: dict[str, Module] = {}
+        for plate in ("iron-plate", "copper-plate"):
+            mod = self.plate_module(plate, self.HAND_ALLOWANCE, suffix="-hand")
+            ore = self.gd.recipes[plate].ingredients[0].name
+            if mod.out_port is None or not {ore, FUEL} <= set(mod.in_ports):
+                self.layout_gaps.append(f"{mod.name}: no belt ports, {plate} stays on the bus")
+                continue
+            out[plate] = mod
+        return out
+
+    def chest_sink(self, item: str) -> Module:
+        """One belt tile flowing east into an inserter and a chest.
+
+        The end of a hand column's plate lane: the chest is what the run takes
+        from, and once it is full the lane backs up and the column idles.
+        """
+        ents = [
+            Entity("transport-belt", 0.5, 0.5, 4),
+            Entity("inserter", 1.5, 0.5, 12),  # picks (0, 0), drops into (2, 0)
+            Entity(self.cfg.monitor_chest, 2.5, 0.5),
+            Entity(CELL_POLE, 1.5, 1.5),
+        ]
+        return Module(
+            name=f"sink-{item}",
+            entities=ents,
+            layout_complete=True,
+            note=f"{item} lane into a chest",
+            in_ports={item: (0, 0)},
+            port_dir=4,
+            sink=(2, 0),
+        )
+
+    def build_hand_column(self, plate: str, feeder: Module) -> tuple[float, float]:
+        """Build `feeder` and its sink near the base, belt drills on its ore
+        and coal into it, and make its chest the plate's source for the hands."""
+        sink = self.chest_sink(plate)
+        base = self._bus_chest or self.pos
+        sources = [self._nearest_tile(item, base) for item in sorted(self.feed_drills(feeder))]
+        self.build_module(feeder, near=_median([base, *sources]), belted=True)
+        # The input lanes first: the plate belt is one tile out of the column,
+        # and routed first it can run across the tile an input lane needs.
+        for item, count in sorted(self.feed_drills(feeder).items()):
+            self.belted_feed(item, count, feeder, item, rate=feeder.inputs[item])
+        ox, oy = feeder.origin
+        tail = (feeder.out_port[0] + ox, feeder.out_port[1] + oy)
+        self.build_module(sink, near=(tail[0] + 3, tail[1] + 3), belted=True)
+        self.route_link(feeder, sink, plate)
+        chest = (sink.sink[0] + sink.origin[0] + 0.5, sink.sink[1] + sink.origin[1] + 0.5)
+        self.plate_chests[plate] = chest
+        self.notes.append(f"{plate} for the hands: {feeder.name} into the chest at {chest}")
+        return chest
+
     def _nearest_tile(self, resource: str, to: tuple[float, float]) -> tuple[int, int]:
         patch = self.terrain.patch(resource)
         if not patch:
@@ -3815,7 +4054,14 @@ class Compiler:
             if plate not in tech.unlocked_recipes:
                 self.notes.append(f"smeltery: {plate} deferred, its recipe is not unlocked yet")
                 continue
-            allowance = self.HAND_ALLOWANCE if plate != "steel-plate" else 0.0
+            # The surplus is for the hands, so none for steel (never hand-taken)
+            # nor for a plate with a hand column of its own (C4 m5-2819): the
+            # hands take that one from the column's chest, never off the bus.
+            # Counted twice, the M5 smeltery grew by 1.1/s of iron and copper
+            # each - furnaces, drills and the circuits to craft them - and the
+            # model-map M5 took 15043 s, past the four-hour mark.
+            hand_taken = plate != "steel-plate" and plate not in self.hand_plates
+            allowance = self.HAND_ALLOWANCE if hand_taken else 0.0
             short = (rate + allowance - have) * (1.0 + self.MARGIN)
             if plate == "steel-plate":
                 mod = self.module_from_target(
@@ -4147,6 +4393,28 @@ class Compiler:
         if through not in order:
             raise CompileError(f"unknown milestone {through!r}; known: {order}")
         wanted = order[: order.index(through) + 1]
+        try:
+            return self._compile(through, wanted)
+        except CompileError as exc:
+            if not self.plate_chests:
+                raise
+            # The hand columns' drill columns took ore a later column needed
+            # (the model map's one small coal patch). Compile again without
+            # them: the hands then take plates off the monitor chest, which
+            # only the simulator fills, so it is recorded as a gap.
+            # Start over on this same object, keeping any method a caller
+            # patched onto it (buildorder.mark_milestones wraps build_module).
+            patched = {k: v for k, v in vars(self).items() if hasattr(Compiler, k)}
+            Compiler.__init__(
+                self, terrain=self._source, gd=self.gd, config=replace(self.cfg, hand_columns=False)
+            )
+            vars(self).update(patched)
+            mission = self.compile(through)
+            self.layout_gaps.append(f"no room for the hand columns ({exc}): plates off the bus")
+            mission.meta["layout_gaps"] = sorted(set(self.layout_gaps))
+            return mission
+
+    def _compile(self, through: str, wanted: list[str]) -> m.Mission:
         plan = self.factory_plan()
         self.notes.append(
             f"research plan: {len(plan.order)} techs, {plan.labs} labs, "

@@ -39,7 +39,8 @@ def walk(pieces, start, goal, max_gap=4):
     """
     by_tile = {}
     for p in pieces:
-        assert p.x - math.floor(p.x) == 0.5 and p.y - math.floor(p.y) == 0.5, f"not centred: {p}"
+        assert p.x - math.floor(p.x) == 0.5, f"not centred: {p}"
+        assert p.y - math.floor(p.y) == 0.5, f"not centred: {p}"
         assert tile(p) not in by_tile, f"two pieces on {tile(p)}"
         by_tile[tile(p)] = p
     assert start in by_tile, "no piece on start"
@@ -75,7 +76,8 @@ def walk(pieces, start, goal, max_gap=4):
         seen.append(nxt)
         cur = nxt
     assert len(seen) == len(pieces), "route has pieces the walk never reached"
-    assert seen[0] == start and seen[-1] == goal
+    assert seen[0] == start
+    assert seen[-1] == goal
     return seen
 
 
@@ -113,7 +115,8 @@ def test_straight_line_east():
     assert [tile(p) for p in pieces] == [(x, 0) for x in range(6)]
     assert all(p.direction == E for p in pieces)
     assert all(p.name == "transport-belt" and not p.extra for p in pieces)
-    assert pieces[0].x == 0.5 and pieces[0].y == 0.5
+    assert pieces[0].x == 0.5
+    assert pieces[0].y == 0.5
     walk(pieces, (0, 0), (5, 0))
 
 
@@ -136,7 +139,8 @@ def test_l_shape_single_turn_corner_faces_new_direction():
     corner = next(i for i in range(len(dirs) - 1) if dirs[i] != dirs[i + 1])
     # The corner belt (where the path changes direction) faces the new way.
     c = tile(pieces[corner + 1])
-    assert c[0] in (0, 3) and c[1] in (0, 3)
+    assert c[0] in (0, 3)
+    assert c[1] in (0, 3)
     assert pieces[corner + 1].direction == dirs[-1]
     # Goal continues the last step's direction.
     assert pieces[-1].direction == dirs[-2]
@@ -220,7 +224,8 @@ def test_maze_route_is_valid():
     walk(pieces, (0, 0), (10, 0))
     assert not belt_tiles(pieces) & walls
     for t in belt_tiles(pieces):
-        assert -1 <= t[0] <= 11 and -5 <= t[1] <= 5
+        assert -1 <= t[0] <= 11
+        assert -5 <= t[1] <= 5
 
 
 # ---------------------------------------------------------------- underground
@@ -264,8 +269,10 @@ def test_underground_from_start_tile():
     # The start tile itself may be the entrance.
     pieces = route_belt((0, 0), (5, 0), wall(1, 3), bounds=(0, -2, 5, 2))
     walk(pieces, (0, 0), (5, 0))
-    assert pieces[0].extra == {"type": "input"} and pieces[0].direction == E
-    assert tile(pieces[1]) == (4, 0) and pieces[1].extra == {"type": "output"}
+    assert pieces[0].extra == {"type": "input"}
+    assert pieces[0].direction == E
+    assert tile(pieces[1]) == (4, 0)
+    assert pieces[1].extra == {"type": "output"}
 
 
 def test_underground_entrance_entered_straight_then_turn_after_exit():
@@ -281,20 +288,23 @@ def test_underground_entrance_entered_straight_then_turn_after_exit():
 
 
 def test_wall_wider_than_max_gap_raises():
+    blocked = wall(4, 5)
     with pytest.raises(RouteError, match="no route"):
-        route_belt((0, 0), (12, 0), wall(4, 5), bounds=(0, -3, 12, 3))
+        route_belt((0, 0), (12, 0), blocked, bounds=(0, -3, 12, 3))
 
 
 def test_max_gap_parameter_limits_hop():
+    blocked = wall(4, 3)
     with pytest.raises(RouteError):
-        route_belt((0, 0), (10, 0), wall(4, 3), max_gap=2, bounds=(0, -3, 10, 3))
-    pieces = route_belt((0, 0), (10, 0), wall(4, 3), max_gap=3, bounds=(0, -3, 10, 3))
+        route_belt((0, 0), (10, 0), blocked, max_gap=2, bounds=(0, -3, 10, 3))
+    pieces = route_belt((0, 0), (10, 0), blocked, max_gap=3, bounds=(0, -3, 10, 3))
     walk(pieces, (0, 0), (10, 0), max_gap=3)
 
 
 def test_wall_without_underground_raises():
+    blocked = wall(4, 1)
     with pytest.raises(RouteError):
-        route_belt((0, 0), (10, 0), wall(4, 1), underground=None, bounds=(0, -3, 10, 3))
+        route_belt((0, 0), (10, 0), blocked, underground=None, bounds=(0, -3, 10, 3))
 
 
 def test_goal_may_be_underground_exit():
@@ -313,7 +323,10 @@ def test_hop_never_passes_over_goal():
     walk(pieces, (0, 0), goal)
     assert pieces[-1].direction == W
     spans = hop_spans(pieces)
-    assert spans and all(goal not in sp and (0, 0) not in sp for sp in spans)
+    assert spans
+    for sp in spans:
+        assert goal not in sp
+        assert (0, 0) not in sp
 
 
 def test_hop_never_passes_over_goal_even_when_it_is_the_only_route():
@@ -375,11 +388,14 @@ def test_fuzz_random_obstacles():
         assert all(0 <= x <= 13 and 0 <= y <= 9 for x, y in tiles)
         for sp in hop_spans(pieces):
             hops += 1
-            assert start not in sp and goal not in sp
+            assert start not in sp
+            assert goal not in sp
         if end_dir is not None:
             assert pieces[-1].direction == end_dir
     # The fuzz must actually exercise routes, failures and undergrounds.
-    assert routed > 200 and failed > 0 and hops > 20
+    assert routed > 200
+    assert failed > 0
+    assert hops > 20
 
 
 # ---------------------------------------------------------------- errors
@@ -416,9 +432,11 @@ def test_bounds_respected_default_padding():
 
 
 def test_error_message_names_tiles():
+    blocked = wall(4, 5)
     with pytest.raises(RouteError) as ei:
-        route_belt((0, 0), (12, 0), wall(4, 5), bounds=(0, -3, 12, 3))
-    assert "(0, 0)" in str(ei.value) and "(12, 0)" in str(ei.value)
+        route_belt((0, 0), (12, 0), blocked, bounds=(0, -3, 12, 3))
+    assert "(0, 0)" in str(ei.value)
+    assert "(12, 0)" in str(ei.value)
 
 
 # ---------------------------------------------------------------- determinism
@@ -440,3 +458,62 @@ def test_belt_tiles():
     pieces = [Entity("transport-belt", 1.5, 2.5, E), Entity("transport-belt", -0.5, -3.5, N)]
     assert belt_tiles(pieces) == {(1, 2), (-1, -4)}
     assert belt_tiles([]) == set()
+
+
+# ---------------------------------------------------------------- start_dir
+
+
+def _collector_case():
+    """The model-map m5-6333 shape: a drill collector belt at (0, -1) runs
+    south into the start (0, 0); the goal lies north, past the collector."""
+    built = {(0, -1), (-1, -1), (-2, -1), (1, -1)}  # collector + its neighbours
+    return built.__contains__, (0, 0), (0, -6)
+
+
+def test_without_start_dir_the_route_may_hop_back_over_its_feeder():
+    """The old behaviour, kept as the default: an entrance on the start facing
+    north, which the collector belt (moving south) would feed from its front."""
+    blocked, start, goal = _collector_case()
+    pieces = route_belt(start, goal, blocked, bounds=(-4, -8, 4, 2))
+    assert pieces[0].extra == {"type": "input"}
+    assert pieces[0].direction == N
+
+
+def test_start_dir_never_doubles_back_against_the_feeding_flow():
+    blocked, start, goal = _collector_case()
+    pieces = route_belt(start, goal, blocked, start_dir=S, bounds=(-4, -8, 4, 2))
+    walk(pieces, start, goal)
+    assert pieces[0].direction != N, "leaves the start against the flow arriving from the north"
+
+
+def test_start_dir_allows_a_straight_hop_from_the_start():
+    pieces = route_belt((0, 0), (5, 0), wall(1, 3), start_dir=E, bounds=(0, -2, 5, 2))
+    walk(pieces, (0, 0), (5, 0))
+    assert pieces[0].extra == {"type": "input"}
+    assert pieces[0].direction == E
+
+
+def test_start_dir_allows_a_side_loaded_hop_from_the_start():
+    # Arriving travelling south, an entrance facing east is side-loaded (one
+    # lane), which the game accepts: the hop over the wall is kept.
+    pieces = route_belt((0, 0), (5, 0), wall(1, 3), start_dir=S, bounds=(0, -2, 5, 2))
+    walk(pieces, (0, 0), (5, 0))
+    assert pieces[0].extra == {"type": "input"}
+    assert pieces[0].direction == E
+
+
+def test_start_dir_forbids_a_hop_back_from_the_start():
+    # Only a hop west would cross the wall at once; arriving travelling east,
+    # an entrance facing west would be fed from its front, so the route
+    # takes the surface way round instead.
+    blocked = wall(-3, 3, y0=-1, y1=1)
+    plain = route_belt((0, 0), (-5, 0), blocked, bounds=(-5, -4, 0, 4))
+    assert plain[0].extra == {"type": "input"} and plain[0].direction == W
+    pieces = route_belt((0, 0), (-5, 0), blocked, start_dir=E, bounds=(-5, -4, 0, 4))
+    walk(pieces, (0, 0), (-5, 0))
+    assert pieces[0].direction != W
+
+
+def test_start_dir_must_be_a_cardinal_direction():
+    with pytest.raises(RouteError, match="start_dir"):
+        route_belt((0, 0), (3, 0), never, start_dir=2)

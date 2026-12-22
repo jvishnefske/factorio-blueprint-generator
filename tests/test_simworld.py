@@ -1339,7 +1339,8 @@ def test_a_burners_fuel_slot_holds_one_stack():
     furnace = sw.SimEntity(name="stone-furnace", x=0.0, y=0.0, fuel={"coal": 47.4})
     world.entities.append(furnace)
     assert "inserted 3x coal" in act(world, "insert", x=0.0, y=0.0, item="coal", count=5)
-    assert furnace.fuel["coal"] == pytest.approx(50.4) and world.inventory["coal"] == 57
+    assert furnace.fuel["coal"] == pytest.approx(50.4)
+    assert world.inventory["coal"] == 57
     assert "fuel slot is full" in act(world, "insert", x=0.0, y=0.0, item="coal", count=5)
     assert world.inventory["coal"] == 57
     # Wood in the one slot leaves no room for coal.
@@ -1350,7 +1351,8 @@ def test_a_burners_fuel_slot_holds_one_stack():
     boiler = sw.SimEntity(name="boiler", x=20.5, y=0.0)
     world.entities.append(boiler)
     act(world, "insert", x=20.5, y=0.0, item="coal", count=57)
-    assert boiler.fuel["coal"] == 50.0 and world.inventory["coal"] == 7
+    assert boiler.fuel["coal"] == 50.0
+    assert world.inventory["coal"] == 7
 
 
 def test_the_character_walks_across_belts_but_not_through_chests():
@@ -1372,5 +1374,7 @@ def test_the_character_walks_across_belts_but_not_through_chests():
         chests.entities.append(sw.SimEntity(name="wooden-chest", x=x + 0.5, y=y + 0.5))
     chests.x, chests.y = 10.5, 10.5
     assert "cannot be reached" in chests.do_walk(walk)
-    assert sw.walk_over("splitter") and sw.walk_over("pipe-to-ground")
-    assert not sw.walk_over("pipe") and not sw.walk_over("inserter")
+    assert sw.walk_over("splitter")
+    assert sw.walk_over("pipe-to-ground")
+    assert not sw.walk_over("pipe")
+    assert not sw.walk_over("inserter")

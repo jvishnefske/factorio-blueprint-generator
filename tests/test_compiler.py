@@ -657,7 +657,8 @@ def test_no_plain_coal_insert_can_overflow_a_burners_fuel_slot():
     assert fills > 0
     # M1-M3 keep their plain counts: checkpoints of live runs still resume.
     early = [s for s in mission.steps if s.milestone in ("M1", "M2", "M3") and s.kind == "insert"]
-    assert early and not [s.id for s in early if "fill_to" in s.params]
+    assert early
+    assert not [s.id for s in early if "fill_to" in s.params]
 
 
 def test_m3_queues_both_researches_before_waiting_for_either():
@@ -789,20 +790,30 @@ def test_smeltery_is_sized_for_the_whole_plan_not_per_pack():
     comp = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD)
     mission = comp.compile(through="M6")
     # The bus smeltery: red science's own belted column (smelting-*-red,
-    # campaign C3b) feeds only red science, never the shared pool.
+    # campaign C3b) feeds only red science, and the hands' column
+    # (smelting-*-hand, C4 m5-2819) only the chest the run takes from;
+    # neither feeds the shared pool.
     iron = [
         m
         for m in mission.meta["modules"]
-        if m["name"].startswith("smelting-iron-plate") and not m["name"].endswith("-red")
+        if m["name"].startswith("smelting-iron-plate") and not m["name"].endswith(("-red", "-hand"))
     ]
     assert len(iron) == 1, "more than one iron smeltery was built"
     red = [m["name"] for m in mission.meta["modules"] if m["name"].endswith("-red")]
     assert sorted(red) == ["smelting-copper-plate-red", "smelting-iron-plate-red"]
-    # The research plan needs about 4.9 iron ore/s; the smeltery carries that
-    # plus a hand-crafting allowance, and the installed rate is tracked so a
-    # later consumer only adds the shortfall.
+    # The research plan needs about 5 iron ore/s; the smeltery carries that,
+    # and the installed rate is tracked so a later consumer only adds the
+    # shortfall. The hands' allowance (HAND_ALLOWANCE) is the hand columns'
+    # own, not the bus's: counted on both, M5 built 1.1/s more of each plate
+    # and ran past four modelled hours.
+    assert {m["name"] for m in mission.meta["modules"]} >= {
+        "smelting-iron-plate-hand",
+        "smelting-copper-plate-hand",
+    }
+    assert comp.hand_plates == {"iron-plate", "copper-plate"}
     assert 6.0 < comp.smelter_rate["iron-plate"] < 12.0
-    assert 3.5 < comp.smelter_rate["copper-plate"] < 6.0
+    copper_ore = comp.factory_plan().factory.raw_inputs["copper-ore"]
+    assert copper_ore <= comp.smelter_rate["copper-plate"] <= copper_ore * (1 + comp.MARGIN)
     # The ore mining tracks the smelting it has to feed.
     assert comp.mining_rate["iron-ore"] >= comp.smelter_rate["iron-plate"] * 0.9
     note = next(n for n in mission.meta["notes"] if "of iron-plate" in n)
@@ -894,7 +905,8 @@ def test_later_power_grows_behind_the_first_row_not_along_new_shore():
     built, on its pump's pipe column, and only then on new shore."""
     comp = co.Compiler(terrain=SimMap.nauvis_like(), gd=GD)
     comp.compile(through="M8")
-    assert comp.power_rows and max(p["rows"] for p in comp.power_rows) > 1
+    assert comp.power_rows
+    assert max(p["rows"] for p in comp.power_rows) > 1
     pumps = [s for s in comp.steps if s.kind == "place" and s.params["entity"] == "offshore-pump"]
     assert len(pumps) == 1 + len(comp.power_rows)  # M3's plant + one per row plant
     assert sum(len(p["boilers"]) for p in comp.power_rows) * 1.8e6 + 0.9e6 >= 0.99 * (
@@ -938,14 +950,16 @@ def test_a_chop_aims_at_the_tree_when_its_tile_centre_misses_the_tree():
     comp.pos = (-30.0, -40.0)
     comp.chop_wood(8)
     aims = [(s.params["x"], s.params["y"]) for s in comp.steps if s.kind == "mine"]
-    assert (-30.6875, -43.0) in aims and (19.5, -42.5) in aims
+    assert (-30.6875, -43.0) in aims
+    assert (19.5, -42.5) in aims
     # The simulator refuses what the game refused: beside the tree is nothing.
     world = SimWorld(gd=GD, sim_map=SimMap.from_oracle(db))
     world.x, world.y = -30.5, -41.0
     miss = Step(id="a", kind="mine", params={"x": -30.5, "y": -42.5, "tol": 0.45})
     assert "nothing to mine" in world.do_mine(miss)
     hit = Step(id="b", kind="mine", params={"x": -30.6875, "y": -43.0, "tol": 0.45})
-    assert "mined" in world.do_mine(hit) and world.inventory.get("wood", 0) == 4
+    assert "mined" in world.do_mine(hit)
+    assert world.inventory.get("wood", 0) == 4
 
 
 def test_a_chop_aims_clear_of_the_tree_drawn_in_front_of_it():
@@ -971,7 +985,8 @@ def test_a_chop_aims_clear_of_the_tree_drawn_in_front_of_it():
     back, front = (116, -12), (116, -10)
     ax, ay = terrain.aim(back)
     # Inside its own selection box, clear of the front tree's by the margin.
-    assert 116.9375 - 0.9 < ax < 116.9375 + 0.9 and -11.3125 - 2.2 < ay < -11.3125 + 0.6
+    assert 116.9375 - 0.9 < ax < 116.9375 + 0.9
+    assert -11.3125 - 2.2 < ay < -11.3125 + 0.6
     assert not (116.375 - 1.05 <= ax <= 116.375 + 1.05 and -9.625 - 2.35 <= ay <= -9.625 + 0.75)
     assert terrain.selected((ax, ay)) == back
     assert terrain.selected((116.9375, -11.3125)) == front  # what the old aim hit
@@ -984,7 +999,8 @@ def test_a_chop_aims_clear_of_the_tree_drawn_in_front_of_it():
     assert (chop.params["tx"], chop.params["ty"]) == (116.9375, -11.3125)
     assert (chop.params["x"], chop.params["y"]) == (ax, ay)
     gone = chop.expect[0]
-    assert gone.kind == "no_entity_at" and "name" not in gone.args
+    assert gone.kind == "no_entity_at"
+    assert "name" not in gone.args
     assert (gone.args["x"], gone.args["y"]) == (116.9375, -11.3125)
 
     # The simulator refuses what the game refused, and mines the new aim.
@@ -994,8 +1010,10 @@ def test_a_chop_aims_clear_of_the_tree_drawn_in_front_of_it():
     assert "is selected there" in world.do_mine(old)
     assert world.inventory.get("wood", 0) == 0
     new = Step(id="b", kind="mine", params=dict(chop.params))
-    assert "mined" in world.do_mine(new) and world.inventory.get("wood", 0) == 4
-    assert back not in world.map.trees and front in world.map.trees
+    assert "mined" in world.do_mine(new)
+    assert world.inventory.get("wood", 0) == 4
+    assert back not in world.map.trees
+    assert front in world.map.trees
 
 
 def test_a_ring_of_belts_is_no_wall_but_no_place_to_stand():
@@ -1050,7 +1068,8 @@ def test_a_tree_whose_box_reaches_into_a_tile_is_cleared_before_building_there()
     comp.pos = (104.9, -18.6)
     comp.clear_block(101, -20, 1, 1)
     (clear,) = [s for s in comp.steps if s.kind == "mine"]
-    assert clear.expect[0].args["x"] == 100.6875 and clear.expect[0].args["y"] == -18.9375
+    assert clear.expect[0].args["x"] == 100.6875
+    assert clear.expect[0].args["y"] == -18.9375
     # Live m5-0847-clear (run-20261214-113419): aimed at the tile centre
     # (100.5, -18.5) with tol 0.45, the action looked for the trunk within
     # 0.45 of the aim; it stands 0.48 off, so "nothing to mine" x 3. The step
