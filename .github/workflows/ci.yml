@@ -28,7 +28,10 @@ jobs:
       - name: Tests with coverage floor
         run: uv run --no-sync pytest -m "not game and not slow" --cov --cov-fail-under=93 -q
       - name: Whole-mission simulator runs
-        run: uv run --no-sync pytest -m slow -q
+        # `slow` is the simulator (no game); a test that is also `game` needs the
+        # headless Factorio binary from the nix store, which this runner never has,
+        # exactly as the step above leaves `game` out.
+        run: uv run --no-sync pytest -m "slow and not game" -q
 
   az-torch:
     # The offline AZ training tools import torch, which the job above never installs:
