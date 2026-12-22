@@ -641,7 +641,9 @@ def cmd_run(args) -> int:
     terrain = SimMap.from_oracle(map_db)
 
     recorder = start_recorder(args, workdir, say)
-    rig = LiveRig(workdir, display=args.display, log=say, fast=fast)
+    rig = LiveRig(
+        workdir, display=args.display, log=say, fast=fast, alt_mode=getattr(args, "alt_mode", False)
+    )
     checker = vision_checker(args, rig.grab, workdir / "vision", say)
     rig.vision = checker if checker.summary().get("enabled") else None
     outcome = None
@@ -866,6 +868,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--save", help="save file to play (default: a fresh deterministic map)")
     ap.add_argument("--display", help="X display for the private Xvfb (default: a free one)")
     ap.add_argument("--fresh", action="store_true", help="wipe the workdir first")
+    ap.add_argument(
+        "--alt-mode",
+        action="store_true",
+        help="turn alt mode (entity-info icons over machines) on after every boot, "
+        "so the recording shows what each machine is doing; one key press, "
+        "checked against the HUD's ALT button",
+    )
     ap.add_argument(
         "--from-checkpoint",
         metavar="DIR",
