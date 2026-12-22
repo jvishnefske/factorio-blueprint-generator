@@ -127,3 +127,49 @@ def test_watts_rejects_non_finite():
 def test_extract_malformed_dump_is_extracterror(raw):
     with pytest.raises(extract.ExtractError):
         extract.extract(raw)
+
+
+_BIG = 1e999  # what json.loads makes of "1e999" (and of an overflowing digit string)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        # REGRESSION (fuzz, PR 27 run): a collision box corner of 2...2e222...2
+        # reached math.ceil as infinity and escaped as OverflowError.
+        {"assembling-machine": {"am": {"collision_box": [[2, 2], [_BIG, 9]]}}},
+        {"assembling-machine": {"am": {"collision_box": [[-_BIG, 0], [1, 1]]}}},
+        {"furnace": {"f": {"collision_box": [[0, 0], [float("nan"), 1]]}}},
+        {"furnace": {"f": {"tile_width": _BIG, "collision_box": [[0, 0], [1, 1]]}}},
+        {"furnace": {"f": {"tile_height": float("nan"), "collision_box": [[0, 0], [1, 1]]}}},
+        {"resource": {"coal": {"map_color": {"r": 0, "g": -_BIG, "b": 0}}}},
+        {"tile": {"water": {"map_color": [0.1, 0.2, float("nan")]}}},
+        {"inserter": {"i": {"pickup_position": [0, _BIG]}}},
+    ],
+)
+def test_extract_rejects_non_finite_numbers(raw):
+    with pytest.raises(extract.ExtractError, match="finite"):
+        extract.extract(raw)
+
+
+def test_extract_parses_the_fuzz_crash_input_to_extracterror():
+    """The exact bytes the fuzzer found, through json.loads as the target does."""
+    import json
+
+    text = (
+        '{"assembling-machine":{"":{"collision_box":[[2,2],['
+        + "2" * 42
+        + "e"
+        + "2" * 57
+        + "1,9]]}}}"
+    )
+    with pytest.raises(extract.ExtractError):
+        extract.extract(json.loads(text))
+
+
+def test_finite_rejects_non_numbers():
+    with pytest.raises(extract.ExtractError, match="not a number"):
+        extract._finite("2", "tile_width")
+    with pytest.raises(extract.ExtractError, match="not a number"):
+        extract._finite(True, "tile_width")
+    assert extract._finite(2.5, "x") == 2.5
