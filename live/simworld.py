@@ -67,7 +67,7 @@ from pathlib import Path
 
 from factorio_bot import gamedata
 from factorio_bot.gamedata import GameData
-from live import beltnet
+from live import beltnet, craftsearch
 from live.engine import BackendError
 from live.mission import EntitySpec, Step, WorldView
 
@@ -102,6 +102,12 @@ BELT_FUEL_ITEMS = 5.0
 #: 59.99999999999999 and, floored, never make the one craft they are enough for
 #: (the M10 starter pack stood full and idle for 13 000 s).
 AMOUNT_EPS = 1e-9
+#: Fuel slots of every burner the missions build (boiler, stone and steel
+#: furnace, burner mining drill, burner inserter: one each in 2.0's data;
+#: the data dump has no fuel_inventory_size). A slot holds one stack, so a
+#: hand insert into a burner that already burns some coal moves only the
+#: rest of the stack (live, m5-1037: 45 of 50 went in, the step failed).
+FUEL_SLOTS = 1
 # A machine making one-off hardware to a limit (a mall) holds one craft's
 # ingredients: four crafts of rocket silo is 4000 steel parked in one machine.
 LIMITED_BUFFER_RECIPES = 1
@@ -221,6 +227,59 @@ class SimEntity:
         return (self.x, self.y)
 
 
+# Selection boxes (left, top, right, bottom around the position) of the
+# trees and rocks on a nauvis map, from the 2.0.77 data dump
+# (data.raw.tree / data.raw["simple-entity"]). The game hands the cursor to
+# whatever selection box it is in, and a tree's box reaches 2.2 tiles above
+# its trunk: live m5-0724-chop aimed at a tree-04's trunk (116.94, -11.31)
+# that sat inside the box of the tree-04 in front of it (116.375, -9.625),
+# the game selected that one (frame 41:10 of run-20261214-090852: its box
+# drawn exactly there, in red) and 3 x 90 s of mining got no wood.
+TREE_SELECTION = (-0.9, -2.2, 0.9, 0.6)
+NATURAL_SELECTION = {
+    "dry-tree": (-0.6, -1.5, 0.6, 0.3),
+    "dead-tree-desert": (-0.8, -0.8, 0.8, 0.8),
+    "dead-grey-trunk": (-0.8, -0.8, 0.8, 0.8),
+    "dead-dry-hairy-tree": (-0.8, -0.8, 0.8, 0.8),
+    "dry-hairy-tree": (-0.8, -0.8, 0.8, 0.8),
+    "huge-rock": (-1.7, -1.3, 1.7, 1.3),
+    "big-rock": (-1.2, -1.2, 1.2, 1.2),
+    "big-sand-rock": (-1.0, -1.0, 1.0, 0.75),
+}
+# How far inside its own selection box, and outside every other one, a moved
+# aim must stay (a click on an edge is a coin toss), and the grid it is
+# searched on.
+AIM_MARGIN = 0.15
+AIM_GRID = 0.1
+
+
+# Entities the character walks over: their collision mask has no "player"
+# layer (2.0.77 utility-constants default_collision_masks: transport-belt,
+# underground-belt, splitter, loader, linked-belt {floor, meltable, object,
+# transport_belt, water_tile}; pipe-to-ground; the character's own mask is
+# {player, train, is_object}). The live navigator reads those masks from
+# memory and walks across belts; a model that walls the character in with
+# belts fails walks the game makes (model-map m5-4311-walk, CI of PR #26/#27:
+# a stand spot between two belt columns and two underground ends).
+WALK_OVER_SUFFIXES = ("transport-belt", "underground-belt", "splitter", "loader", "pipe-to-ground")
+
+
+def walk_over(name: str) -> bool:
+    """Can the character walk across an entity called `name`?"""
+    return name.endswith(WALK_OVER_SUFFIXES) or name.startswith(("loader", "linked-belt"))
+
+
+def selection_box(name: str) -> tuple[float, float, float, float]:
+    """A tree's or rock's selection box around its position (tree by default:
+    a map dump without names says every tree is a tree-01)."""
+    return NATURAL_SELECTION.get(name, TREE_SELECTION)
+
+
+#: How far a building's collision box stops short of its tiles (a belt's is
+#: +-0.4 in its 1x1 tile): a tree's box must reach further in to block it.
+COVER_INSET = 0.1
+
+
 @dataclass
 class SimMap:
     """The terrain facts the bot's actions depend on."""
@@ -234,6 +293,126 @@ class SimMap:
     # and an exhausted tile stops being a resource - which is what stalled a
     # live run at m5-0381: the bootstrap drill's four tiles held 519 ore.
     amounts: dict[tuple[int, int], int] = field(default_factory=dict)
+    # Where a tree or rock really stands, and its box (x, y, x0, y0, x1, y1),
+    # from the oracle. The tiles above are the floor of that position.
+    boxes: dict[tuple[int, int], tuple[float, ...]] = field(default_factory=dict)
+
+    def position(self, tile: tuple[int, int]) -> tuple[float, float]:
+        """Where the tree or rock on `tile` stands (the tile centre if unknown)."""
+        box = self.boxes.get(tile)
+        if box is None:
+            return (tile[0] + 0.5, tile[1] + 0.5)
+        return (box[0], box[1])
+
+    def natural(self, tile: tuple[int, int]) -> str | None:
+        return self.trees.get(tile) or self.rocks.get(tile)
+
+    def covering(self, tile: tuple[int, int]) -> list[tuple[int, int]]:
+        """The trees and rocks (by their tiles) whose collision box reaches
+        into `tile`: a building there collides with them.
+
+        A tree is filed under the tile its position is in, but its box is
+        wider than that: live m5-0848, the game refused a belt at (101.5,
+        -19.5) because "Dead grey trunk is in the way" - the trunk stood at
+        (100.69, -18.94), one tile over, its box reaching to x 101.29 and
+        y -19.54. The tile is shrunk by COVER_INSET, the 0.1 by which a
+        building's own collision box stops short of its tiles (a belt's is
+        +-0.4), so a box that only grazes the edge does not count. Without
+        a known box (a map with no oracle boxes) it is the tile's own tree.
+        """
+        out = []
+        lo_x, lo_y = tile[0] + COVER_INSET, tile[1] + COVER_INSET
+        hi_x, hi_y = tile[0] + 1 - COVER_INSET, tile[1] + 1 - COVER_INSET
+        for dx in (-2, -1, 0, 1, 2):
+            for dy in (-2, -1, 0, 1, 2):
+                t = (tile[0] + dx, tile[1] + dy)
+                if self.natural(t) is None:
+                    continue
+                box = self.boxes.get(t)
+                if box is None:
+                    if t == tile:
+                        out.append(t)
+                    continue
+                _x, _y, x0, y0, x1, y1 = box
+                if x0 < hi_x and x1 > lo_x and y0 < hi_y and y1 > lo_y:
+                    out.append(t)
+        return out
+
+    def selected(self, point: tuple[float, float]) -> tuple[int, int] | None:
+        """The tree or rock the game selects under `point`: of the selection
+        boxes that hold it, the one drawn in front (the largest y).
+
+        Only things with a known position count (an oracle map); on a map
+        without them it is the tile under the point, as before."""
+        best: tuple[int, int] | None = None
+        best_y = -math.inf
+        fx, fy = int(math.floor(point[0])), int(math.floor(point[1]))
+        for dx in range(-3, 4):
+            for dy in range(-2, 4):
+                t = (fx + dx, fy + dy)
+                name = self.natural(t)
+                if name is None or t not in self.boxes:
+                    continue
+                x, y = self.position(t)
+                left, top, right, bottom = selection_box(name)
+                inside = x + left <= point[0] <= x + right and y + top <= point[1] <= y + bottom
+                if inside and y > best_y:
+                    best, best_y = t, y
+        return best
+
+    def occluded(
+        self, point: tuple[float, float], tile: tuple[int, int], margin: float = 0.0
+    ) -> bool:
+        """Does another tree's or rock's selection box (grown by `margin`) hold `point`?"""
+        fx, fy = int(math.floor(point[0])), int(math.floor(point[1]))
+        for dx in range(-3, 4):
+            for dy in range(-2, 4):
+                t = (fx + dx, fy + dy)
+                name = self.natural(t)
+                if t == tile or name is None or t not in self.boxes:
+                    continue
+                x, y = self.position(t)
+                left, top, right, bottom = selection_box(name)
+                if (
+                    x + left - margin <= point[0] <= x + right + margin
+                    and y + top - margin <= point[1] <= y + bottom + margin
+                ):
+                    return True
+        return False
+
+    def aim(self, tile: tuple[int, int]) -> tuple[float, float]:
+        """Where to point at the tree or rock on `tile`: the tile's centre,
+        unless that misses the thing's box, then the thing itself. Live
+        m5-0397-chop aimed at (-30.5, -42.5) for a tree at (-30.69, -43.0)
+        whose box ends at y -42.60, mined nothing, and the plan counted the
+        wood anyway (every run since iter 6).
+
+        Neither may lie in another tree's or rock's selection box (the game
+        selects that one instead, live m5-0724): then the point of this
+        one's own selection box, clear of every other, nearest its position.
+        """
+        cx, cy = tile[0] + 0.5, tile[1] + 0.5
+        box = self.boxes.get(tile)
+        if box is None:
+            return (cx, cy)
+        x, y, x0, y0, x1, y1 = box
+        first = (cx, cy) if x0 <= cx <= x1 and y0 <= cy <= y1 else (x, y)
+        if not self.occluded(first, tile):
+            return first
+        left, top, right, bottom = selection_box(self.natural(tile) or "")
+        best, best_d = first, math.inf
+        nx = int(round((right - left - 2 * AIM_MARGIN) / AIM_GRID))
+        ny = int(round((bottom - top - 2 * AIM_MARGIN) / AIM_GRID))
+        for i in range(nx + 1):
+            for j in range(ny + 1):
+                p = (
+                    round(x + left + AIM_MARGIN + i * AIM_GRID, 4),
+                    round(y + top + AIM_MARGIN + j * AIM_GRID, 4),
+                )
+                d = math.hypot(p[0] - x, p[1] - y)
+                if d < best_d and not self.occluded(p, tile, AIM_MARGIN):
+                    best, best_d = p, d
+        return best
 
     def resource_at(self, tile: tuple[int, int]) -> str | None:
         return self.resources.get(tile)
@@ -369,6 +548,18 @@ class SimMap:
             (int(math.floor(t["x"])), int(math.floor(t["y"]))): t.get("name", "big-rock")
             for t in db.get("rocks", [])
         }
+        boxes = {
+            (int(math.floor(t["x"])), int(math.floor(t["y"]))): (
+                float(t["x"]),
+                float(t["y"]),
+                float(t["x0"]),
+                float(t["y0"]),
+                float(t["x1"]),
+                float(t["y1"]),
+            )
+            for t in [*db.get("trees", []), *db.get("rocks", [])]
+            if all(k in t for k in ("x0", "y0", "x1", "y1"))
+        }
         # The crash site's wrecks block ground exactly like rocks do, and the
         # oracle lists them separately.
         for wreck in db.get("crash_site", []):
@@ -376,7 +567,9 @@ class SimMap:
                 (int(math.floor(wreck["x"])), int(math.floor(wreck["y"]))),
                 wreck.get("name", "crash-site-spaceship-wreck"),
             )
-        return cls(resources=resources, water=water, trees=trees, rocks=rocks, amounts=amounts)
+        return cls(
+            resources=resources, water=water, trees=trees, rocks=rocks, amounts=amounts, boxes=boxes
+        )
 
 
 #: Half-width of each drill's mining area, in tiles (prototype
@@ -730,10 +923,14 @@ class SimWorld:
         first steam plant against.
         """
         poles = [e for e in self.entities if not e.ghost and e.name in self.gd.poles]
+        # A hand-placed generator is on a network only where a pole covers it
+        # too (the game's rule for every electric entity, producers included).
         consumers = [
             e
             for e in self.entities
-            if not e.ghost and not e.connected and self.electric_consumer(e)
+            if not e.ghost
+            and not e.connected
+            and (self.electric_consumer(e) or e.name in self.gd.generators)
         ]
         if not poles or not consumers:
             return set()
@@ -1090,6 +1287,14 @@ class SimWorld:
                     ent.outputs.pop(item)
                 else:
                     ent.outputs[item] = left
+        if ent.name in self.gd.boilers:
+            # A belted boiler burns only what its inserters bring off the
+            # belt (no shared pool: m5-0753 live, a pool-fed boiler was coal
+            # nobody delivered).
+            for link in self._belt_links(ent, "draws"):
+                if link.net is not None and self._link_live(link):
+                    self._belt_fuel(ent, link, INSERTER_ITEMS_PER_SEC * dt * self.power_ratio)
+            return
         if self.is_container(ent.name) and ent.connected:
             # A tap (live/compiler.add_taps): a chest on the shared bus whose
             # inserter puts its filtered items onto a belt.
@@ -1204,8 +1409,10 @@ class SimWorld:
             if ent.name in self.gd.solar_panels:
                 free += self.gd.solar_panels[ent.name]["production"]
                 ent.status = WORKING
-            elif ent.name in self.gd.generators:
+            elif ent.name in self.gd.generators and (ent.connected or id(ent) in self._grid):
                 generators.append(ent)
+            elif ent.name in self.gd.generators:
+                ent.status = NO_POWER  # no pole takes its power anywhere
 
         nominal = sum(self.gd.generator_power(e.name) for e in generators)
         want = max(0.0, demand - free)
@@ -1689,7 +1896,7 @@ class SimWorld:
 
     def do_walk(self, step: Step) -> str:
         tx, ty = float(step.params["x"]), float(step.params["y"])
-        taken = set(self.occupied())
+        taken = {t for t, ent in self.occupied().items() if not walk_over(ent.name)}
 
         def blocked(tile: tuple[int, int]) -> bool:
             return tile in taken or tile in self.map.water or tile in self.map.rocks
@@ -1713,6 +1920,21 @@ class SimWorld:
             raise BackendError(f"{recipe_name!r} is not hand-craftable")
         if recipe_name not in self._unlocked_recipes():
             raise BackendError(f"{recipe_name!r} is not unlocked")
+        # The game crafts what sits at the clicked search result, not what
+        # the step names (live m5-0556: "inserter", first result -> burner
+        # inserters). Recipes the table does not know keep the old model.
+        if recipe_name in craftsearch.table():
+            slot = tuple(step.params.get("slot") or (0, 0))
+            shown = craftsearch.layout(craftsearch.query(recipe_name), self._unlocked_recipes())
+            clicked = shown.get(slot)
+            if clicked is None:
+                return f"recipe search for {recipe_name!r} showed no result at slot {slot}"
+            if clicked != recipe_name:
+                # One click is one craft of whatever was clicked.
+                per = self.gd.recipes[recipe_name].result_amount(item) or 1
+                count = int(math.ceil(count / per))
+                recipe_name, item = clicked, self.gd.recipes[clicked].results[0].name
+                count *= self.gd.recipes[recipe_name].result_amount(item) or 1
         recipe = self.gd.recipes[recipe_name]
         per_craft = recipe.result_amount(item)
         if per_craft <= 0:
@@ -1823,7 +2045,28 @@ class SimWorld:
                         self.inventory[name] = self.inventory.get(name, 0) + int(amount)
             self.advance((info.mining_time or 0.5) if info is not None else 0.5)
             return f"mined {ent.name} at ({x}, {y})"
-        tile = (int(math.floor(x)), int(math.floor(y)))
+        if "tx" in step.params:
+            # The aim is off the trunk (another tree's box covers it): the
+            # game mines what is selected under the cursor, or nothing.
+            target = (float(step.params["tx"]), float(step.params["ty"]))
+            tile = (int(math.floor(target[0])), int(math.floor(target[1])))
+            if self.map.selected((x, y)) != tile:
+                return f"nothing to mine at ({x}, {y}): another tree is selected there"
+        else:
+            tile = (int(math.floor(x)), int(math.floor(y)))
+            box = self.map.boxes.get(tile)
+            if box is not None and not (box[2] <= x <= box[4] and box[3] <= y <= box[5]):
+                # The cursor is beside the tree, not on it (live m5-0397).
+                return f"nothing to mine at ({x}, {y})"
+            tol = float(step.params.get("tol", 0.6))
+            if box is not None and math.hypot(box[0] - x, box[1] - y) > tol:
+                # The live action looks for its target within tol of the aim
+                # when the step names no trunk (live m5-0847-clear).
+                return f"nothing to mine at ({x}, {y}): the tree stands further off than {tol}"
+            front = self.map.selected((x, y))
+            if front is not None and front != tile:
+                # Another tree's box is drawn over this one here (live m5-0724).
+                return f"nothing to mine at ({x}, {y}): {front} is selected there"
         natural = self.map.trees.pop(tile, None) or self.map.rocks.pop(tile, None)
         if natural is None:
             return f"nothing to mine at ({x}, {y})"
@@ -1852,8 +2095,8 @@ class SimWorld:
                 return f"{taken[tile].name} already occupies {tile}"
             if tile in self.map.water:
                 return f"{tile} is water"
-            if tile in self.map.trees or tile in self.map.rocks:
-                return f"{tile} is blocked by a {self.map.trees.get(tile) or self.map.rocks[tile]}"
+            for t in self.map.covering(tile):
+                return f"{tile} is blocked by a {self.map.natural(t)} at {self.map.position(t)}"
         if name in self.gd.drills and self.gd.drills[name]["resource_categories"]:
             cats = self.gd.drills[name]["resource_categories"]
             found = None
@@ -1945,16 +2188,44 @@ class SimWorld:
             if room <= 0:
                 return f"{ent.name}'s {item} slot is full"
             count = min(count, room)
+        fuel = not (ent.connected and self.is_container(ent.name)) and (
+            self.gd.fuel_value(item) > 0 and self._burns(ent, item)
+        )
+        if fuel:
+            # The game moves what fits the fuel slot and leaves the rest in
+            # the hand; the step's item_delta then sees the shortfall.
+            room = self.fuel_room(ent, item)
+            if room <= 0:
+                self.advance(0.3)
+                return f"{ent.name}'s fuel slot is full ({item} not inserted)"
+            count = min(count, room)
         self._spend(item, count)
         if ent.connected and self.is_container(ent.name):
             self.bus[item] = self.bus.get(item, 0.0) + count
-        elif self.gd.fuel_value(item) > 0 and self._burns(ent, item):
+        elif fuel:
             ent.fuel[item] = ent.fuel.get(item, 0.0) + count
         else:
             ent.inputs[item] = ent.inputs.get(item, 0.0) + count
             self._maybe_set_furnace_recipe(ent, item)
         self.advance(0.3)
         return f"inserted {count}x {item} into {ent.name}"
+
+    def fuel_room(self, ent: SimEntity, item: str) -> int:
+        """Items of `item` a burner's fuel slots still take by hand.
+
+        Each slot holds one stack of one item. The item burning now is out of
+        the slot in the game; here it is the fractional part of the count.
+        """
+        slots = FUEL_SLOTS
+        room = 0
+        for other, held in ent.fuel.items():
+            n = int(held)
+            if n <= 0:
+                continue
+            slots -= 1
+            if other == item:
+                room += self.stack_size(item) - n
+        return max(0, room + max(0, slots) * self.stack_size(item))
 
     def _burns(self, ent: SimEntity, item: str) -> bool:
         """True when this entity burns that fuel category (boiler, burner machine)."""
@@ -2011,6 +2282,23 @@ class SimWorld:
             return f"{ent.name} cannot craft {recipe!r}"
         if recipe not in self._unlocked_recipes():
             return f"{recipe!r} is not unlocked yet"
+        if recipe in craftsearch.table() and ent.name in self.gd.machines:
+            # The game sets what sits at the clicked picker result, not what
+            # the step names (live m5-1551: "inserter", first result -> the
+            # burner inserter). The picker lists what the machine can craft.
+            slot = tuple(step.params.get("slot") or (0, 0))
+            shown = craftsearch.layout(
+                craftsearch.query(recipe),
+                craftsearch.picker_unlocked(
+                    self._unlocked_recipes(),
+                    spec[0],
+                    lambda r: self.gd.recipes[r].category if r in self.gd.recipes else None,
+                ),
+            )
+            clicked = shown.get(slot)
+            if clicked is None:
+                return f"recipe picker for {recipe!r} showed no result at slot {slot}"
+            recipe = clicked
         if ent.recipe != recipe and not ent.connected:
             # Changing a machine's recipe hands its ingredients and products
             # back to the player (this model only consumes ingredients when a

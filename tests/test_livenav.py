@@ -292,3 +292,24 @@ def test_nearest_free_falls_back_when_no_candidate_is_reachable():
     spot = livenav.nearest_free((10.5, 10.5), blocked, reachable_from=(0, 0))
     assert spot is not None
     assert math.hypot(spot[0] - 10.5, spot[1] - 10.5) < 1.5
+
+
+def test_goto_does_not_aim_at_a_belt_when_the_target_is_blocked():
+    """Live m5-0890-walk (run-20261214-122215): the stand spot (78.91, -20.31)
+    read blocked, and the nearest free point, (78.70, -19.70), was on the
+    west-running coal belt at y -19.5. The belt carried the character off it
+    (shortfalls at x 76.3, 72.4, 69.2) and the walk failed 3 x 4 times. A belt
+    is walked across, but never chosen to stop on."""
+    row = [
+        Ent("transport-belt", "TransportBelt", x + 0.5, -19.5, ptr=100 + x) for x in range(70, 90)
+    ]
+    tree = Ent("tree-01", "Tree", 78.9, -20.3, ptr=1)
+    nav, mover, logs = make_nav(entities=[tree, *row], start=(84.5, -23.5))
+    nav.goto(78.91, -20.31, tol=1.0)
+    gx, gy, _tol, grid = mover.calls[0]
+    assert (math.floor(gx), math.floor(gy)) != (78, -21)  # not the tree's cell
+    assert math.floor(gy) != -20  # not the belt row
+    assert math.hypot(gx - 78.91, gy + 20.31) < 1.1  # the cell south of the tree
+    assert not {(x, -20) for x in range(70, 90)} & grid  # belts stay walkable
+    assert any("is blocked" in line for line in logs)
+    assert livenav.belt_cells(row) == {(x, -20) for x in range(70, 90)}

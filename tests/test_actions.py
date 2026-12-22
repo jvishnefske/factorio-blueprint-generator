@@ -387,6 +387,20 @@ def test_craft_searches_the_recipe_clicks_and_waits_for_the_items():
     assert ("close_guis",) in session.calls
 
 
+def test_craft_clicks_the_result_slot_the_step_names():
+    """Live m5-0556 (run-20261214-064456): "inserter" lists the burner
+    inserter first, and clicking the first result crafted burner inserters.
+    The step's slot (column, row) moves the click by the grid pitch (30 px
+    on the video)."""
+    state = crafting_state("inserter")
+    live, session, _ = backend(state=state)
+    detail = live.do_craft(step("craft", item="inserter", count=2, slot=[1, 0], timeout=60.0))
+    at = (actions.FIRST_RECIPE_SLOT[0] + 30, actions.FIRST_RECIPE_SLOT[1])
+    assert session.calls.count(("click", *at, 1)) == 2
+    assert ("click", *actions.FIRST_RECIPE_SLOT, 1) not in session.calls
+    assert "crafted 2x inserter" in detail
+
+
 def test_a_one_item_craft_spends_under_two_seconds_in_fixed_pauses():
     """Measured live: 3.05 s of the 4.9 s a craft took were fixed sleeps
     (live/runs/m3/timing-before.json). The pauses are named constants now;
@@ -632,6 +646,29 @@ def test_mine_stops_when_the_tree_is_gone_even_though_a_stump_took_its_place():
     detail = live.do_mine(step("mine", x=3.5, y=0.5, tol=0.5, mine_timeout=60.0))
     assert "mined out" in detail
     assert calls["n"] == 3  # it did not wait out the timeout
+
+
+def test_mine_aimed_off_the_trunk_watches_the_trunk():
+    """A tree whose trunk lies in the box of the tree in front is clicked
+    higher up (live m5-0724): the cursor goes to x/y, the tree watched is the
+    one at tx/ty, even though nothing stands within tol of the cursor."""
+    tree = EntityView(ptr=1, cls="Tree", name="tree-04", x=3.5, y=0.5)
+    state = FakeState(pose=(0.0, 0.0), entities=[tree])
+    live, session, _ = backend(state=state)
+    original = state.entities_near
+    calls = {"n": 0}
+
+    def felled(x, y, radius, contents=False):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            state.entities = []
+        return original(x, y, radius, contents)
+
+    state.entities_near = felled
+    detail = live.do_mine(step("mine", x=4.0, y=-1.0, tx=3.5, ty=0.5, tol=0.45, mine_timeout=10.0))
+    assert "mined out" in detail
+    assert ("move", *live.screen((4.0, -1.0))) in session.calls
+    assert ("move", *live.screen((3.5, 0.5))) not in session.calls
 
 
 def test_mine_with_nothing_there_does_not_hold_the_button():
@@ -1019,6 +1056,102 @@ def test_insert_recounts_and_tops_up_when_the_game_swallows_a_press():
     assert state.inventory["coal"] == 3
     assert session.calls.count(("key_down", "z")) == 4  # 3, then 1 more
     assert "dropped 3/3x" in detail
+
+
+def test_insert_counts_the_cursor_and_stops_when_a_press_hands_over_two():
+    """Live x10, run-20261214-142137 m5-1097: inside precise() one press
+    handed over two gears, the loop pressed 20 times for 20 and 21 went in;
+    the second assembler got 19 and made only 3 of its 4 drills (m5-1105).
+    The presses stop when the cursor count says the order is complete."""
+    state = dropping_state({"iron-gear-wheel": 40})
+    live, session = drop_backend(state, item="iron-gear-wheel")
+    original = session.key_up
+    presses = {"n": 0}
+
+    def key_up(keysym):
+        original(keysym)
+        if keysym == "z":
+            presses["n"] += 1
+            if presses["n"] == 3:
+                state.use_one()  # this press hands over a second gear
+
+    session.key_up = key_up
+    detail = live.do_insert(step("insert", x=2.0, y=0.0, item="iron-gear-wheel", count=20))
+    assert state.inventory["iron-gear-wheel"] == 20
+    assert session.calls.count(("key_down", "z")) == 19
+    assert "dropped 20/20x" in detail
+
+
+def refilling_hand(ore: int, double_at: int):
+    """A drop-key backend whose hand refills from the inventory when it runs
+    out (the game does), and whose press number `double_at` hands over two."""
+    state = dropping_state({"copper-ore": ore})
+    state.stack_size = 50
+    live, session = drop_backend(state, item="copper-ore")
+    original = session.key_up
+    presses = {"n": 0}
+
+    def key_up(keysym):
+        original(keysym)
+        if keysym == "z":
+            presses["n"] += 1
+            if presses["n"] == double_at:
+                state.use_one()
+            if state.cursor is None and state.inventory.get("copper-ore"):
+                take = min(state.inventory["copper-ore"], state.stack_size)
+                state.cursor = ("copper-ore", take)
+                state.inventory["copper-ore"] -= take
+
+    session.key_up = key_up
+    return state, live
+
+
+def carried(state, item="copper-ore"):
+    held = state.cursor[1] if state.cursor and state.cursor[0] == item else 0
+    return state.read_inventory().get(item, 0) + held
+
+
+def test_insert_counts_across_the_hand_refilling_from_the_inventory():
+    """Live x10, run-20261214-143935 m5-1128: 86 of 50 copper ore went in.
+    When the cursor stack runs out the game refills the hand from the
+    inventory, so a count off the cursor alone starts over; the count is
+    inventory plus cursor."""
+    state, live = refilling_hand(86, double_at=2)
+    detail = live.do_insert(step("insert", x=2.0, y=0.0, item="copper-ore", count=50))
+    assert carried(state) == 36
+    assert "dropped 50/50x" in detail
+    # An order larger than the stack in the hand: 60 of 86.
+    state, live = refilling_hand(86, double_at=0)
+    detail = live.do_insert(step("insert", x=2.0, y=0.0, item="copper-ore", count=60))
+    assert carried(state) == 26
+    assert "dropped 60/60x" in detail
+
+
+def test_a_press_that_shows_late_is_not_pressed_again():
+    """Live x10, run-20261214-150100 m5-1096: 13 of 12 circuits. A press
+    whose count had not shown in memory within 0.3 s was taken for a
+    swallowed one and pressed again. Here each press shows after 0.5 s."""
+    state = FakeState(inventory={"electronic-circuit": 30}, pose=(0.0, 0.0))
+    live, session, _ = backend(state=state)
+    due: list[float] = []
+    original = session.key_up
+
+    def key_up(keysym):
+        original(keysym)
+        if keysym == "z":
+            due.append(live.clock() + 0.5)
+
+    def cursor_stack():
+        while due and due[0] <= live.clock():
+            due.pop(0)
+            state.use_one()
+        return state.cursor
+
+    session.key_up = key_up
+    state.cursor_stack = cursor_stack
+    live.do_insert(step("insert", x=2.0, y=0.0, item="electronic-circuit", count=12))
+    assert session.calls.count(("key_down", "z")) == 12
+    assert state.read_inventory()["electronic-circuit"] == 18
 
 
 def test_insert_gives_up_after_bounded_rounds_and_reports_what_moved():
@@ -1614,6 +1747,32 @@ def test_a_step_that_failed_twice_is_tried_from_another_side_each_time():
         assert live.clickable(live.screen((14.0, 10.0)))  # the target is on the world from there
 
 
+def test_reapproach_does_not_stand_on_a_belt():
+    """Live m5-0848-belt-coal (run-20261214-095729): building a west-running
+    coal belt from its east end, the third attempt walked to the spot east of
+    the target, (104.5, -19.5), which was on the belt just laid. The belt
+    carried the character to its end at (101.98, -19.6), onto the tile it
+    was to build on; three walks back ended 2.53 short. The next side whose
+    spot is off every belt is taken instead."""
+    belts = [
+        EntityView(ptr=i, cls="TransportBelt", name="transport-belt", x=x, y=-19.5, direction=12)
+        for i, x in enumerate((102.5, 103.5, 104.5, 105.5))
+    ]
+    state = FakeState(pose=(105.27, -18.58), entities=belts)
+    mover = TeleportMover(state)
+    live, _, _ = backend(state=state, mover=mover)
+    place = step("place", entity="transport-belt", x=101.5, y=-19.5, direction=12)
+    keep = 0.5 + actions.APPROACH_DISTANCE
+    assert live.reapproach(place, 3) == (101.5, -19.5 - keep)  # north, not east
+    assert mover.trips == [(101.5, -19.5 - keep)]
+    # West of the belt's end is free ground: attempt 5 goes there as before.
+    assert live.reapproach(place, 5) == (101.5 - keep, -19.5)
+    # A splitter turned east covers two tiles across the line.
+    split = EntityView(ptr=9, cls="Splitter", name="splitter", x=104.5, y=-20.0, direction=4)
+    state.entities = [split]
+    assert live._on_belt((104.5, -20.6)) and not live._on_belt((104.5, -18.4))
+
+
 def test_reapproach_keeps_clear_of_big_things_and_leaves_other_steps_alone():
     state = FakeState(pose=(0.0, 0.0))
     mover = TeleportMover(state)
@@ -1979,3 +2138,25 @@ def test_exact_inserts_skip_the_cheap_path():
     live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=3, exact=True))
     assert session.calls.count(("key_down", "z")) == 3
     assert live.insert_stats == []
+
+
+def test_set_recipe_clicks_the_picker_result_the_step_names():
+    """Live m5-1551 (run-20261214-151557, 48:58): the picker listed burner
+    inserter, inserter and long-handed inserter at x 505, 535, 565, and the
+    first-result click set the burner inserter three times in a row."""
+    state = FakeState(pose=(0.0, 0.0), entities=[_assembler()])
+    live, session, _ = backend(state=state)
+    detail = live.do_set_recipe(step("set_recipe", x=2.5, y=0.5, recipe="inserter", slot=[1, 0]))
+    clicks = [c[1:3] for c in session.calls if c[0] == "click"]
+    assert clicks[-1] == (actions.RECIPE_PICKER_SLOT[0] + 30, actions.RECIPE_PICKER_SLOT[1])
+    assert actions.RECIPE_PICKER_SLOT not in clicks
+    assert "set inserter" in detail
+
+
+def test_set_recipe_types_the_hyphen_in_long_handed():
+    """Live m5-1653: "long handed inserter" found nothing in the picker."""
+    state = FakeState(pose=(0.0, 0.0), entities=[_assembler()])
+    live, session, _ = backend(state=state)
+    detail = live.do_set_recipe(step("set_recipe", x=2.5, y=0.5, recipe="long-handed-inserter"))
+    assert ("type", "long-handed inserter") in session.calls
+    assert "set long-handed inserter" in detail

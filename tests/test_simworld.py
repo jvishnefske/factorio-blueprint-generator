@@ -535,6 +535,10 @@ def test_steam_chain_makes_900kw_per_engine():
         assert "placed" in act(
             world, "place", entity=name, x=center[0], y=center[1], direction=facing
         )
+    # A hand-placed engine delivers only where a pole covers it (the game's
+    # rule, C4): one on the engine's centre.
+    engine = GD.entity_center("steam-engine", shore[0] + 8, shore[1])
+    world.entities.append(sw.SimEntity("small-electric-pole", *engine))
     boiler = GD.entity_center("boiler", shore[0] + 4, shore[1])
     act(world, "insert", x=boiler[0], y=boiler[1], item="coal", count=50)
     world.advance(10)
@@ -883,8 +887,9 @@ def test_hand_craft_queues_missing_intermediates():
         researched={"steam-power", "electronics"},
     )
     # An inserter needs a circuit and a gear; neither is in the inventory, but
-    # both are hand-craftable from the plates that are.
-    detail = act(world, "craft", item="inserter", count=1)
+    # both are hand-craftable from the plates that are. The inserter is the
+    # second result of its own search (the compiler names the slot).
+    detail = act(world, "craft", item="inserter", count=1, slot=[1, 0])
     assert "crafted 1x inserter" in detail
     assert world.inventory["inserter"] == 1
     assert world.inventory["iron-plate"] < 10 and world.inventory["copper-plate"] < 10
@@ -1324,3 +1329,48 @@ def test_a_machine_holding_a_hair_under_one_crafts_worth_still_crafts():
     world.entities.append(machine)
     world.advance(30)
     assert world.production.get("iron-gear-wheel", 0) >= 1
+
+
+def test_a_burners_fuel_slot_holds_one_stack():
+    """The game's burners have one fuel slot of one stack: a hand insert moves
+    what fits and the rest stays in the hand (live m5-1037: the boiler held 5
+    coal, 45 of 50 went in). The simulator took any count before."""
+    world = sw.SimWorld(gd=GD, inventory={"coal": 60})
+    furnace = sw.SimEntity(name="stone-furnace", x=0.0, y=0.0, fuel={"coal": 47.4})
+    world.entities.append(furnace)
+    assert "inserted 3x coal" in act(world, "insert", x=0.0, y=0.0, item="coal", count=5)
+    assert furnace.fuel["coal"] == pytest.approx(50.4) and world.inventory["coal"] == 57
+    assert "fuel slot is full" in act(world, "insert", x=0.0, y=0.0, item="coal", count=5)
+    assert world.inventory["coal"] == 57
+    # Wood in the one slot leaves no room for coal.
+    drill = sw.SimEntity(name="burner-mining-drill", x=10.0, y=0.0, fuel={"wood": 2.0})
+    world.entities.append(drill)
+    assert "fuel slot is full" in act(world, "insert", x=10.0, y=0.0, item="coal", count=5)
+    # An empty slot takes a full stack and no more.
+    boiler = sw.SimEntity(name="boiler", x=20.5, y=0.0)
+    world.entities.append(boiler)
+    act(world, "insert", x=20.5, y=0.0, item="coal", count=57)
+    assert boiler.fuel["coal"] == 50.0 and world.inventory["coal"] == 7
+
+
+def test_the_character_walks_across_belts_but_not_through_chests():
+    """CI of PR #26/#27, model-map m5-4311-walk: the simulator called a spot
+    between belts walled in; in the game the character walks over belts,
+    undergrounds and splitters (no "player" layer in their collision mask)."""
+    ring = {(x, y) for x in range(-3, 4) for y in range(-3, 4)} - {
+        (x, y) for x in range(-2, 3) for y in range(-2, 3)
+    }
+    belts = sw.SimWorld(gd=GD, sim_map=sw.SimMap())
+    for i, (x, y) in enumerate(sorted(ring)):
+        name = ("transport-belt", "underground-belt", "fast-transport-belt")[i % 3]
+        belts.entities.append(sw.SimEntity(name=name, x=x + 0.5, y=y + 0.5))
+    belts.x, belts.y = 10.5, 10.5
+    walk = m.Step(id="w", kind="walk", params={"x": 0.5, "y": 0.5})
+    assert "walked" in belts.do_walk(walk)
+    chests = sw.SimWorld(gd=GD, sim_map=sw.SimMap())
+    for x, y in sorted(ring):
+        chests.entities.append(sw.SimEntity(name="wooden-chest", x=x + 0.5, y=y + 0.5))
+    chests.x, chests.y = 10.5, 10.5
+    assert "cannot be reached" in chests.do_walk(walk)
+    assert sw.walk_over("splitter") and sw.walk_over("pipe-to-ground")
+    assert not sw.walk_over("pipe") and not sw.walk_over("inserter")
