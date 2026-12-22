@@ -25,7 +25,9 @@ Quirks learned empirically (Factorio 2.0.77 headless):
 
 from __future__ import annotations
 
+import functools
 import json
+import os
 import shutil
 import signal
 import subprocess
@@ -47,6 +49,69 @@ COMMAND_MARKERS = (
     "tried using the command",
     "Using Lua console commands will disable achievements",
 )
+
+
+# The player's own buildings, one dict per entity. Shared by the map dump below
+# and by live/headless_backend.py's observe(); it expects `s` (the surface) and
+# `area` (or nil: the whole surface) to be in scope and leaves the list in
+# `built`. `fuel` and `contents` (every inventory but the fuel and burnt-result
+# ones, merged; an inventory index means different things on different entities,
+# so those two are skipped only on entities that actually have a fuel /
+# burnt-result inventory) are the extension the headless backend needed for
+# entity_contains / fuel read-backs; dump_map's consumers ignore keys they do not
+# know, so the map dump just carries them too.
+_BUILT_LUA = """
+local status_names = {}
+for k, v in pairs(defines.entity_status) do status_names[v] = k end
+local built = {}
+local built_filter = {force = "player"}
+if area then built_filter.area = area end
+for _, e in pairs(s.find_entities_filtered(built_filter)) do
+  if e.type ~= "character" and e.type ~= "entity-ghost" then
+    local entry = {name = e.name, type = e.type, x = e.position.x, y = e.position.y,
+      direction = e.direction, status = e.status, status_name = status_names[e.status]}
+    if e.type == "furnace" or e.type == "assembling-machine" then
+      local rec = e.get_recipe()
+      entry.recipe = rec and rec.name or nil
+      local out = e.get_output_inventory()
+      if out then
+        entry.output = {}
+        for _, item in pairs(out.get_contents()) do
+          entry.output[item.name] = (entry.output[item.name] or 0) + item.count
+        end
+      end
+      local src = e.get_inventory(defines.inventory.furnace_source)
+      if src then
+        entry.input = {}
+        for _, item in pairs(src.get_contents()) do
+          entry.input[item.name] = (entry.input[item.name] or 0) + item.count
+        end
+      end
+      entry.crafting_progress = e.crafting_progress
+    end
+    local fuel_inv = e.get_fuel_inventory()
+    local burnt_inv = e.get_burnt_result_inventory()
+    if fuel_inv then
+      entry.fuel = {}
+      for _, item in pairs(fuel_inv.get_contents()) do
+        entry.fuel[item.name] = (entry.fuel[item.name] or 0) + item.count
+      end
+    end
+    entry.contents = {}
+    for i = 1, e.get_max_inventory_index() do
+      local inv = e.get_inventory(i)
+      local is_fuel = fuel_inv ~= nil and i == defines.inventory.fuel
+      local is_burnt = burnt_inv ~= nil and i == defines.inventory.burnt_result
+      if inv and not is_fuel and not is_burnt then
+        for _, item in pairs(inv.get_contents()) do
+          entry.contents[item.name] = (entry.contents[item.name] or 0) + item.count
+        end
+      end
+    end
+    table.insert(built, entry)
+  end
+end
+"""
 
 # One statement per line; collapsed to a single `/c` line before sending, so
 # no `--` comments and no line-sensitive syntax.
@@ -145,33 +210,7 @@ for _, e in pairs(s.find_entities_filtered{area = area, type = "character"}) do
   end
   table.insert(chars, {x = e.position.x, y = e.position.y, inventory = cinv})
 end
-local built = {}
-for _, e in pairs(s.find_entities_filtered{area = area, force = "player"}) do
-  if e.type ~= "character" and e.type ~= "entity-ghost" then
-    local entry = {name = e.name, type = e.type, x = e.position.x, y = e.position.y,
-      direction = e.direction, status = e.status}
-    if e.type == "furnace" or e.type == "assembling-machine" then
-      local rec = e.get_recipe()
-      entry.recipe = rec and rec.name or nil
-      local out = e.get_output_inventory()
-      if out then
-        entry.output = {}
-        for _, item in pairs(out.get_contents()) do
-          entry.output[item.name] = (entry.output[item.name] or 0) + item.count
-        end
-      end
-      local src = e.get_inventory(defines.inventory.furnace_source)
-      if src then
-        entry.input = {}
-        for _, item in pairs(src.get_contents()) do
-          entry.input[item.name] = (entry.input[item.name] or 0) + item.count
-        end
-      end
-      entry.crafting_progress = e.crafting_progress
-    end
-    table.insert(built, entry)
-  end
-end
+__BUILT__
 local ghosts = {}
 for _, e in pairs(s.find_entities_filtered{area = area, type = "entity-ghost"}) do
   table.insert(ghosts, {name = e.ghost_name, type = e.ghost_type,
@@ -201,11 +240,17 @@ def _dump_command(
     radius: int, trees_cap: int = 500, rocks_cap: int = 200, water_cap: int = 2000
 ) -> str:
     lua = (
-        _DUMP_LUA.replace("__RADIUS__", str(int(radius)))
+        _DUMP_LUA.replace("__BUILT__", _BUILT_LUA)
+        .replace("__RADIUS__", str(int(radius)))
         .replace("__TREES_CAP__", str(int(trees_cap)))
         .replace("__ROCKS_CAP__", str(int(rocks_cap)))
         .replace("__WATER_CAP__", str(int(water_cap)))
     )
+    return collapse_command(lua)
+
+
+def collapse_command(lua: str) -> str:
+    """One `/c` console line from multi-line Lua (no `--` comments allowed in it)."""
     return "/c " + " ".join(line.strip() for line in lua.strip().splitlines()) + "\n"
 
 
@@ -228,6 +273,84 @@ def _as_list(value: object) -> list:
     return value if isinstance(value, list) else []
 
 
+def _die_with_parent(parent: int) -> None:
+    """preexec_fn: the kernel SIGKILLs this child when its parent dies (PR_SET_PDEATHSIG).
+
+    If the parent died between the fork and the prctl, the signal will never
+    come (the child was already reparented), so the child exits at once.
+    """
+    import ctypes
+
+    ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL, 0, 0, 0)
+    if os.getppid() != parent:
+        os._exit(1)
+
+
+def start_server(
+    save_copy: Path,
+    workdir: Path,
+    port: int = PORT,
+    settings: dict | None = None,
+    die_with_parent: bool = False,
+) -> tuple[subprocess.Popen, Path]:
+    """Boot a headless server on `save_copy` with `workdir` as its write-dir.
+
+    Returns (process, captured-stdout path). Nothing is waited for here: call
+    :func:`wait_in_game` before writing to the process's stdin. The caller owns
+    the process and must hand it to :func:`stop_server`. `die_with_parent`: the
+    server is killed by the kernel if the calling process dies (even by kill -9),
+    so a crashed worker never leaves a game behind.
+    """
+    workdir = Path(workdir).resolve()
+    (workdir / "config.ini").write_text(
+        f"[path]\nread-data={FACTORIO_DATA}\nwrite-data={workdir}\n"
+    )
+    (workdir / "server-settings.json").write_text(
+        json.dumps(settings or _server_settings(), indent=2)
+    )
+    stdout_log = workdir / "server-stdout.log"
+    cmd = [
+        str(FACTORIO_BIN),
+        "-c",
+        str(workdir / "config.ini"),
+        "--start-server",
+        str(Path(save_copy).resolve()),
+        "--server-settings",
+        str(workdir / "server-settings.json"),
+        "--port",
+        str(port),
+        "--bind",
+        "127.0.0.1",
+    ]
+    with stdout_log.open("wb") as log:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            preexec_fn=functools.partial(_die_with_parent, os.getpid())
+            if die_with_parent
+            else None,
+        )
+    return proc, stdout_log
+
+
+def wait_in_game(proc: subprocess.Popen, stdout_log: Path, timeout: float = 120.0) -> None:
+    """Block until the server reports `to(InGame)`: stdin is safe to use after."""
+    _wait_for_log(stdout_log, "to(InGame)", proc, timeout=timeout)
+
+
+def stop_server(proc: subprocess.Popen) -> None:
+    """SIGTERM (the server saves the map back over its own copy), then reap it."""
+    if proc.poll() is None:
+        proc.send_signal(signal.SIGTERM)
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=15)
+
+
 def _run_server_command(save_path: Path, workdir: Path, command: str, result_path: Path) -> None:
     """Boot a headless server on a COPY of the save, inject one /c command
     (twice: the first is refused with an achievements warning) and wait for
@@ -237,31 +360,11 @@ def _run_server_command(save_path: Path, workdir: Path, command: str, result_pat
     (workdir / "saves").mkdir(parents=True, exist_ok=True)
     save_copy = workdir / "saves" / "oracle-copy.zip"
     shutil.copyfile(save_path, save_copy)
-
-    (workdir / "config.ini").write_text(
-        f"[path]\nread-data={FACTORIO_DATA}\nwrite-data={workdir}\n"
-    )
-    (workdir / "server-settings.json").write_text(json.dumps(_server_settings(), indent=2))
     result_path.unlink(missing_ok=True)
-    stdout_log = workdir / "server-stdout.log"
 
-    cmd = [
-        str(FACTORIO_BIN),
-        "-c",
-        str(workdir / "config.ini"),
-        "--start-server",
-        str(save_copy),
-        "--server-settings",
-        str(workdir / "server-settings.json"),
-        "--port",
-        str(PORT),
-        "--bind",
-        "127.0.0.1",
-    ]
-    with stdout_log.open("wb") as log:
-        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
+    proc, stdout_log = start_server(save_copy, workdir)
     try:
-        _wait_for_log(stdout_log, "to(InGame)", proc, timeout=120.0)
+        wait_in_game(proc, stdout_log)
         assert proc.stdin is not None
         # First send trips the achievements warning; the repeat executes.
         proc.stdin.write(command.encode())
@@ -271,13 +374,7 @@ def _run_server_command(save_path: Path, workdir: Path, command: str, result_pat
         proc.stdin.flush()
         _wait_for_file(result_path, proc, stdout_log, timeout=120.0)
     finally:
-        if proc.poll() is None:
-            proc.send_signal(signal.SIGTERM)
-            try:
-                proc.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=15)
+        stop_server(proc)
 
 
 def _run_dump(save_path: Path, workdir: Path, command: str, result_name: str) -> dict:
@@ -358,7 +455,7 @@ def dump_map(
 # count. One statement per line, no comments (collapsed to a single /c line).
 # The statistics and "finished" reads are wrapped in pcall so an API change
 # costs those fields, not the whole dump.
-_PROGRESS_LUA = """
+_PROGRESS_FIELDS_LUA = """
 local f = game.forces.player
 local researched = {}
 for name, tech in pairs(f.technologies) do
@@ -388,12 +485,15 @@ local data = {
   finished = finished,
   ticks = game.tick,
 }
-helpers.write_file("progress.json", helpers.table_to_json(data))
 """
+
+_PROGRESS_LUA = (
+    _PROGRESS_FIELDS_LUA + 'helpers.write_file("progress.json", helpers.table_to_json(data))\n'
+)
 
 
 def _progress_command() -> str:
-    return "/c " + " ".join(line.strip() for line in _PROGRESS_LUA.strip().splitlines()) + "\n"
+    return collapse_command(_PROGRESS_LUA)
 
 
 def normalize_progress(raw: dict) -> dict:
@@ -466,8 +566,7 @@ def dump_tiles(save_path: Path, workdir: Path, x0: int, y0: int, w: int, h: int)
         .replace("__W__", str(int(w)))
         .replace("__H__", str(int(h)))
     )
-    command = "/c " + " ".join(line.strip() for line in lua.strip().splitlines()) + "\n"
-    raw = _run_dump(save_path, workdir, command, "tiles.json")
+    raw = _run_dump(save_path, workdir, collapse_command(lua), "tiles.json")
     return {
         "x0": int(raw["x0"]),
         "y0": int(raw["y0"]),

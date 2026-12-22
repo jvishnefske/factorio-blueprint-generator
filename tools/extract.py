@@ -14,6 +14,25 @@ import sys
 _SKIP_SECTIONS = {"recipe", "technology", "fluid"}
 
 
+class ExtractError(ValueError):
+    """The data-raw dump is not shaped like Factorio's (a missing key, a wrong type)."""
+
+
+def _finite(value, what):
+    """`value` itself when it is a finite number; ExtractError otherwise.
+
+    JSON reads ``1e999`` (and Python's ``Infinity``/``NaN`` tokens) as
+    non-finite floats, which ``math.ceil``/``int``/``round`` turn into an
+    OverflowError or a ValueError deep inside a section; no game value is
+    infinite, so the dump is rejected where the number is read.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ExtractError(f"{what} is {value!r}, not a number")
+    if not math.isfinite(value):
+        raise ExtractError(f"{what} is {value!r}, not a finite number")
+    return value
+
+
 def _tiles(proto, axis):
     """Footprint of a prototype along one axis, in tiles.
 
@@ -22,12 +41,14 @@ def _tiles(proto, axis):
     which rounds up to 2x2, but the game places it on a 1x1 grid - and a
     placement aimed at the center of a 2x2 would hover a tile corner.
     """
-    explicit = proto.get(("tile_width", "tile_height")[axis])
+    key = ("tile_width", "tile_height")[axis]
+    explicit = proto.get(key)
     if explicit:
-        return int(explicit)
+        return int(_finite(explicit, key))
     box = proto["collision_box"]
-    lo, hi = box[0][axis], box[1][axis]
-    return math.ceil(hi - lo)
+    lo = _finite(box[0][axis], "collision_box corner")
+    hi = _finite(box[1][axis], "collision_box corner")
+    return math.ceil(_finite(hi - lo, "collision_box extent"))
 
 
 def _norm_ingredients(raw):
@@ -56,10 +77,6 @@ def _norm_results(raw):
 
 
 _POWER_UNITS = {"w": 1, "kw": 1e3, "mw": 1e6, "gw": 1e9}
-
-
-class ExtractError(ValueError):
-    """The data-raw dump is not shaped like Factorio's (a missing key, a wrong type)."""
 
 
 def _quantity(energy_str, units):
@@ -197,7 +214,7 @@ def _extract(raw):
         vals = [color.get(k, 0) for k in ("r", "g", "b")] if isinstance(color, dict) else color[:3]
         if all(v <= 1.0 for v in vals):
             vals = [v * 255 for v in vals]
-        return [round(v) for v in vals]
+        return [round(_finite(v, "map_color channel")) for v in vals]
 
     map_colors = {}
     for name, proto in raw.get("resource", {}).items():
@@ -272,7 +289,7 @@ def _extract(raw):
     for name, proto in raw.get("inserter", {}).items():
         pickup = proto.get("pickup_position", [0, -1])
         inserters[name] = {
-            "reach": round(abs(pickup[1]) or abs(pickup[0])),
+            "reach": round(_finite(abs(pickup[1]) or abs(pickup[0]), "inserter pickup_position")),
             "rotation_speed": proto.get("rotation_speed", 0.014),
             "extension_speed": proto.get("extension_speed", 0.035),
             "burner": proto.get("energy_source", {}).get("type") == "burner",
