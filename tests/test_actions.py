@@ -2092,6 +2092,55 @@ def test_under_building_turns_the_box_with_the_entity():
     assert not actions.under_building(0.5, 0.5, [tree])
 
 
+def test_cheap_insert_hands_over_the_stack_when_the_tolerance_allows():
+    """C12: 40 wanted from a stack of 50, slack 25: one ctrl+click, no drop key."""
+    state = FakeState(inventory={"coal": 50}, pose=(0.0, 0.0))
+    state.stack_size = 50
+    live, session, _ = backend(state=state, cheap_inserts=True)
+    detail = live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=40))
+    assert ("key_down", "z") not in session.calls
+    assert session.calls.count(("key_down", "ctrl")) == 1
+    assert state.inventory.get("coal", 0) == 0
+    assert "50/40" in detail and "1 presses" in detail
+    assert live.insert_stats[0]["presses"] == 1
+
+
+def test_cheap_insert_drops_a_small_exact_remainder_with_one_readback():
+    state = dropping_state({"coal": 50})
+    state.stack_size = 50
+    live, session = drop_backend(state)
+    live.cheap_inserts = True
+    detail = live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=3, slack=0))
+    assert session.calls.count(("key_down", "z")) == 3
+    assert state.inventory["coal"] == 47
+    assert "3/3x coal" in detail
+
+
+def test_cheap_insert_uses_ctrl_right_for_half_when_enabled():
+    state = FakeState(inventory={"coal": 50}, pose=(0.0, 0.0))
+    state.stack_size = 50
+    live, session, _ = backend(state=state, cheap_inserts=True, half_transfer=True)
+    orig = session.click
+    buttons = []
+
+    def click(x, y, button=1, dwell=0.15):
+        buttons.append(button)
+        return orig(x, y, button, dwell) if dwell is None else orig(x, y)
+
+    session.click = click
+    live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=25, slack=2))
+    assert 3 in buttons
+
+
+def test_exact_inserts_skip_the_cheap_path():
+    state = dropping_state({"coal": 6})
+    live, session = drop_backend(state)
+    live.cheap_inserts = True
+    live.do_insert(step("insert", x=2.0, y=0.0, item="coal", count=3, exact=True))
+    assert session.calls.count(("key_down", "z")) == 3
+    assert live.insert_stats == []
+
+
 def test_set_recipe_clicks_the_picker_result_the_step_names():
     """Live m5-1551 (run-20261214-151557, 48:58): the picker listed burner
     inserter, inserter and long-handed inserter at x 505, 535, 565, and the

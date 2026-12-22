@@ -583,7 +583,48 @@ class NetBackend:
         tol = float(step.params.get("tol", 1.0))
         report = self.mover.goto(x, y, tol=tol)
         here = self.pose()
+        if math.hypot(x - here[0], y - here[1]) > tol and self._clear_walk_blocker(x, y, here, tol):
+            report = self.mover.goto(x, y, tol=tol)
+            here = self.pose()
         return f"at ({here[0]:.2f}, {here[1]:.2f}) after {getattr(report, 'ticks', '?')} ticks"
+
+    def _clear_walk_blocker(self, x: float, y: float, here: tuple[float, float], tol: float) -> int:
+        """Mine a clearable tree/rock standing on the walk target (or directly ahead when stopped).
+
+        A tree at the walk goal (seed 9812002 m3-0100: tree at (48.81, 27.19) blocks all 4 cells
+        around (49.01, 27.04), leaving the nearest free spot 1.29 tiles away > tol 1.0; seed
+        555555 m1-0011: tree on (62, -78)) keeps the character outside `tol` even when standing
+        right beside it. Only mines entities already within mining reach of `here`."""
+        dist_goal = math.hypot(x - here[0], y - here[1])
+        near = self._entities_near(here[0], here[1], MINE_REACH + 0.5)
+        natural = [
+            e
+            for e in near
+            if e.cls in self.SITE_BLOCKERS
+            and not e.name.startswith("crash-site")
+            and math.hypot(e.x - here[0], e.y - here[1]) <= MINE_REACH
+        ]
+        if not natural:
+            return 0
+        if dist_goal <= tol + MINE_REACH:
+            blockers = [e for e in natural if math.hypot(e.x - x, e.y - y) <= max(tol, 1.0) + 0.5]
+            blockers.sort(key=lambda e: math.hypot(e.x - x, e.y - y))
+        else:
+            ux, uy = (x - here[0]) / dist_goal, (y - here[1]) / dist_goal
+            blockers = [e for e in natural if (e.x - here[0]) * ux + (e.y - here[1]) * uy > 0.2]
+            blockers.sort(key=lambda e: math.hypot(e.x - here[0], e.y - here[1]))
+        if not blockers:
+            return 0
+        self._clear_hand()
+        cleared = 0
+        for e in blockers[:2]:
+            self.log(
+                f"[netexec] {e.name} at ({e.x:.2f}, {e.y:.2f}) blocks walk to ({x:.1f}, {y:.1f}): "
+                "mining it"
+            )
+            if self._mine_entity(e.x, e.y, 30.0, only=e.name):
+                cleared += 1
+        return cleared
 
     def do_craft(self, step: Step) -> str:
         item = step.params["item"]
@@ -933,10 +974,51 @@ class NetBackend:
         return f"queued, but no autosave confirmed it within {timeout:.0f}s"
 
     def do_stamp(self, step: Step) -> str:
-        raise BackendError("blueprint stamping over the wire is not implemented")
+        """Import a blueprint string onto the cursor and stamp it at ``(x, y)``."""
+        blueprint = str(step.params["blueprint"])
+        x, y = float(step.params["x"]), float(step.params["y"])
+        direction = int(step.params.get("direction", 0))
+        self._clear_hand()
+        self.verbs.import_blueprint_string(blueprint)
+        self._flush()
+        self.verbs.build(x, y, direction=direction)
+        self._clear_hand()
+        self._flush()
+        return f"stamped {len(blueprint)} chars of blueprint at {(x, y)}"
 
     def do_launch(self, step: Step) -> str:
-        raise BackendError("launching a rocket over the wire is not implemented")
+        """Open the silo, send LaunchRocket, and wait for the launch count to rise."""
+        x, y = float(step.params["x"]), float(step.params["y"])
+        before = self._launch_count()
+        self._clear_hand()
+        self._near(x, y, TRANSFER_REACH)
+        self._select(x, y)
+        self.verbs.open_selected()
+        self._flush()
+        self.verbs.launch_rocket()
+        self.verbs.close_gui()
+        self._flush()
+        self.launch_presses += 1
+        return self._await_launch(before, float(step.timeout or 600.0))
+
+    def _launch_count(self) -> int | None:
+        refresh = getattr(self.research, "refresh", None)
+        if refresh is None:
+            return None
+        refresh()
+        progress = getattr(self.research, "progress", None)
+        return None if progress is None else progress.get("rockets_launched")
+
+    def _await_launch(self, before: int | None, timeout: float) -> str:
+        if before is None:
+            return "sent LaunchRocket (no launch-count reader attached: unverifiable)"
+        deadline = self.clock() + timeout
+        while self.clock() < deadline:
+            self.sleep(15.0)
+            now = self._launch_count()
+            if now is not None and now > before:
+                return f"launch observed: {before} -> {now} rockets in the game's statistics"
+        return f"sent LaunchRocket; the count stayed at {before} for {timeout:.0f}s"
 
     def do_checkpoint(self, step: Step) -> str:
         return f"checkpoint {step.params['name']}"

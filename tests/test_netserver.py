@@ -37,3 +37,31 @@ def test_bind_address_is_passed_to_the_server(tmp_path, monkeypatch):
     cmd = seen["cmd"]
     assert cmd[cmd.index("--bind") + 1] == "192.0.2.7"
     assert cmd[cmd.index("--port") + 1] == "34999"
+    assert "--use-server-whitelist" not in cmd
+
+
+def test_whitelist_writes_json_and_passes_server_flags(tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+
+    seen = {}
+
+    class Boom(RuntimeError):
+        pass
+
+    def fake_popen(cmd, **kw):
+        seen["cmd"] = cmd
+        raise Boom
+
+    monkeypatch.setattr(netserver.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(netserver, "ensure_template", lambda root, seed: tmp_path / "t.zip")
+    (tmp_path / "t.zip").write_bytes(b"zip")
+    srv = netserver.PristineServer(
+        root=tmp_path, name="wl", port=39625, whitelist=["netbot", "owner"]
+    )
+    with contextlib.suppress(Boom):
+        srv.start()
+    cmd = seen["cmd"]
+    assert "--use-server-whitelist" in cmd
+    wl_path = Path(cmd[cmd.index("--server-whitelist") + 1])
+    assert json.loads(wl_path.read_text()) == ["netbot", "owner"]

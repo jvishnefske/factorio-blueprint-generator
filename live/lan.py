@@ -260,6 +260,11 @@ def run(args, observer: Observer | None = None) -> int:
     settings = netserver.server_settings(f"fbot-lan-{stamp}")
     settings["autosave_interval"] = args.autosave_minutes
     settings["autosave_slots"] = 3
+    whitelist = (
+        None
+        if getattr(args, "no_whitelist", False)
+        else ["netbot", *getattr(args, "allow_player", ())]
+    )
     server = netserver.PristineServer(
         root=root,
         name=workdir.name,
@@ -269,6 +274,7 @@ def run(args, observer: Observer | None = None) -> int:
         bind=bind,
         run_dir=workdir / "game",
         save=confined(args.save, SCRATCH_ROOT, root) if args.save else None,
+        whitelist=whitelist,
     )
     crc_log = CrcLog(workdir / "crc.bin")  # (tick, server state hash) for every tick of the run
     on_session_event = (
@@ -363,6 +369,8 @@ def run(args, observer: Observer | None = None) -> int:
         )
 
         def extra() -> dict:
+            from live.routemetric import route_metrics
+
             progress = getattr(research, "progress", None) or {}
             return {
                 "lan": {
@@ -376,6 +384,7 @@ def run(args, observer: Observer | None = None) -> int:
                 },
                 "commit": git_head(Path(__file__).resolve().parent.parent),
                 "plan": plan,
+                "route_metrics": route_metrics(mission),
                 "workdir": str(workdir),
                 "game_state": {
                     "source": "newest autosave, read through the oracle on a copy",
@@ -580,6 +589,17 @@ def main(argv: list[str] | None = None, observer: Observer | None = None) -> int
     )
     ap.add_argument("--checkpoints", help="where milestone checkpoints go")
     ap.add_argument("--checkpoint-wait", type=float, default=300.0)
+    ap.add_argument(
+        "--allow-player",
+        action="append",
+        default=[],
+        help="additional player username allowed by the server whitelist (repeatable)",
+    )
+    ap.add_argument(
+        "--no-whitelist",
+        action="store_true",
+        help="disable the default server username whitelist (allows any LAN client to join)",
+    )
     args = ap.parse_args(argv)
     if args.hand_craft_limit is None:
         from live import compiler as co

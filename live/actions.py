@@ -49,6 +49,7 @@ import struct
 import time
 from pathlib import Path
 
+from live import cheapinsert as ci
 from live import craftsearch
 from live.bpimport import PX_PER_TILE, world_to_screen
 from live.engine import BackendError
@@ -271,6 +272,8 @@ class LiveBackend:
         game_clock=None,
         game_sleep=None,
         precise=None,
+        cheap_inserts: bool = False,
+        half_transfer: bool = False,
     ):
         # Which GUI is up: live/gui.MemoryGui in a real run (the rig builds
         # it once the sensors are locked), the pixel classifier otherwise.
@@ -302,6 +305,11 @@ class LiveBackend:
         self.px_per_tile = px_per_tile
         self.log = log
         self.health = health  # () -> bool: check and repair the sensors
+        # C12: land inside a tolerance with stack/half transfers and one
+        # read-back instead of one Z press and one read per item (live/cheapinsert.py).
+        self.cheap_inserts = cheap_inserts
+        self.half_transfer = half_transfer  # ctrl+right moves half: unproven live, off
+        self.insert_stats: list[dict] = []  # one row per insert step: presses, seconds
         self.launch_presses = 0  # times we pressed launch - a belief, never evidence
 
     # -- observation -------------------------------------------------------
@@ -1019,6 +1027,8 @@ class LiveBackend:
             want = min(want, fill_to - held) if step.params.get("count") else fill_to - held
         if have < 1:
             raise BackendError(f"no {item} in the inventory")
+        if self.cheap_inserts and not step.params.get("exact"):
+            return self._cheap_insert(step, item, center, have, want)
         if want >= have:
             # One ctrl+click moves one stack, and an inventory holds as many
             # stacks as it holds: 100 coal is two clicks (live, m5-0233).
@@ -1055,6 +1065,60 @@ class LiveBackend:
             # in the inventory array, so the count is meaningless until then.
             moved = have - self.state.read_inventory().get(item, 0)
         return f"dropped {moved}/{want}x {item} into the entity at {center}"
+
+    def _cheap_insert(self, step: Step, item: str, center, have: int, want: int) -> str:
+        """Greedy tolerance insert: ops from live/cheapinsert.py, one read per round."""
+        started = self.clock()
+        pressed = 0
+        moved = 0
+        slack_param = step.params.get("slack")
+        for _round in range(INSERT_ROUNDS):
+            left = want - moved
+            if left <= 0:
+                break
+            self.aim(center, clearance=1.5)
+            self.hold(item)
+            held = (self.held() or (item, 0))[1]
+            slack = int(slack_param) if slack_param is not None else ci.default_slack(left, held)
+            ops = ci.plan(left, held, slack, self.half_transfer)
+            sx, sy = self.screen(center)
+            self.session.mouse_move(sx, sy)
+            self.sleep(PLACE_SETTLE)
+            try:
+                for op, n in ops:
+                    if op == ci.DROP:
+                        with self.precise():
+                            for _ in range(n):
+                                self.session.key_down("z")
+                                self.sleep(DROP_HOLD)
+                                self.session.key_up("z")
+                                self.sleep(DROP_GAP)
+                    else:
+                        self.session.key_down("ctrl")
+                        try:
+                            self.session.click(sx, sy, 1 if op == ci.STACK else 3, dwell=DWELL)
+                        finally:
+                            self.session.key_up("ctrl")
+                    self.sleep(AFTER_CLICK)
+                pressed += ci.presses(ops)
+            finally:
+                self.sleep(AFTER_CLICK)
+                self.clear_hand()
+            # One read after the sequence; the hand is clear, so the count is real.
+            moved = have - self.state.read_inventory().get(item, 0)
+        self.insert_stats.append(
+            {
+                "item": item,
+                "want": want,
+                "moved": moved,
+                "presses": pressed,
+                "seconds": round(self.clock() - started, 3),
+            }
+        )
+        return (
+            f"cheap-inserted {moved}/{want}x {item} into the entity at {center} "
+            f"in {pressed} presses"
+        )
 
     def _drop(self, item: str, count: int) -> None:
         """Press the drop key until `count` items have left the player.

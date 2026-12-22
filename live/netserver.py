@@ -127,6 +127,7 @@ class PristineServer:
         save: Path | None = None,
         extra_args: list[str] | None = None,
         launcher_prefix: list[str] | None = None,
+        whitelist: list[str] | None = None,
     ):
         self.bind = bind
         #: Extra command-line arguments (az/real: ``--rcon-port``/``--rcon-password`` for the
@@ -134,6 +135,9 @@ class PristineServer:
         self.extra_args = list(extra_args or [])
         #: argv words put in front of the game command (e.g. a wrapper that execs it)
         self.launcher_prefix = list(launcher_prefix) if launcher_prefix else []
+        #: Optional username whitelist written to ``server-whitelist.json``; when set, Factorio
+        #: rejects every other LAN username with status 15 (pristine, no console/mods needed).
+        self.whitelist = list(whitelist) if whitelist is not None else None
         self.start_save = save  # a save to boot instead of the seed's fresh template
         self.root = (root or default_root()).resolve()
         self.name = name or datetime.now().strftime("srv-%Y%m%d-%H%M%S-%f")
@@ -171,8 +175,12 @@ class PristineServer:
             str(self.port),
             "--bind",
             self.bind,
-            *self.extra_args,
         ]
+        if self.whitelist is not None:
+            wl_path = self.dir / "server-whitelist.json"
+            wl_path.write_text(json.dumps(self.whitelist))
+            cmd += ["--use-server-whitelist", "--server-whitelist", str(wl_path)]
+        cmd += self.extra_args
         with self.stdout_log.open("wb") as log:
             # stdin is /dev/null: no console command can ever reach this server.
             self.proc = subprocess.Popen(

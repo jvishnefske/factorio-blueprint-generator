@@ -46,10 +46,14 @@ def test_report_rows_and_table(tmp_path):
     led = ledger_with_two_epochs(tmp_path / "e.jsonl")
     rows = run.report_rows(led.records())
     assert [r["seed"] for r in rows] == [11, 22]
-    assert rows[0]["trained"] is False and rows[0]["note"] == "nothing passed"
-    assert rows[1]["trained"] and rows[1]["heads"]["aux:L4"]["beats_const"]
+    assert rows[0]["trained"] is False
+    assert rows[0]["note"] == "nothing passed"
+    assert rows[1]["trained"]
+    assert rows[1]["heads"]["aux:L4"]["beats_const"]
     text = run.format_report(rows)
-    assert "NO-SIGNAL" in text and "L4_step_recovered|az172-v1" in text and "aux:L4:0.500+" in text
+    assert "NO-SIGNAL" in text
+    assert "L4_step_recovered|az172-v1" in text
+    assert "aux:L4:0.500+" in text
 
 
 def test_cli_report_and_dispatch(tmp_path, monkeypatch, capsys):
@@ -75,7 +79,8 @@ def test_cli_report_and_dispatch(tmp_path, monkeypatch, capsys):
         == 0
     )
     chosen = json.loads(capsys.readouterr().out)
-    assert chosen["seed"] not in (11, 22) and chosen["draws"][-1]["accepted"]
+    assert chosen["seed"] not in (11, 22)
+    assert chosen["draws"][-1]["accepted"]
     with pytest.raises(SystemExit) as exc:
         run.main(["epochs", "--root", str(root)])
     assert exc.value.code == 2
@@ -108,4 +113,5 @@ def test_cli_check_scores_a_net_on_the_held_out_traces(tmp_path, monkeypatch, ca
         run.main(["check", "--root", str(root)])
     assert run.main(["check", "--root", str(root), "--npz", str(tmp_path / "n.npz")]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["heldout_seeds"] == [seed] and out["outcome_to_go"]["n_traces"] == 1
+    assert out["heldout_seeds"] == [seed]
+    assert out["outcome_to_go"]["n_traces"] == 1

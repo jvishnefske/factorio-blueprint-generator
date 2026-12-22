@@ -381,20 +381,25 @@ def test_no_two_coal_feed_columns_mine_the_same_ore():
     where one column of the planned length cannot."""
     mission = compile_real("M5", finite=True)
     terrain = real_map(finite=True)
+    drills = sorted(
+        (
+            (int(step.id.split("-")[1]), (step.params["x"], step.params["y"]))
+            for step in mission.steps
+            if step.kind == "place"
+            and step.params["entity"] == "electric-mining-drill"
+            and "-feed-coal" in step.id
+        ),
+        key=lambda item: item[0],
+    )
     columns: list[list[tuple[float, float]]] = []
     last = None
-    for i, step in enumerate(mission.steps):
-        if step.kind != "place" or step.params["entity"] != "electric-mining-drill":
-            continue
-        if "-feed-coal" not in step.id:
-            continue
-        pos = (step.params["x"], step.params["y"])
-        # A column's drills are placed one after another (its belt follows).
-        if last is not None and i - last <= 2 and columns[-1][-1][0] == pos[0]:
+    for seq, pos in drills:
+        # A column's drills are compiled one after another (routeopt may reorder steps).
+        if last is not None and seq - last <= 2 and columns[-1][-1][0] == pos[0]:
             columns[-1].append(pos)
         else:
             columns.append([pos])
-        last = i
+        last = seq
     assert len(columns) >= 2
     areas = [
         {t for x, y in col for t in mining_area("electric-mining-drill", x, y)} for col in columns

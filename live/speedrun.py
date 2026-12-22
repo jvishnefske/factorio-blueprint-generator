@@ -110,6 +110,8 @@ def build_mission(args) -> Mission:
 
 
 def write_report(path: Path | str, mission: Mission, report, extra: dict | None = None) -> Path:
+    from live.routemetric import route_metrics
+
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -117,6 +119,7 @@ def write_report(path: Path | str, mission: Mission, report, extra: dict | None 
             {
                 "mission": mission.name,
                 "meta": mission.meta,
+                "route_metrics": route_metrics(mission),
                 "report": report.as_dict(),
                 "waits": WAIT_LOG.summary(),
                 **(extra or {}),
@@ -638,7 +641,9 @@ def cmd_run(args) -> int:
     terrain = SimMap.from_oracle(map_db)
 
     recorder = start_recorder(args, workdir, say)
-    rig = LiveRig(workdir, display=args.display, log=say, fast=fast)
+    rig = LiveRig(
+        workdir, display=args.display, log=say, fast=fast, alt_mode=getattr(args, "alt_mode", False)
+    )
     checker = vision_checker(args, rig.grab, workdir / "vision", say)
     rig.vision = checker if checker.summary().get("enabled") else None
     outcome = None
@@ -692,6 +697,8 @@ def cmd_run(args) -> int:
                     + ", ".join(mission.meta["layout_gaps"])
                 )
 
+        rig.backend.cheap_inserts = args.cheap_inserts == "on"
+        rig.backend.half_transfer = args.half_transfer == "on"
         # Waits, their polls and their timeouts are game time (live/gameclock.py).
         engine = Engine(
             rig.backend,
@@ -720,6 +727,9 @@ def cmd_run(args) -> int:
                 "vision_check": checker.summary(),
                 "clock": rig.clock.describe(),
                 "waits": WAIT_LOG.summary(),
+                # shared list: rows are appended as steps run, read at write time
+                "insert_steps": rig.backend.insert_stats,
+                "cheap_inserts": args.cheap_inserts == "on",
                 **run_fields(fast, None),
                 "from_checkpoint": resumed_from,
             }
@@ -838,6 +848,18 @@ def main(argv: list[str] | None = None) -> int:
         default=1.0,
         help="sim with --calibrated: the game.speed of the run modelled (--fast N live)",
     )
+    ap.add_argument(
+        "--cheap-inserts",
+        choices=("on", "off"),
+        default="off",
+        help="live: land inserts inside a tolerance with stack transfers and one read-back (C12)",
+    )
+    ap.add_argument(
+        "--half-transfer",
+        choices=("on", "off"),
+        default="off",
+        help="with --cheap-inserts: also use ctrl+right (half stack); unproven live",
+    )
     ap.add_argument("--resume", action="store_true", help="skip steps a journal already verified")
     ap.add_argument("--verbose", action="store_true")
     # live-only
@@ -846,6 +868,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--save", help="save file to play (default: a fresh deterministic map)")
     ap.add_argument("--display", help="X display for the private Xvfb (default: a free one)")
     ap.add_argument("--fresh", action="store_true", help="wipe the workdir first")
+    ap.add_argument(
+        "--alt-mode",
+        action="store_true",
+        help="turn alt mode (entity-info icons over machines) on after every boot, "
+        "so the recording shows what each machine is doing; one key press, "
+        "checked against the HUD's ALT button",
+    )
     ap.add_argument(
         "--from-checkpoint",
         metavar="DIR",

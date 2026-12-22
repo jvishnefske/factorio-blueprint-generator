@@ -412,13 +412,15 @@ SelectedEntityChanged(MapPosition). [CAPTURE for mining]
 | 81 | InventoryTransfer | ClientItemStackLocation + u8 | [DECOMP] |
 | 82 | CheckCRCHeuristic | u32 crc, u64 crc tick (server only) | [CAPTURE] |
 | 83 | Craft | u16 recipe id, u32 count (crafts, not items) | [CAPTURE] + live (wooden chest from 2 wood in 0.75 s) |
-| 86 | SetupAssemblingMachine (set recipe) | u16 recipe id, then u8 quality if id ≠ 0 | [DECOMP] |
+| 86 | SetupAssemblingMachine (set recipe) | u16 recipe id, then u8 quality if id ≠ 0 | [DECOMP] + live (assembler recipe None → `iron-gear-wheel`) |
 | 87 | SelectedEntityChanged | MapPosition | [CAPTURE] live (tree selected → mined) |
 | 89/90 | StackSplit / InventorySplit | ClientItemStackLocation + u8 | [DECOMP] |
 | 91 | CancelCraft | u16 queue index, u32 count | [DECOMP] |
 | 94 | CheckCRC | u32 crc, u64 tick; **kicks a client** | [CAPTURE] live probe |
 | 97 | StartResearch | u16 technology id (`PrototypeList<TechnologyPrototype>`: automation = 18) | [DECOMP]; the server accepts it, the GUI client cannot send it on a fresh game, effect see PROGRESS.md |
 | 153 | PlayerJoinGame | opt_u16 peer, u16 player index, u8 mode, str name, u8, u8 (server only) | [CAPTURE] |
+| 189 | LaunchRocket | u8 destination mode (5 = Space/orbit; 0 = vanilla no-op on Space Age), [target payload if mode ∈ 1..4], u8 flags, u8 with_player (`LaunchRocketData::save` 0x20bc670) | [DECOMP] + live (`(5, 0, 0)` on opened silo launches rocket) |
+| 207 | ImportBlueprintString | str blueprint exchange string, u8 temporary (1 = clear on drop), u8, u8 (`ImportBlueprintStringData::save` 0x20bd350) | [DECOMP] + live (puts blueprint on cursor; `Build` stamps entity ghosts) |
 | 233 | PlayerLeaveGame | u8 | [CAPTURE] |
 | 251/252/253/254 | SelectedEntityChanged{VeryClose, VeryClosePrecise, Relative, BasedOnUnitNumber} | u8 / u16 / u32 / u64 | [DECOMP] |
 | 264 | FastEntityTransfer | u8: 1 = the cursor stack into the selected entity, 0 = empty hand: take the entity's output (the u8 must equal "the cursor holds something") | [CAPTURE] + live (8 wood in, 8 wood out) |

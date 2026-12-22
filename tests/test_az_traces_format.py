@@ -82,7 +82,9 @@ def write_trace(path, *, macro=False, close=True) -> fmt.TraceWriter:
 def test_round_trip(tmp_path):
     write_trace(tmp_path / "t")
     t = fmt.Trace.open(tmp_path / "t")
-    assert t.id == "t1" and t.seed == 7 and t.plan_kind == "compiler"
+    assert t.id == "t1"
+    assert t.seed == 7
+    assert t.plan_kind == "compiler"
     assert [s["step"] for s in t.steps] == ["s1", "s2"]
     assert [s["i"] for s in t.steps] == [0, 1]
     assert [k["tick"] for k in t.snapshots] == [10, 70]
@@ -109,7 +111,9 @@ def test_snapshots_are_xz_after_close_and_plain_before(tmp_path):
     w = write_trace(tmp_path / "open", close=False)
     assert (tmp_path / "open" / fmt.SNAPSHOTS).exists()
     t = fmt.Trace.open(tmp_path / "open")  # a crashed recording is still readable
-    assert len(t.snapshots) == 2 and not t.closed and t.final == {}
+    assert len(t.snapshots) == 2
+    assert not t.closed
+    assert t.final == {}
     problems = fmt.validate(tmp_path / "open")
     assert any("did not close" in p for p in problems)
     w.flush_arrays()
@@ -121,8 +125,10 @@ def test_macro_arrays(tmp_path):
     write_trace(tmp_path / "m", macro=True)
     t = fmt.Trace.open(tmp_path / "m")
     m = t.macro
-    assert m["features"].shape == (3, 172) and m["mask"].shape == (3, 108)
-    assert m["action"].tolist() == [0, 1, 2] and m["label"].tolist() == ["a0", "a1", "a2"]
+    assert m["features"].shape == (3, 172)
+    assert m["mask"].shape == (3, 108)
+    assert m["action"].tolist() == [0, 1, 2]
+    assert m["label"].tolist() == ["a0", "a1", "a2"]
     assert fmt.validate(tmp_path / "m") == []
 
 
@@ -176,7 +182,8 @@ def test_validate_bad_kind_and_seed(tmp_path):
     )
     w.close({})
     problems = "\n".join(fmt.validate(tmp_path / "k"))
-    assert "plan.kind 'magic'" in problems and "seed is not an integer" in problems
+    assert "plan.kind 'magic'" in problems
+    assert "seed is not an integer" in problems
 
 
 def test_validate_array_problems(tmp_path):
@@ -229,7 +236,8 @@ def test_writer_scrubs_what_it_writes_and_validate_catches_leaks(tmp_path):
     w.close({"workdir": f"{home}/w"})
     assert fmt.validate(tmp_path / "s") == []
     text = (tmp_path / "s" / fmt.HEADER).read_text()
-    assert home not in text and "$HOME/src/r" in text
+    assert home not in text
+    assert "$HOME/src/r" in text
     # a leak that bypassed the writer is found
     (tmp_path / "s" / fmt.EVENTS).write_text('{"tick":1,"type":"x","data":{"p":"/home/j/x"}}\n')
     assert any("contains '/home/'" in p for p in fmt.validate(tmp_path / "s"))
@@ -254,8 +262,9 @@ def test_numpy_values_are_serialised(tmp_path):
 
 def test_unserialisable_value_raises(tmp_path):
     w = fmt.TraceWriter(tmp_path / "bad", header())
+    bad = step("s", params={"o": object()})
     with pytest.raises(TypeError):
-        w.add_step(step("s", params={"o": object()}))
+        w.add_step(bad)
 
 
 def test_torn_last_line_is_skipped(tmp_path):
@@ -278,7 +287,8 @@ def test_close_twice_and_context_manager(tmp_path):
 def test_empty_streams_leave_no_stray_files(tmp_path):
     fmt.TraceWriter(tmp_path / "e", header()).close({})
     names = {p.name for p in (tmp_path / "e").iterdir()}
-    assert fmt.SNAPSHOTS not in names and fmt.ECHO not in names
+    assert fmt.SNAPSHOTS not in names
+    assert fmt.ECHO not in names
     t = fmt.Trace.open(tmp_path / "e")
     assert t.snapshots == [] and t.echo == [] and t.steps == [] or t.steps == []
 

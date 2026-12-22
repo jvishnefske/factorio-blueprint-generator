@@ -97,6 +97,11 @@ INPUT_BUFFER_RECIPES = 4
 #: Fuel items an inserter keeps in a belted burner machine's fuel slot (the
 #: game's inserters stop topping fuel up at a small count, not a full stack).
 BELT_FUEL_ITEMS = 5.0
+#: Relative slack when a machine counts the crafts its inputs cover. Inputs are
+#: fractional (belt and bus draws are rates), so 60 foundations can arrive as
+#: 59.99999999999999 and, floored, never make the one craft they are enough for
+#: (the M10 starter pack stood full and idle for 13 000 s).
+AMOUNT_EPS = 1e-9
 #: Fuel slots of every burner the missions build (boiler, stone and steel
 #: furnace, burner mining drill, burner inserter: one each in 2.0's data;
 #: the data dump has no fuel_inventory_size). A slot holds one stack, so a
@@ -1701,7 +1706,10 @@ class SimWorld:
         # produces whole items, so a read-back never sees 49.98 plates.
         affordable = math.inf
         for ing in recipe.ingredients:
-            affordable = min(affordable, math.floor(self._available(ent, ing.name) / ing.amount))
+            affordable = min(
+                affordable,
+                math.floor(self._available(ent, ing.name) / ing.amount + AMOUNT_EPS),
+            )
         if affordable < 1 and ent.progress < 1:
             ent.status = NO_INGREDIENTS
             return
@@ -1738,7 +1746,7 @@ class SimWorld:
         # on the last one, which then never completes (seen offline).
         while ent.progress >= 1.0 - 1e-9:
             for ing in recipe.ingredients:
-                if self._available(ent, ing.name) < ing.amount:
+                if self._available(ent, ing.name) < ing.amount - AMOUNT_EPS * ing.amount:
                     ent.progress = 0.0
                     ent.status = NO_INGREDIENTS
                     return

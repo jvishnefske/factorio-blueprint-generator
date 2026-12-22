@@ -42,7 +42,7 @@ from dataclasses import dataclass, field, replace
 from factorio_bot import gamedata, layout, lp, solver, techstate
 from factorio_bot.blueprint import Entity, assemble, encode
 from factorio_bot.gamedata import GameData
-from live import beltnet, beltroute, craftsearch
+from live import beltnet, beltroute, craftsearch, routeopt
 from live import mission as m
 from live.goals import goal_order
 from live.simworld import (
@@ -576,6 +576,8 @@ class Config:
     belt_logistics: bool = True
     #: Assembling machines the cell may grow to (built four to a pole).
     cell_machines: int = 8
+    #: Route-aware reordering of build layers (live/routeopt.py, campaign C10 step 2).
+    route_opt: bool = True
     #: C4 m5-2819: the plates the run's hands take come from belted smelting
     #: columns of their own that end in a chest (Compiler.hand_feeders), not
     #: from the monitor chest, which only the simulator fills. A map with no
@@ -1740,7 +1742,12 @@ class Compiler:
             # Not "top up to count" but "fetch count": the projection is never
             # trusted for plates, because the take is verified at runtime and
             # a spare plate in the pocket costs nothing.
-            self.obtain(item, count, timeout=1800.0)
+            # Two hours, not half of one: the mall draws iron through circuits
+            # until its own stocks are full (sim, LP plan m9-13202-wait: a
+            # refill of ~1200 circuits kept the chest at iron-plate=0 for over
+            # 1800 s, then iron came back on its own within 600 s). A take that
+            # is verified at runtime should outwait a refill, not abort on one.
+            self.obtain(item, count, timeout=7200.0)
             return
         short = count - self.stock.get(item, 0)
         if short <= 0:
@@ -4327,6 +4334,25 @@ class Compiler:
 
     # -- the whole run ------------------------------------------------------
 
+    def optimize_routes(self) -> dict:
+        """Re-plan the walks of every build layer (see :mod:`live.routeopt`)."""
+        if not self.cfg.route_opt:
+            return {"enabled": False}
+
+        def stand_off(step: m.Step) -> float:
+            w, h = self.gd.entity_size(step.params["entity"], step.params.get("direction", 0))
+            return 3.0 + max(w, h) / 2
+
+        draft = m.Mission(name="route-opt", steps=self.steps)
+        stats = routeopt.reorder_mission(
+            draft,
+            stand_off,
+            self.can_stand,
+            lambda spot, origin: not walled_in(self.walk_blocked, spot, origin),
+        )
+        self.steps = draft.steps
+        return {"enabled": True, **stats}
+
     def compile(self, through: str = "M10") -> m.Mission:
         """Compile the run up to and including `through` ("M1".."M10").
 
@@ -4388,10 +4414,12 @@ class Compiler:
             elif name == "M10":
                 self.milestone_m10()
         self.filter_bus_chest()
+        route_opt = self.optimize_routes()
         mission = m.Mission(
             name=f"speedrun-{through.lower()}",
             steps=self.steps,
             meta={
+                "route_opt": route_opt,
                 "planet": self.cfg.planet,
                 "goal_techs": list(self.cfg.goal_techs),
                 "labs": self.cfg.labs,

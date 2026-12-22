@@ -106,7 +106,8 @@ def test_lr_schedule_warms_up_then_decays():
     assert T.lr_at(0, 100, 1.0, 10) == pytest.approx(0.1)
     assert T.lr_at(9, 100, 1.0, 10) == pytest.approx(1.0)
     assert T.lr_at(99, 100, 1.0, 10) < 0.2
-    assert T.pick_device("cpu").type == "cpu" and T.pick_device("auto").type in ("cpu", "cuda")
+    assert T.pick_device("cpu").type == "cpu"
+    assert T.pick_device("auto").type in ("cpu", "cuda")
 
 
 def test_training_learns_every_head_and_beats_the_constant():
@@ -117,11 +118,12 @@ def test_training_learns_every_head_and_beats_the_constant():
     for name, h in heads.items():
         assert h["beats_const"], (name, h)
         assert h["heldout_loss"] < h["prev_heldout_loss"]  # better than the fresh net
-        assert h["n_train"] > 0 and h["n_heldout"] > 0
-    assert (
-        heads["policy"]["heldout_acc"] > 0.4 and heads["aux:L4_step_recovered"]["heldout_acc"] > 0.7
-    )
-    assert metrics["settings"]["steps"] == 150 and metrics["device"] == "cpu"
+        assert h["n_train"] > 0
+        assert h["n_heldout"] > 0
+    assert heads["policy"]["heldout_acc"] > 0.4
+    assert heads["aux:L4_step_recovered"]["heldout_acc"] > 0.7
+    assert metrics["settings"]["steps"] == 150
+    assert metrics["device"] == "cpu"
 
 
 def test_noise_labels_do_not_beat_the_constant():
@@ -149,9 +151,8 @@ def test_export_loads_in_the_runtime_net_and_matches_torch(tmp_path):
         _, v = net.forward(x[i], mask[i])
         assert float(v) == pytest.approx(float(value[i]), abs=1e-4)
     with np.load(path, allow_pickle=False) as z:
-        assert (
-            "aux.aux__L4_step_recovered.w" in z.files and "aux.aux__L3_next_inventory.mu" in z.files
-        )
+        assert "aux.aux__L4_step_recovered.w" in z.files
+        assert "aux.aux__L3_next_inventory.mu" in z.files
         assert json.loads(str(z["trace_meta"]))["epoch"] == 1
 
 
@@ -198,10 +199,12 @@ def test_main_writes_checkpoint_npz_and_metrics(tmp_path, monkeypatch):
     files = {p.name for p in out.iterdir()}
     assert files == {"epoch-01.npz", "epoch-01.pt", "epoch-01.metrics.json"}
     metrics = json.loads((out / "epoch-01.metrics.json").read_text())
-    assert metrics["meta"]["epoch"] == 1 and metrics["meta"]["seed"] == 77
+    assert metrics["meta"]["epoch"] == 1
+    assert metrics["meta"]["seed"] == 77
     init = str(out / "epoch-01.npz")
     rc = T.main([*common, "--name", "epoch-02", "--steps", "10", "--init", init])
-    assert rc == 0 and json.loads((out / "epoch-02.metrics.json").read_text())["warm_start"]
+    assert rc == 0
+    assert json.loads((out / "epoch-02.metrics.json").read_text())["warm_start"]
 
 
 def test_main_rejects_a_checkpoint_name_that_escapes_the_out_directory(tmp_path, monkeypatch):
@@ -215,3 +218,136 @@ def test_main_rejects_a_checkpoint_name_that_escapes_the_out_directory(tmp_path,
     with pytest.raises(fmt.TraceError):
         T.main([*argv, "--name", "../evil"])
     assert not (tmp_path / "evil.npz").exists()
+
+
+def _drop_head(ds: dict, name: str) -> dict:
+    return {
+        "meta": {
+            **ds["meta"],
+            "heads": {k: v for k, v in ds["meta"]["heads"].items() if k != name},
+        },
+        "arrays": {
+            k: v
+            for k, v in ds["arrays"].items()
+            if not k.endswith(f".{name}.x")
+            and not k.endswith(f".{name}.y")
+            and not k.endswith(f".{name}.mask")
+        },
+    }
+
+
+def _value_mse(model, ds: dict) -> float:
+    x = torch.as_tensor(ds["arrays"]["heldout.value.x"])
+    y = torch.as_tensor(ds["arrays"]["heldout.value.y"])
+    model.eval()
+    with torch.no_grad():
+        pred = torch.tanh(model.val(model.trunk(x))).squeeze(-1)
+    return float(((pred - y) ** 2).mean())
+
+
+def test_init_has_value_checks_trace_meta(tmp_path):
+    assert not T._init_has_value(None)
+    assert not T._init_has_value(tmp_path / "missing.npz")
+    bare = tmp_path / "bare.npz"
+    np.savez(bare, a=np.array([1.0]))
+    assert not T._init_has_value(bare)
+    no_val = tmp_path / "no_val.npz"
+    np.savez(no_val, trace_meta=np.array(json.dumps({"heads": {"policy": {}}})))
+    assert not T._init_has_value(no_val)
+    with_val = tmp_path / "with_val.npz"
+    np.savez(with_val, trace_meta=np.array(json.dumps({"heads": {"value": {}}})))
+    assert T._init_has_value(with_val)
+    preserved = tmp_path / "preserved.npz"
+    np.savez(preserved, trace_meta=np.array(json.dumps({"preserved_heads": ["value"]})))
+    assert T._init_has_value(preserved)
+
+
+def test_value_head_preserved_when_value_drops_out(tmp_path):
+    ds = make_ds(seed=3)
+    # Epoch 1: train value + aux (policy absent, mirroring docs/AZ-TRACES.md epoch 2)
+    ds_ep1 = _drop_head(ds, "policy")
+    m1, met1 = T.train_epoch(ds_ep1, SMALL, device="cpu", log=lambda m: None)
+    assert not met1["value_preserved"]
+    ep1_mse = _value_mse(m1, ds)
+    prev = tmp_path / "ep1.npz"
+    T.export(m1, prev, {"heads": ds_ep1["meta"]["heads"]}, met1["stats"])
+
+    # Epoch 2: value drops out, policy + aux train on the shared trunk
+    ds_ep2 = _drop_head(ds, "value")
+    unprotected_cfg = T.Settings(
+        steps=250, batch=64, lr=3e-3, width=32, blocks=1, value_preserve_weight=0.0
+    )
+    m_drift, met_drift = T.train_epoch(
+        ds_ep2, unprotected_cfg, init=prev, device="cpu", log=lambda m: None
+    )
+    assert not met_drift["value_preserved"]
+    drift_mse = _value_mse(m_drift, ds)
+
+    preserved_cfg = T.Settings(
+        steps=250, batch=64, lr=3e-3, width=32, blocks=1, value_preserve_weight=5.0
+    )
+    m_keep, met_keep = T.train_epoch(
+        ds_ep2, preserved_cfg, init=prev, device="cpu", log=lambda m: None
+    )
+    assert met_keep["value_preserved"]
+    assert met_keep["value_preserve_mse"] < 0.01
+    keep_mse = _value_mse(m_keep, ds)
+    # Unprotected shared trunk drifts; LwF keeps value intact while policy learns
+    assert keep_mse < drift_mse * 0.25
+    assert keep_mse < ep1_mse * 2.0
+    assert met_keep["heads"]["policy"]["beats_const"]
+    assert met_keep["heads"]["policy"]["heldout_acc"] > 0.4
+
+
+def test_value_preservation_chains_across_consecutive_no_value_epochs(tmp_path, monkeypatch):
+    from factorio_bot import safepath
+
+    monkeypatch.setattr(T, "SCRATCH_ROOT", str(tmp_path))
+    monkeypatch.setattr(safepath, "SCRATCH_ROOT", str(tmp_path))
+    ds = make_ds(seed=4)
+    p1 = ds_mod.save(ds, tmp_path / "ds" / "ep1.npz")
+    p2 = ds_mod.save(_drop_head(ds, "value"), tmp_path / "ds" / "ep2.npz")
+    out = tmp_path / "out"
+    base = ["--out", str(out), "--device", "cpu", "--steps", "10"]
+
+    assert T.main(["--dataset", str(p1), *base, "--name", "epoch-01", "--epoch", "1"]) == 0
+    m1 = json.loads((out / "epoch-01.metrics.json").read_text())
+    assert not m1["value_preserved"] and m1["meta"]["preserved_heads"] == []
+
+    assert (
+        T.main(
+            [
+                "--dataset",
+                str(p2),
+                *base,
+                "--name",
+                "epoch-02",
+                "--epoch",
+                "2",
+                "--init",
+                str(out / "epoch-01.npz"),
+            ]
+        )
+        == 0
+    )
+    m2 = json.loads((out / "epoch-02.metrics.json").read_text())
+    assert m2["value_preserved"] and m2["meta"]["preserved_heads"] == ["value"]
+
+    assert (
+        T.main(
+            [
+                "--dataset",
+                str(p2),
+                *base,
+                "--name",
+                "epoch-03",
+                "--epoch",
+                "3",
+                "--init",
+                str(out / "epoch-02.npz"),
+            ]
+        )
+        == 0
+    )
+    m3 = json.loads((out / "epoch-03.metrics.json").read_text())
+    assert m3["value_preserved"] and m3["meta"]["preserved_heads"] == ["value"]

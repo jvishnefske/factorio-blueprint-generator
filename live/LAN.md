@@ -14,9 +14,31 @@ bot on the same host as the server (and the server as the bot's child: `ptrace_s
 that address, like any other LAN player. A bot on another machine would have to simulate
 the map itself, which this one deliberately does not.
 
-Exposure: the server runs with `require_user_verification: false` and no password for the
-life of a run (the bot has no factorio.com token). While it runs, any machine on the LAN
-can join it. Runs are short; stop the run to close the port.
+Exposure: the server runs with `require_user_verification: false` (the bot has no
+factorio.com token), and by default enables Factorio's native username whitelist
+(`--use-server-whitelist --server-whitelist server-whitelist.json` containing `["netbot"]`),
+which rejects any other username with `ConnectionRequestStatus 15` (`NotWhitelisted`) while
+keeping the run pristine. Add extra players (e.g. a spectator) with `--allow-player NAME` or
+disable it with `--no-whitelist`. Runs are short; stop the run to close the port.
+
+## Remote observation design note & RCON experiment (2026-12-20)
+
+Can an in-protocol or server-side channel replace `/proc/<pid>/mem` (`live/netstate.py`) so the
+bot can run on a different host from the headless server? Measured on a real Factorio 2.0.77
+headless server (seed 424242, radius 120 tiles, 3417 entities):
+
+| channel | pristine / achievements | world state available? | latency (median, 10 reads) |
+|---|---|---|---|
+| `/proc/<pid>/mem` (`ServerState`, same host) | **yes** (`assert_pristine` passes) | full (pose, inventory, entities, recipes, fuel) | **53.3 ms** (zero sim pause) |
+| RCON non-Lua (`/version`, `/time`, `/players`, `/evolution`, `/seed`) | **yes** (`assert_pristine` passes) | **no** (metadata only; no pose/inventory/entities) | < 5 ms |
+| RCON Lua (`/sc` / `/c rcon.print(...)`) | **no** (first `/sc` prints achievements warning, taints log, fails `assert_pristine`) | full (89 KB JSON) | **161.2 ms** (~3x slower; blocks main tick thread) |
+| Read-only Lua mod | **no** (any non-DLC mod disables Steam achievements and fails `assert_pristine`) | full | in-tick |
+
+**Takeaway**: Neither RCON nor a Lua mod can replace `/proc/<pid>/mem` without giving up
+pristine / achievement-clean runs (and RCON `/sc` is also ~3x slower and stalls server ticks).
+If remote bot execution is needed later while staying pristine, run a thin read-only memory-reader
+sidecar on the server host serving `ServerState` snapshots over authenticated TLS/SSH (Factorio
+stays untouched and pristine), or run an unmodified lockstep peer on the bot host.
 
 ## Commands
 
@@ -72,7 +94,10 @@ columns are in `live/netverbs.py`.
 | insert exactly n | `DropItem(x, y)` n times, cursor holding the stack | one item per action |
 | take | `SelectedEntityChanged`, `FastEntityTransfer(0)`, empty hand | 8 wood back |
 | rotate | `SelectedEntityChanged`, `RotateEntity(0)` | drill direction 0 -> 4 -> 8 |
-| research, set recipe, launch, stamp | `StartResearch(id)`, `OpenGui` + `SetupAssemblingMachine`, ... | see PROGRESS.md for what has been exercised |
+| research | `StartResearch(id)` | started and confirmed from the autosave |
+| set recipe | `SelectedEntityChanged`, `OpenGui`, `SetupAssemblingMachine(id, 1)`, `CloseGui` | assembler recipe reads back `iron-gear-wheel` in server memory (`tests/test_netverbs_game.py`) |
+| stamp blueprint | `ImportBlueprintString(bp, 1, 0, 0)`, `Build(x, y, dir, ...)` | blueprint on cursor (`('blueprint', 1)`); `entity-ghost`s read back in memory and save (`tests/test_netverbs_game.py`) |
+| launch rocket | `SelectedEntityChanged`, `OpenGui`, `LaunchRocket(5, 0, 0)`, `CloseGui` | ready silo enters `launching_rocket` (`products_finished` 0 -> 1, payload consumed; `tests/test_netverbs_game.py`) |
 
 Pointing (live/selbox.py): the game selects the entity whose *selection box* is under the pointer
 (`SelectedEntityChanged`). A tree's box is 1.8 x 2.8 and reaches 2.2 tiles up, so it often covers a

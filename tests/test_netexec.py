@@ -350,11 +350,48 @@ def test_rotate_and_set_recipe_and_research_send_their_actions(backend, world):
     assert {"OpenGui", "SetupAssemblingMachine", "CloseGui", "StartResearch"} <= set(names)
 
 
-def test_stamp_and_launch_are_not_pretended(backend):
-    for kind in ("stamp", "launch"):
-        with pytest.raises(BackendError, match="not implemented"):
-            getattr(backend, f"do_{kind}")(step(kind))
+def test_stamp_imports_blueprint_and_builds(backend, world):
+    detail = backend.do_stamp(step("stamp", blueprint="0eNpTest", x=5.5, y=-2.5, direction=4))
+    assert "stamped 8 chars" in detail
+    names = [n for n, _ in world.sent]
+    assert "ImportBlueprintString" in names
+    assert "Build" in names
+    imp = [d for n, d in world.sent if n == "ImportBlueprintString"][0]
+    assert imp == (b"0eNpTest", 1, 0, 0)
+    bld = [d for n, d in world.sent if n == "Build"][0]
+    assert bld[0][:3] == (round(5.5 * 256), round(-2.5 * 256), 4)
     assert backend.do_checkpoint(step("checkpoint", name="m1")) == "checkpoint m1"
+
+
+def test_launch_sends_action_and_waits_for_rocket_count(backend, world):
+    detail = backend.do_launch(step("launch", x=3.0, y=0.0))
+    assert "unverifiable" in detail
+    assert backend.launch_presses == 1
+    names = [n for n, _ in world.sent]
+    assert {"OpenGui", "LaunchRocket", "CloseGui"} <= set(names)
+
+    class FakeResearch:
+        def __init__(self, counts):
+            self._counts = iter(counts)
+            self.progress = None
+
+        def refresh(self):
+            val = next(self._counts)
+            self.progress = {"rockets_launched": val}
+
+    backend.research = FakeResearch([0, 0, 1])
+    observed = backend.do_launch(
+        Step(id="t-launch", kind="launch", params={"x": 3.0, "y": 0.0}, timeout=60.0)
+    )
+    assert "0 -> 1 rockets" in observed
+    assert backend.launch_presses == 2
+
+    backend.research = FakeResearch([1, 1])
+    stalled = backend.do_launch(
+        Step(id="t-launch", kind="launch", params={"x": 3.0, "y": 0.0}, timeout=10.0)
+    )
+    assert "stayed at 1" in stalled
+    assert backend.launch_presses == 3
 
 
 def test_recover_stops_everything_and_reconnects(backend, world):
@@ -915,3 +952,46 @@ def test_a_failed_walk_back_does_not_fail_the_step(backend, world):
 def test_the_note_counts_fuel_and_coal(backend):
     backend.power_topups, backend.coal_mined = 3, 40
     assert "3 fuel top-ups, 40 coal mined" in backend.deviation_note()
+
+
+def test_walk_chops_a_tree_blocking_the_goal_and_retries(backend, world):
+    """Seed 9812002 m3-0100: a tree at (48.81, 27.19) blocked all 4 cells around (49.01, 27.04),
+    leaving the nearest free spot 1.29 away (> tol 1.0). Chopping it lets the walk finish."""
+    tree(world, 48.81, 27.19)
+
+    def blocked_goto(x, y, tol=1.0):
+        # While the tree is standing, stop at the nearest free spot 1.29 tiles away.
+        if any(e.cls == "Tree" and abs(e.x - 48.81) < 0.2 for e in world.entities):
+            world.pos = (49.30, 28.30)
+        else:
+            world.pos = (x, y)
+
+        class R:
+            ticks = 12
+
+        return R()
+
+    world.goto = blocked_goto
+    backend.do_walk(step("walk", x=49.01, y=27.04, tol=1.0))
+    assert math.hypot(world.pos[0] - 49.01, world.pos[1] - 27.04) <= 1.0
+    assert not any(e.cls == "Tree" and abs(e.x - 48.81) < 0.2 for e in world.entities)
+
+
+def test_walk_chops_a_tree_directly_ahead_when_stopped_short(backend, world):
+    tree(world, 1.5, 0.0)
+
+    def stuck_goto(x, y, tol=1.0):
+        if any(e.cls == "Tree" and abs(e.x - 1.5) < 0.2 for e in world.entities):
+            world.pos = (0.0, 0.0)
+        else:
+            world.pos = (x, y)
+
+        class R:
+            ticks = 10
+
+        return R()
+
+    world.goto = stuck_goto
+    backend.do_walk(step("walk", x=20.0, y=0.0, tol=1.0))
+    assert world.pos == (20.0, 0.0)
+    assert not any(e.cls == "Tree" and abs(e.x - 1.5) < 0.2 for e in world.entities)
