@@ -18,9 +18,9 @@ hop's direction matches `end_dir`, and the goal is never fed from the tile it
 faces (head-on belts). With `start_dir` (the direction items already
 travel as they arrive on the start tile, from a drill collector or a
 module's output lane) the route never leaves the start against that flow:
-no surface step back and no underground hop except straight on - an
-entrance fed from its front takes nothing. Ties break by insertion order,
-so the result is deterministic.
+no surface step back and no underground entrance facing back up it (one
+fed from its front takes nothing; fed from the side it side-loads a lane).
+Ties break by insertion order, so the result is deterministic.
 
 Not modelled: an unrelated underground of the same tier lying inside a hop's
 gap (Factorio would pair with it). The caller's `blocked` should cover that.
@@ -184,7 +184,8 @@ def _expand_underground(
     if arr is not None:
         dirs: tuple[int, ...] = (arr,)
     elif ctx.start_dir is not None:
-        dirs = (ctx.start_dir,)  # the start's entrance is fed from behind
+        # Fed from behind or side-loaded (one lane), never from its front.
+        dirs = tuple(d for d in DIRS if d != _opposite(ctx.start_dir))
     else:
         dirs = DIRS
     for d in dirs:

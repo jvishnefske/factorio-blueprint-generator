@@ -483,10 +483,7 @@ def test_start_dir_never_doubles_back_against_the_feeding_flow():
     blocked, start, goal = _collector_case()
     pieces = route_belt(start, goal, blocked, start_dir=S, bounds=(-4, -8, 4, 2))
     walk(pieces, start, goal)
-    first = pieces[0]
-    assert first.direction != N, "leaves the start against the flow arriving from the north"
-    if first.extra.get("type") == "input":
-        assert first.direction == S
+    assert pieces[0].direction != N, "leaves the start against the flow arriving from the north"
 
 
 def test_start_dir_allows_a_straight_hop_from_the_start():
@@ -496,13 +493,25 @@ def test_start_dir_allows_a_straight_hop_from_the_start():
     assert pieces[0].direction == E
 
 
-def test_start_dir_forbids_a_hop_sideways_from_the_start():
-    # Only a hop east would cross the wall at once; arriving travelling
-    # north the start's entrance cannot face east, so the surface detour wins.
-    blocked = wall(1, 3, y0=-1, y1=1)
-    pieces = route_belt((0, 0), (5, 0), blocked, start_dir=N, bounds=(0, -4, 5, 4))
+def test_start_dir_allows_a_side_loaded_hop_from_the_start():
+    # Arriving travelling south, an entrance facing east is side-loaded (one
+    # lane), which the game accepts: the hop over the wall is kept.
+    pieces = route_belt((0, 0), (5, 0), wall(1, 3), start_dir=S, bounds=(0, -2, 5, 2))
     walk(pieces, (0, 0), (5, 0))
-    assert pieces[0].extra.get("type") != "input" or pieces[0].direction == N
+    assert pieces[0].extra == {"type": "input"}
+    assert pieces[0].direction == E
+
+
+def test_start_dir_forbids_a_hop_back_from_the_start():
+    # Only a hop west would cross the wall at once; arriving travelling east,
+    # an entrance facing west would be fed from its front, so the route
+    # takes the surface way round instead.
+    blocked = wall(-3, 3, y0=-1, y1=1)
+    plain = route_belt((0, 0), (-5, 0), blocked, bounds=(-5, -4, 0, 4))
+    assert plain[0].extra == {"type": "input"} and plain[0].direction == W
+    pieces = route_belt((0, 0), (-5, 0), blocked, start_dir=E, bounds=(-5, -4, 0, 4))
+    walk(pieces, (0, 0), (-5, 0))
+    assert pieces[0].direction != W
 
 
 def test_start_dir_must_be_a_cardinal_direction():

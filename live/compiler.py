@@ -644,6 +644,9 @@ class Compiler:
         # Logistics v1 (C4, m5-2819): plate -> the chest a belted smelting
         # column of its own fills, where the run's hands take that plate.
         self.plate_chests: dict[str, tuple[float, float]] = {}
+        # The plates that get such a column: the hands take them there, so the
+        # bus smeltery makes no hand allowance of them (extend_smeltery).
+        self.hand_plates: frozenset[str] = frozenset()
         # The tile in front of each belted module's input port: where that
         # lane's belt has to come in, so no pole may stand there.
         self.port_fronts: set[tuple[int, int]] = set()
@@ -2983,6 +2986,8 @@ class Compiler:
         an underground entrance facing back up the column, fed from its front
         by the collector belt: it took nothing, and red science's copper
         column starved (model map, m5-6333-wait with the hand columns).
+        Turning off the start, on the surface or into an entrance, side-loads
+        and is kept.
         """
         if item not in dst.in_ports:
             raise CompileError(f"no belt port on {dst.name} for {item}")
@@ -3815,8 +3820,12 @@ class Compiler:
         red = self.module_from_target(
             "red-science", "automation-science-pack", rate, inputs=frozenset(PLATES)
         )
-        smelters = self.smeltery(plan)
         belted = self.cfg.belt_logistics and red.out_port is not None
+        # The hand columns are chosen before the smeltery is sized: the hand
+        # allowance of their plates is theirs, not the bus's.
+        hands = self.hand_feeders() if belted and self.cfg.hand_columns else {}
+        self.hand_plates = frozenset(hands)
+        smelters = self.smeltery(plan)
         feeders: dict[str, Module] = {}
         feed_watts = 0.0
         if belted:
@@ -3829,7 +3838,6 @@ class Compiler:
             labs = self.lab_row(self.cfg.labs, pack, sorted(later))
         else:
             labs = self.module_from_lines("labs", [(None, "lab", self.cfg.labs)])
-        hands = self.hand_feeders() if belted and self.cfg.hand_columns else {}
         feed_watts += self.feed_watts(hands)
         load = [red, labs, *smelters, *feeders.values(), *hands.values()]
         watts = self.power_for(load, extra_watts=1.0e6 + feed_watts)
@@ -4046,7 +4054,14 @@ class Compiler:
             if plate not in tech.unlocked_recipes:
                 self.notes.append(f"smeltery: {plate} deferred, its recipe is not unlocked yet")
                 continue
-            allowance = self.HAND_ALLOWANCE if plate != "steel-plate" else 0.0
+            # The surplus is for the hands, so none for steel (never hand-taken)
+            # nor for a plate with a hand column of its own (C4 m5-2819): the
+            # hands take that one from the column's chest, never off the bus.
+            # Counted twice, the M5 smeltery grew by 1.1/s of iron and copper
+            # each - furnaces, drills and the circuits to craft them - and the
+            # model-map M5 took 15043 s, past the four-hour mark.
+            hand_taken = plate != "steel-plate" and plate not in self.hand_plates
+            allowance = self.HAND_ALLOWANCE if hand_taken else 0.0
             short = (rate + allowance - have) * (1.0 + self.MARGIN)
             if plate == "steel-plate":
                 mod = self.module_from_target(
