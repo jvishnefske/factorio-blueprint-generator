@@ -801,11 +801,19 @@ def test_smeltery_is_sized_for_the_whole_plan_not_per_pack():
     assert len(iron) == 1, "more than one iron smeltery was built"
     red = [m["name"] for m in mission.meta["modules"] if m["name"].endswith("-red")]
     assert sorted(red) == ["smelting-copper-plate-red", "smelting-iron-plate-red"]
-    # The research plan needs about 4.9 iron ore/s; the smeltery carries that
-    # plus a hand-crafting allowance, and the installed rate is tracked so a
-    # later consumer only adds the shortfall.
+    # The research plan needs about 5 iron ore/s; the smeltery carries that,
+    # and the installed rate is tracked so a later consumer only adds the
+    # shortfall. The hands' allowance (HAND_ALLOWANCE) is the hand columns'
+    # own, not the bus's: counted on both, M5 built 1.1/s more of each plate
+    # and ran past four modelled hours.
+    assert {m["name"] for m in mission.meta["modules"]} >= {
+        "smelting-iron-plate-hand",
+        "smelting-copper-plate-hand",
+    }
+    assert comp.hand_plates == {"iron-plate", "copper-plate"}
     assert 6.0 < comp.smelter_rate["iron-plate"] < 12.0
-    assert 3.5 < comp.smelter_rate["copper-plate"] < 6.0
+    copper_ore = comp.factory_plan().factory.raw_inputs["copper-ore"]
+    assert copper_ore <= comp.smelter_rate["copper-plate"] <= copper_ore * (1 + comp.MARGIN)
     # The ore mining tracks the smelting it has to feed.
     assert comp.mining_rate["iron-ore"] >= comp.smelter_rate["iron-plate"] * 0.9
     note = next(n for n in mission.meta["notes"] if "of iron-plate" in n)
