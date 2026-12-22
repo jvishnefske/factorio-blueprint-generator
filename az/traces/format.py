@@ -429,19 +429,8 @@ class Trace:
 # validation
 
 
-def validate(directory: Path | str) -> list[str]:
-    """Every problem found in a trace directory (empty list: valid). Never raises on a bad
-    trace: a corrupt file is a finding, not a crash."""
-    d = Path(directory)
-    problems: list[str] = []
-    try:
-        trace = Trace.open(d)
-    except (TraceError, json.JSONDecodeError, OSError) as exc:
-        return [f"header: {exc}"]
-    h = trace.header
-    for key in REQUIRED_HEADER:
-        if key not in h:
-            problems.append(f"header lacks {key!r}")
+def _validate_header(h: dict, d: Path) -> list[str]:
+    problems = [f"header lacks {key!r}" for key in REQUIRED_HEADER if key not in h]
     kind = (h.get("plan") or {}).get("kind")
     if kind not in PLAN_KINDS:
         problems.append(f"plan.kind {kind!r} is not one of {PLAN_KINDS}")
@@ -449,13 +438,11 @@ def validate(directory: Path | str) -> list[str]:
         problems.append("seed is not an integer")
     if not (d / FINAL).exists():
         problems.append("no final.json: the recording did not close")
-    try:
-        steps = trace.steps
-        snaps = trace.snapshots
-        ticks = trace.ticks
-        _ = trace.events, trace.echo, trace.macro, trace.final
-    except Exception as exc:  # corrupt compressed file, bad npz
-        return [*problems, f"unreadable stream: {type(exc).__name__}: {exc}"]
+    return problems
+
+
+def _validate_steps(steps: list[dict], n_snaps: int) -> list[str]:
+    problems: list[str] = []
     for n, s in enumerate(steps):
         if s.get("i") != n:
             problems.append(f"steps: record {n} has index {s.get('i')}")
@@ -464,36 +451,77 @@ def validate(directory: Path | str) -> list[str]:
         if s.get("outcome") not in OUTCOMES:
             problems.append(f"step {s.get('i')}: outcome {s.get('outcome')!r}")
             break
+    for s in steps:
+        for key in ("snap_before", "snap_after"):
+            k = s.get(key)
+            if k is not None and not 0 <= k < n_snaps:
+                problems.append(f"step {s['i']}: {key} {k} is out of range ({n_snaps})")
+    return problems
+
+
+def _validate_snapshots(snaps: list[dict]) -> list[str]:
+    problems: list[str] = []
     for n, k in enumerate(snaps):
         if k.get("k") != n:
             problems.append(f"snapshots: record {n} has index {k.get('k')}")
             break
-    for s in steps:
-        for key in ("snap_before", "snap_after"):
-            k = s.get(key)
-            if k is not None and not 0 <= k < len(snaps):
-                problems.append(f"step {s['i']}: {key} {k} is out of range ({len(snaps)})")
     t_prev = None
     for k in snaps:
         t = k.get("tick")
-        if t is not None and t_prev is not None and t < t_prev:
+        if t is None:
+            continue
+        if t_prev is not None and t < t_prev:
             problems.append(f"snapshot {k['k']}: tick {t} goes back from {t_prev}")
             break
-        t_prev = t if t is not None else t_prev
-    if ticks:
-        ct = ticks.get("crc_tick")
-        if ct is not None and len(ct) > 1 and not np.all(np.diff(ct.astype(np.int64)) > 0):
-            problems.append("ticks: crc_tick is not strictly increasing")
-        if len(ticks.get("crc", ())) != len(ct if ct is not None else ()):
-            problems.append("ticks: crc and crc_tick differ in length")
-        if len(ticks.get("pos_x", ())) != len(ticks.get("pos_tick", ())):
-            problems.append("ticks: pos arrays differ in length")
-    macro = trace.macro
-    if macro is not None:
-        n = len(macro["action"])
-        for key in ("features", "mask", "t0", "t1", "ok", "label"):
-            if len(macro[key]) != n:
-                problems.append(f"macro: {key} has {len(macro[key])} rows, expected {n}")
+        t_prev = t
+    return problems
+
+
+def _validate_ticks(ticks: dict) -> list[str]:
+    if not ticks:
+        return []
+    problems: list[str] = []
+    ct = ticks.get("crc_tick")
+    if ct is not None and len(ct) > 1 and not np.all(np.diff(ct.astype(np.int64)) > 0):
+        problems.append("ticks: crc_tick is not strictly increasing")
+    if len(ticks.get("crc", ())) != len(ct if ct is not None else ()):
+        problems.append("ticks: crc and crc_tick differ in length")
+    if len(ticks.get("pos_x", ())) != len(ticks.get("pos_tick", ())):
+        problems.append("ticks: pos arrays differ in length")
+    return problems
+
+
+def _validate_macro(macro: dict | None) -> list[str]:
+    if macro is None:
+        return []
+    n = len(macro["action"])
+    return [
+        f"macro: {key} has {len(macro[key])} rows, expected {n}"
+        for key in ("features", "mask", "t0", "t1", "ok", "label")
+        if len(macro[key]) != n
+    ]
+
+
+def validate(directory: Path | str) -> list[str]:
+    """Every problem found in a trace directory (empty list: valid). Never raises on a bad
+    trace: a corrupt file is a finding, not a crash."""
+    d = Path(directory)
+    try:
+        trace = Trace.open(d)
+    except (TraceError, json.JSONDecodeError, OSError) as exc:
+        return [f"header: {exc}"]
+    problems = _validate_header(trace.header, d)
+    try:
+        steps = trace.steps
+        snaps = trace.snapshots
+        ticks = trace.ticks
+        _ = trace.events, trace.echo, trace.macro, trace.final
+    except Exception as exc:  # corrupt compressed file, bad npz
+        return [*problems, f"unreadable stream: {type(exc).__name__}: {exc}"]
+    problems.extend(_validate_steps(steps, len(snaps)))
+    problems.extend(_validate_snapshots(snaps))
+    problems.extend(_validate_ticks(ticks))
+    problems.extend(_validate_macro(trace.macro))
     problems.extend(_forbidden(d))
     return problems
 

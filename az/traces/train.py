@@ -218,79 +218,62 @@ def _value_preserve_loss(
     return F.mse_loss(v_cur, v_ref)
 
 
-def train_epoch(
-    ds: dict, settings: Settings, init: Path | None = None, device: str = "auto", log=print
-) -> tuple[TraceNet, dict]:
-    """Train on the dataset's train rows; returns the model and the metrics (held-out
-    evaluation of the new net, of the warm-start net, and of the constant predictor)."""
-    dev = pick_device(device)
-    meta = ds["meta"]
-    model = build_model(ds, settings, init, dev)
+def _load_heads(ds: dict, dev) -> tuple[list[HeadData], list[HeadData]]:
     train_heads, test_heads = [], []
-    for name, spec in meta["heads"].items():
-        if ds_mod.n_rows(ds, "train", name):
-            tr = HeadData(ds, name, spec, "train", dev)
-            train_heads.append(tr)
-            if ds_mod.n_rows(ds, "heldout", name):
-                test_heads.append(HeadData(ds, name, spec, "heldout", dev, tr.stats))
-    preserve_value = (
-        not any(h.name == "value" for h in train_heads)
-        and settings.value_preserve_weight > 0.0
-        and _init_has_value(init)
-    )
-    metrics: dict = {
-        "settings": asdict(settings),
-        "device": str(dev),
-        "heads": {},
-        "warm_start": bool(init),
-        "value_preserved": preserve_value,
-    }
-    if not train_heads:
-        raise ValueError("the dataset has no trainable head")
-    teacher = copy.deepcopy(model).eval() if preserve_value else None
-    before = evaluate(model, test_heads)  # the warm-start (or fresh) net on held-out rows
-    gen = torch.Generator(device="cpu").manual_seed(settings.seed)
-    opt = torch.optim.Adam(model.parameters(), lr=settings.lr, weight_decay=settings.weight_decay)
-    model.train()
-    t0 = time.time()
-    last = {}
-    for step in range(settings.steps):
-        lr = lr_at(step, settings.steps, settings.lr, settings.warmup)
-        for g in opt.param_groups:
-            g["lr"] = lr
-        loss = torch.zeros((), device=dev)
-        x_batches: list[torch.Tensor] = []
-        for hd in train_heads:
-            idx = torch.randint(hd.n, (min(settings.batch, hd.n),), generator=gen).to(dev)
-            hl, _ = head_loss(model, hd, idx)
-            weight = 1.0 if hd.name in ("value", "policy") else settings.aux_weight
-            loss = loss + weight * hl
-            last[hd.name] = float(hl.detach())
-            if teacher is not None:
-                x_batches.append(hd.x[idx])
+    for name, spec in ds["meta"]["heads"].items():
+        if not ds_mod.n_rows(ds, "train", name):
+            continue
+        tr = HeadData(ds, name, spec, "train", dev)
+        train_heads.append(tr)
+        if ds_mod.n_rows(ds, "heldout", name):
+            test_heads.append(HeadData(ds, name, spec, "heldout", dev, tr.stats))
+    return train_heads, test_heads
+
+
+def _train_step(
+    model: TraceNet,
+    train_heads: list[HeadData],
+    settings: Settings,
+    dev,
+    gen,
+    opt,
+    step: int,
+    last: dict[str, float],
+    teacher: TraceNet | None = None,
+) -> float:
+    lr = lr_at(step, settings.steps, settings.lr, settings.warmup)
+    for g in opt.param_groups:
+        g["lr"] = lr
+    loss = torch.zeros((), device=dev)
+    x_batches: list[torch.Tensor] = []
+    for hd in train_heads:
+        idx = torch.randint(hd.n, (min(settings.batch, hd.n),), generator=gen).to(dev)
+        hl, _ = head_loss(model, hd, idx)
+        weight = 1.0 if hd.name in ("value", "policy") else settings.aux_weight
+        loss = loss + weight * hl
+        last[hd.name] = float(hl.detach())
         if teacher is not None:
-            pv = _value_preserve_loss(model, teacher, x_batches)
-            loss = loss + settings.value_preserve_weight * pv
-            last["value_preserve"] = float(pv.detach())
-        opt.zero_grad(set_to_none=True)
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), settings.clip)
-        opt.step()
-        if step % 100 == 0 or step == settings.steps - 1:
-            log(
-                f"[train] step {step} lr {lr:.2e} "
-                + " ".join(f"{k} {v:.4f}" for k, v in last.items())
-            )
-    metrics["train_seconds"] = round(time.time() - t0, 2)
+            x_batches.append(hd.x[idx])
     if teacher is not None:
-        model.eval()
-        with torch.no_grad():
-            metrics["value_preserve_mse"] = float(
-                _value_preserve_loss(model, teacher, [h.x for h in train_heads])
-            )
-    after = evaluate(model, test_heads)
-    train_eval = evaluate(model, train_heads)
+        pv = _value_preserve_loss(model, teacher, x_batches)
+        loss = loss + settings.value_preserve_weight * pv
+        last["value_preserve"] = float(pv.detach())
+    opt.zero_grad(set_to_none=True)
+    loss.backward()
+    torch.nn.utils.clip_grad_norm_(model.parameters(), settings.clip)
+    opt.step()
+    return lr
+
+
+def _summarize_heads(
+    train_heads: list[HeadData],
+    test_heads: list[HeadData],
+    train_eval: dict,
+    before: dict,
+    after: dict,
+) -> dict:
     tests = {h.name: h for h in test_heads}
+    out = {}
     for tr in train_heads:
         name = tr.name
         entry = {
@@ -311,7 +294,56 @@ def train_epoch(
             )
             entry["improved_vs_prev"] = entry["heldout_loss"] < entry["prev_heldout_loss"]
             entry["beats_const"] = entry["heldout_loss"] < entry["const_heldout_loss"]
-        metrics["heads"][name] = entry
+        out[name] = entry
+    return out
+
+
+def train_epoch(
+    ds: dict, settings: Settings, init: Path | None = None, device: str = "auto", log=print
+) -> tuple[TraceNet, dict]:
+    """Train on the dataset's train rows; returns the model and the metrics (held-out
+    evaluation of the new net, of the warm-start net, and of the constant predictor)."""
+    dev = pick_device(device)
+    model = build_model(ds, settings, init, dev)
+    train_heads, test_heads = _load_heads(ds, dev)
+    preserve_value = (
+        not any(h.name == "value" for h in train_heads)
+        and settings.value_preserve_weight > 0.0
+        and _init_has_value(init)
+    )
+    metrics: dict = {
+        "settings": asdict(settings),
+        "device": str(dev),
+        "heads": {},
+        "warm_start": bool(init),
+        "value_preserved": preserve_value,
+    }
+    if not train_heads:
+        raise ValueError("the dataset has no trainable head")
+    teacher = copy.deepcopy(model).eval() if preserve_value else None
+    before = evaluate(model, test_heads)  # the warm-start (or fresh) net on held-out rows
+    gen = torch.Generator(device="cpu").manual_seed(settings.seed)
+    opt = torch.optim.Adam(model.parameters(), lr=settings.lr, weight_decay=settings.weight_decay)
+    model.train()
+    t0 = time.time()
+    last: dict[str, float] = {}
+    for step in range(settings.steps):
+        lr = _train_step(model, train_heads, settings, dev, gen, opt, step, last, teacher)
+        if step % 100 == 0 or step == settings.steps - 1:
+            log(
+                f"[train] step {step} lr {lr:.2e} "
+                + " ".join(f"{k} {v:.4f}" for k, v in last.items())
+            )
+    metrics["train_seconds"] = round(time.time() - t0, 2)
+    if teacher is not None:
+        model.eval()
+        with torch.no_grad():
+            metrics["value_preserve_mse"] = float(
+                _value_preserve_loss(model, teacher, [h.x for h in train_heads])
+            )
+    after = evaluate(model, test_heads)
+    train_eval = evaluate(model, train_heads)
+    metrics["heads"] = _summarize_heads(train_heads, test_heads, train_eval, before, after)
     metrics["stats"] = {
         h.name: [h.stats[0].tolist(), h.stats[1].tolist()] for h in train_heads if h.stats
     }
@@ -382,7 +414,7 @@ def main(argv: list[str] | None = None) -> int:
         "settings": metrics["settings"],
     }
     stats = metrics.pop("stats")
-    export(model, out / f"{name}.npz", meta, {k: v for k, v in stats.items()})
+    export(model, out / f"{name}.npz", meta, dict(stats))
     torch.save({"model": model.state_dict(), "meta": meta}, out / f"{name}.pt")
     (out / f"{name}.metrics.json").write_text(
         json.dumps(

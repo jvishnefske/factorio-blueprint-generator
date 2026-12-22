@@ -71,7 +71,9 @@ def fake(trace, **over):
 def test_registry_names_versions_and_kinds():
     assert tuple(L.FAMILIES) == FAMILY_NAMES
     for name, fam in L.FAMILIES.items():
-        assert fam.name == name and fam.version >= 1 and fam.description
+        assert fam.name == name
+        assert fam.version >= 1
+        assert fam.description
         assert fam.kind in ("class", "regress")
     assert L.FAMILIES["L1_action"].context_names == ()
     assert L.FAMILIES["L4_step_recovered"].context_names[: len(L.PRIMITIVES)] == tuple(
@@ -94,22 +96,30 @@ def test_every_family_is_pure_and_well_formed(tr, tr_macro, tr_open):
         for name in FAMILY_NAMES:
             a, b = L.compute(name, trace), L.compute(name, trace)
             n = len(a.rows)
-            assert a.family == name and a.version == L.FAMILIES[name].version
-            assert a.trace_id == trace.id and a.seed == trace.seed
-            assert np.array_equal(a.rows, b.rows) and np.array_equal(a.y, b.y)
+            assert a.family == name
+            assert a.version == L.FAMILIES[name].version
+            assert a.trace_id == trace.id
+            assert a.seed == trace.seed
+            assert np.array_equal(a.rows, b.rows)
+            assert np.array_equal(a.y, b.y)
             assert a.y.shape[0] == n == a.mask.shape[0] == len(a.step_index) == len(a.progress)
             assert a.y.shape == a.mask.shape
-            assert len(a.tags) == n and a.context.shape[0] == n
+            assert len(a.tags) == n
+            assert a.context.shape[0] == n
             assert a.context.shape[1] == len(a.context_names)
-            assert np.isfinite(a.progress).all() and np.isfinite(a.context).all()
+            assert np.isfinite(a.progress).all()
+            assert np.isfinite(a.context).all()
             assert a.mask.all() if n else True
             if a.kind == "regress":
-                assert np.isfinite(a.y).all() and a.y.ndim == 2
+                assert np.isfinite(a.y).all()
+                assert a.y.ndim == 2
                 assert a.y.shape[1] == len(a.target_names)
             else:
-                assert a.y.dtype.kind == "i" and a.y.max(initial=0) < len(a.classes)
+                assert a.y.dtype.kind == "i"
+                assert a.y.max(initial=0) < len(a.classes)
             if n == 0:
-                assert a.degenerate and a.reason
+                assert a.degenerate
+                assert a.reason
 
 
 # -- L1 --------------------------------------------------------------------------------------------
@@ -117,14 +127,19 @@ def test_every_family_is_pure_and_well_formed(tr, tr_macro, tr_open):
 
 def test_l1_action(tr):
     ls = L.compute("L1_action", tr)
-    assert ls.kind == "class" and ls.classes == (*L.PRIMITIVES, "other")
-    assert len(ls.rows) == N and ls.context.shape == (N, 0)
+    assert ls.kind == "class"
+    assert ls.classes == (*L.PRIMITIVES, "other")
+    assert len(ls.rows) == N
+    assert ls.context.shape == (N, 0)
     assert list(ls.rows) == [s["snap_before"] for s in tr.steps]
     assert list(ls.step_index) == list(range(N))
     assert [ls.classes[c] for c in ls.y] == [s["kind"] for s in tr.steps]
-    assert ls.progress[0] == 0.0 and ls.progress[-1] == pytest.approx((N - 1) / N)
-    assert ls.tags[0] == "M1" and ls.tags[-1] == "M3"
-    assert not ls.degenerate and sum(ls.balance.values()) == N
+    assert ls.progress[0] == 0.0
+    assert ls.progress[-1] == pytest.approx((N - 1) / N)
+    assert ls.tags[0] == "M1"
+    assert ls.tags[-1] == "M3"
+    assert not ls.degenerate
+    assert sum(ls.balance.values()) == N
 
 
 def test_l1_action_unknown_kind_is_other_and_missing_snapshot_skipped(tr):
@@ -134,19 +149,24 @@ def test_l1_action_unknown_kind_is_other_and_missing_snapshot_skipped(tr):
     steps[4]["snap_before"] = 10**6
     ls = L.compute("L1_action", fake(tr, steps=steps))
     assert len(ls.rows) == N - 2
-    assert 3 not in ls.step_index and 4 not in ls.step_index
+    assert 3 not in ls.step_index
+    assert 4 not in ls.step_index
     assert ls.classes[ls.y[list(ls.step_index).index(2)]] == "other"
 
 
 def test_l1_macro(tr_macro, tr):
     ls = L.compute("L1_macro", tr_macro)
     n_macro = len(tr_macro.macro["action"])
-    assert ls.kind == "class" and len(ls.classes) == 108 and len(ls.rows) == n_macro
+    assert ls.kind == "class"
+    assert len(ls.classes) == 108
+    assert len(ls.rows) == n_macro
     assert list(ls.y) == [int(a) for a in tr_macro.macro["action"]]
     first = [s for s in tr_macro.steps if s["i"] % 4 == 0]
     assert list(ls.rows) == [s["snap_before"] for s in first]
     none = L.compute("L1_macro", tr)
-    assert len(none.rows) == 0 and none.degenerate and "macro" in none.reason
+    assert len(none.rows) == 0
+    assert none.degenerate
+    assert "macro" in none.reason
 
 
 # -- L2 --------------------------------------------------------------------------------------------
@@ -154,7 +174,9 @@ def test_l1_macro(tr_macro, tr):
 
 def test_l2_to_next_milestone(tr):
     ls = L.compute("L2_to_next_milestone", tr)
-    assert ls.kind == "regress" and ls.y.shape == (N, 1) and "log1p" in ls.target_note
+    assert ls.kind == "regress"
+    assert ls.y.shape == (N, 1)
+    assert "log1p" in ls.target_note
     k1 = N // 3  # first M2 step
     want0 = math.log1p((tick_before(tr, k1) - tick_before(tr, 0)) / 60.0)
     assert ls.y[0, 0] == pytest.approx(want0)
@@ -181,16 +203,22 @@ def test_l2_to_end(tr, tr_open):
     )
     assert (np.diff(ls.y[:, 0]) <= 0).all()
     cut = L.compute("L2_to_end", tr_open)
-    assert len(cut.rows) == 0 and cut.degenerate and "final" in cut.reason
+    assert len(cut.rows) == 0
+    assert cut.degenerate
+    assert "final" in cut.reason
 
 
 def test_l2_success(tmp_path, tr, tr_open):
     ok = L.compute("L2_success", tr)
-    assert ok.kind == "class" and ok.classes == ("incomplete", "complete")
-    assert set(ok.y) == {1} and ok.degenerate and "one class" in ok.reason
+    assert ok.kind == "class"
+    assert ok.classes == ("incomplete", "complete")
+    assert set(ok.y) == {1}
+    assert ok.degenerate
+    assert "one class" in ok.reason
     fail = make_trace(tmp_path, seed=8, n_steps=N, success=False)
     bad = L.compute("L2_success", fail)
-    assert set(bad.y) == {0} and bad.degenerate
+    assert set(bad.y) == {0}
+    assert bad.degenerate
     assert len(L.compute("L2_success", tr_open).rows) == 0
     # a plan with no milestone target falls back to the supervisor's outcome
     h = dict(tr.header)
@@ -205,7 +233,8 @@ def test_corpus_check(tmp_path, tr):
     fail = make_trace(tmp_path, seed=9, n_steps=N, success=False)
     one = [L.compute("L2_success", tr)]
     deg, why = L.corpus_check(one)
-    assert deg and "one class" in why
+    assert deg
+    assert "one class" in why
     mixed = [L.compute("L2_success", tr), L.compute("L2_success", fail)]
     assert L.corpus_check(mixed) == (False, "")
     assert L.corpus_check([])[0]
@@ -216,7 +245,8 @@ def test_corpus_check(tmp_path, tr):
         "L5_step_ticks", fake(tr, steps=[{**s, "tick1": s["tick0"] + 60} for s in tr.steps])
     )
     deg, why = L.corpus_check([flat])
-    assert deg and "constant" in why
+    assert deg
+    assert "constant" in why
 
 
 # -- L3 --------------------------------------------------------------------------------------------
@@ -224,7 +254,8 @@ def test_corpus_check(tmp_path, tr):
 
 def test_l3_next_inventory(tr):
     ls = L.compute("L3_next_inventory", tr)
-    assert ls.kind == "regress" and ls.y.shape == (N, len(L.KEY_ITEMS))
+    assert ls.kind == "regress"
+    assert ls.y.shape == (N, len(L.KEY_ITEMS))
     assert ls.target_names == tuple(f"d:{i}" for i in L.KEY_ITEMS)
     a, b = tr.snapshots[tr.steps[7]["snap_before"]], tr.snapshots[tr.steps[7]["snap_after"]]
     for j, item in enumerate(L.KEY_ITEMS):
@@ -240,7 +271,8 @@ def test_l3_unobserved_rows_are_dropped_or_masked(tr):
     snaps = [dict(s) for s in tr.snapshots]
     snaps[10]["inventory"] = None  # unreadable after step 9, before step 10
     ls = L.compute("L3_next_inventory", fake(tr, snapshots=snaps))
-    assert 9 not in ls.step_index and 10 not in ls.step_index
+    assert 9 not in ls.step_index
+    assert 10 not in ls.step_index
     steps = [dict(s) for s in tr.steps]
     steps[20]["snap_after"] = None
     steps[20]["delta"] = {"inventory": {"coal": 5}}
@@ -288,12 +320,14 @@ def test_l3_next_power(tr):
 def test_l4_step_recovered(tr, tmp_path):
     ls = L.compute("L4_step_recovered", tr)
     want = [int(s["outcome"] != "accepted") for s in tr.steps]
-    assert list(ls.y) == want and ls.classes == ("accepted", "needs-recovery")
+    assert list(ls.y) == want
+    assert ls.classes == ("accepted", "needs-recovery")
     assert ls.balance == {"accepted": want.count(0), "needs-recovery": want.count(1)}
     assert not ls.degenerate
     steps = [{**s, "outcome": "accepted"} for s in tr.steps]
     clean = L.compute("L4_step_recovered", fake(tr, steps=steps))
-    assert clean.degenerate and "no positives" in clean.reason
+    assert clean.degenerate
+    assert "no positives" in clean.reason
     steps = [{**s, "outcome": "recovered"} for s in tr.steps]
     assert "no negatives" in L.compute("L4_step_recovered", fake(tr, steps=steps)).reason
 
@@ -310,9 +344,13 @@ def test_l5_labels(tr):
     steps[1]["wall_s"] = None
     steps[2]["tick0"] = None
     r2 = L.compute("L5_wall_ratio", fake(tr, steps=steps))
-    assert 0 not in r2.step_index and 1 not in r2.step_index and 2 not in r2.step_index
+    assert 0 not in r2.step_index
+    assert 1 not in r2.step_index
+    assert 2 not in r2.step_index
     t2 = L.compute("L5_step_ticks", fake(tr, steps=steps))
-    assert 2 not in t2.step_index and 1 in t2.step_index and 0 in t2.step_index
+    assert 2 not in t2.step_index
+    assert 1 in t2.step_index
+    assert 0 in t2.step_index
 
 
 def test_context_columns(tr):
@@ -334,7 +372,8 @@ def test_context_columns(tr):
 def test_null_features(tr):
     ls = L.compute("L5_step_ticks", tr)
     nf = ls.null_features()
-    assert nf.shape[0] == len(ls.rows) and np.isfinite(nf).all()
+    assert nf.shape[0] == len(ls.rows)
+    assert np.isfinite(nf).all()
     # progress terms first, then the milestone one-hot, then the primitive one-hot
     assert nf[5, 0] == pytest.approx(5 / N)
     assert nf[5, 1] == pytest.approx((5 / N) ** 2)
@@ -368,4 +407,5 @@ def test_tolerates_an_empty_trace():
     )
     for name in FAMILY_NAMES:
         ls = L.compute(name, t)
-        assert len(ls.rows) == 0 and ls.degenerate
+        assert len(ls.rows) == 0
+        assert ls.degenerate

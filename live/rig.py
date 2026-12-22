@@ -126,8 +126,13 @@ class LiveRig:
         vision=None,
         log=print,
         fast: fastmode.FastMode | None = None,
+        alt_mode: bool = False,
     ):
         self.workdir = Path(workdir)
+        #: Alt mode (the entity-info overlay: recipe and content icons over
+        #: machines) on after every boot, so a recording shows what each
+        #: machine is doing. One key press, read back from the HUD's ALT button.
+        self.alt_mode = alt_mode
         #: Fast mode (``--fast N``), or None: the default run, which never
         #: types a console command.
         self.fast = fast
@@ -280,6 +285,10 @@ class LiveRig:
         _phase("apply_speed", time.monotonic() - t0)
 
         t0 = time.monotonic()
+        if self.alt_mode:
+            # The toggle is not saved with the game: a restart loses it.
+            self.session.close_guis()
+            self.session.ensure_alt_mode(True, log=self.log)
         self.gui = self._gui_sensor()
         _phase("gui self-test", time.monotonic() - t0)
 

@@ -23,8 +23,10 @@ def test_perturb_is_seeded_and_lists_its_edits():
     a1, e1 = plans.perturb(base, 5)
     a2, e2 = plans.perturb(base, 5)
     a3, _ = plans.perturb(base, 6)
-    assert (a1, e1) == (a2, e2) and a1 != a3
-    assert e1 and {e["op"] for e in e1} <= {"insert", "drop", "resize"}
+    assert (a1, e1) == (a2, e2)
+    assert a1 != a3
+    assert e1
+    assert {e["op"] for e in e1} <= {"insert", "drop", "resize"}
     assert all(0 <= a < macro.N_ACTIONS for a in a1)
     assert len(a1) == len(base) + sum(e["op"] == "insert" for e in e1) - sum(
         e["op"] == "drop" for e in e1
@@ -40,7 +42,8 @@ def test_perturb_resizes_to_a_neighbouring_size():
     base = guide.reference_actions()
     out, edits = plans.perturb(base, 2, p_resize=1.0, p_wait=0, p_drop=0)
     resized = [e for e in edits if e["op"] == "resize"]
-    assert resized and len(out) == len(base)
+    assert resized
+    assert len(out) == len(base)
     for e in resized:
         src = macro.ACTIONS[base[e["at"]]]
         dst = macro.ACTIONS[out[e["at"]]]
@@ -55,7 +58,8 @@ def test_perturb_resizes_to_a_neighbouring_size():
 def test_stream_is_deterministic_and_in_range():
     a = [s for _, s in zip(range(20), seeds.stream(), strict=False)]
     b = [s for _, s in zip(range(20), seeds.stream(), strict=False)]
-    assert a == b and all(1 <= s <= seeds.SEED_SPACE for s in a)
+    assert a == b
+    assert all(1 <= s <= seeds.SEED_SPACE for s in a)
     assert a != [s for _, s in zip(range(20), seeds.stream("other"), strict=False)]
 
 
@@ -89,14 +93,15 @@ def test_choose_never_returns_a_held_out_seed_and_gives_up():
 
 def test_heldout_from_stream_and_frozen_list():
     out, draws = seeds.heldout_from_stream(3, lambda s: (s % 2 == 0, "even"))
-    assert len(out) == 3 and all(s % 2 == 0 for s in out)
+    assert len(out) == 3
+    assert all(s % 2 == 0 for s in out)
     assert [d["seed"] for d in draws if d["accepted"]] == out
     with pytest.raises(RuntimeError):
         seeds.heldout_from_stream(2, lambda s: (False, "no"), max_draws=4)
-    assert len(seeds.HELD_OUT) == 6 and len(set(seeds.HELD_OUT)) == 6
-    assert seeds.disjoint([1, 2], seeds.HELD_OUT) and not seeds.disjoint(
-        [seeds.HELD_OUT[0]], seeds.HELD_OUT
-    )
+    assert len(seeds.HELD_OUT) == 6
+    assert len(set(seeds.HELD_OUT)) == 6
+    assert seeds.disjoint([1, 2], seeds.HELD_OUT)
+    assert not seeds.disjoint([seeds.HELD_OUT[0]], seeds.HELD_OUT)
     # the frozen list is what the held-out stream's screened draws give for these seeds
     assert set(seeds.HELD_OUT).isdisjoint(
         s for _, s in zip(range(50), seeds.stream(), strict=False)
@@ -168,9 +173,13 @@ def test_probe_seed_compiles_and_screens(tmp_path, monkeypatch):
     db = oracle_db()
     monkeypatch.setattr(lan, "oracle_map", lambda root, seed, say: db)
     rec = feasibility.probe_seed(tmp_path, 424242, 38390)
-    assert rec["compiled"] and rec["compiled_through"] == "M3" and rec["steps"] > 100
-    assert rec["map_cached"] is False and rec["n_resources"] == len(db["resources"])
-    assert isinstance(rec["playable_by_screen"], bool) and "screen" in rec
+    assert rec["compiled"]
+    assert rec["compiled_through"] == "M3"
+    assert rec["steps"] > 100
+    assert rec["map_cached"] is False
+    assert rec["n_resources"] == len(db["resources"])
+    assert isinstance(rec["playable_by_screen"], bool)
+    assert "screen" in rec
     out = tmp_path / "p" / "probe.json"
     feasibility.write_probe(out, rec)
     assert json.loads(out.read_text())["seed"] == 424242
@@ -181,7 +190,8 @@ def test_probe_seed_reports_a_map_the_compiler_cannot_plan(tmp_path, monkeypatch
 
     monkeypatch.setattr(lan, "oracle_map", lambda root, seed, say: {"resources": [], "trees": []})
     rec = feasibility.probe_seed(tmp_path, 1, 38390)
-    assert rec["compiled"] is False and rec["why"]
+    assert rec["compiled"] is False
+    assert rec["why"]
 
 
 # -- jobs ----------------------------------------------------------------------------------------
@@ -194,10 +204,13 @@ def test_spec_ids_and_job_arguments(tmp_path):
     job = jobs.trace_job(s, tmp_path, tmp_path / "lan", python="py")
     argv = job.argv
     assert argv[:3] == ["py", "-m", "az.traces.collect"]
-    assert argv[argv.index("--kind") + 1] == "perturbed" and "--epoch" in argv
+    assert argv[argv.index("--kind") + 1] == "perturbed"
+    assert "--epoch" in argv
     assert argv[argv.index("--perturb-seed") + 1] == "772"
-    assert "{port}" in argv and "{oracle_port}" in argv
-    assert job.workdir == tmp_path / "jobs" / s.id and job.meta["seed"] == 77
+    assert "{port}" in argv
+    assert "{oracle_port}" in argv
+    assert job.workdir == tmp_path / "jobs" / s.id
+    assert job.meta["seed"] == 77
     assert job.command(1, {"port": 5, "oracle_port": 6})[argv.index("{port}")] == "5"
     assert "--epoch" not in jobs.trace_job(jobs.TraceSpec(5, "compiler"), tmp_path, tmp_path).argv
 
@@ -212,7 +225,8 @@ def test_epoch_and_heldout_specs():
         ("perturbed", 1),
         ("perturbed", 2),
     ]
-    assert {s.seed for s in e} == {9} and {s.role for s in e} == {"train"}
+    assert {s.seed for s in e} == {9}
+    assert {s.role for s in e} == {"train"}
     h = jobs.heldout_specs((1, 2))
     assert [(s.seed, s.kind, s.role) for s in h] == [
         (1, "compiler", "heldout"),
@@ -225,7 +239,8 @@ def test_epoch_and_heldout_specs():
 
 def test_pool_config_ranges():
     cfg = jobs.TracePoolConfig()
-    assert cfg.ports(0)["port"] == 38120 and cfg.ports(5)["rcon_port"] == 38325
+    assert cfg.ports(0)["port"] == 38120
+    assert cfg.ports(5)["rcon_port"] == 38325
     with pytest.raises(ValueError):
         jobs.TracePoolConfig(max_workers=7)
     with pytest.raises(ValueError):
@@ -274,8 +289,12 @@ def test_corpus_index(tmp_path):
     entries = jobs.rebuild_index(corpus, tmp_path / "idx.jsonl")
     assert [e["trace_id"] for e in entries] == ["a", "b"]
     first = entries[0]
-    assert first["seed"] == 1 and first["complete"] and first["milestones"] == ["M1"]
-    assert first["valid"] and first["bytes"] > 0 and first["steps"] == 1
+    assert first["seed"] == 1
+    assert first["complete"]
+    assert first["milestones"] == ["M1"]
+    assert first["valid"]
+    assert first["bytes"] > 0
+    assert first["steps"] == 1
     assert not entries[1]["complete"]
     assert jobs.load_index(tmp_path / "idx.jsonl") == entries
     assert jobs.load_index(tmp_path / "none.jsonl") == []
@@ -341,7 +360,8 @@ def test_jobs_main(tmp_path, monkeypatch):
         == 0
     )
     specs, cfg = seen[-1]
-    assert len(specs) == len(seeds.HELD_OUT) and {s.kind for s in specs} == {"scripted"}
+    assert len(specs) == len(seeds.HELD_OUT)
+    assert {s.kind for s in specs} == {"scripted"}
     assert cfg.max_workers == 2
     assert (
         jobs.main(
