@@ -53,8 +53,20 @@ relative_files = true
 # The planner, plus the live modules that run without a game. The rest of
 # live/ drives a real Factorio (X11 input, /proc/<pid>/mem, a headless server)
 # and cannot run in CI at all; those are covered by the -m game tests.
-source_pkgs = [
-    "factorio_bot",
+source = [
+    # The planner, by module: a bare "factorio_bot" names its directory, which would make
+    # coverage.xml list it as a second source root that SonarCloud does not combine with "".
+    "factorio_bot.blueprint",
+    "factorio_bot.buildplan",
+    "factorio_bot.cli",
+    "factorio_bot.gamedata",
+    "factorio_bot.layout",
+    "factorio_bot.lp",
+    "factorio_bot.plan",
+    "factorio_bot.safepath",
+    "factorio_bot.solver",
+    "factorio_bot.techstate",
+    "factorio_bot.tui",
     "live.mission",
     "live.engine",
     "live.compiler",
