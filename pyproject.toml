@@ -48,6 +48,8 @@ testpaths = ["tests"]
 pythonpath = ["."]
 
 [tool.coverage.run]
+# Repo-relative paths in coverage.xml, so SonarCloud can match them to files.
+relative_files = true
 # The planner, plus the live modules that run without a game. The rest of
 # live/ drives a real Factorio (X11 input, /proc/<pid>/mem, a headless server)
 # and cannot run in CI at all; those are covered by the -m game tests.
