@@ -25,7 +25,7 @@ cluster's ingress in front of it (homelab-flux, ``fbot-stream``), the same
 trust boundary as any other LAN backend there. Binding to one address keeps it
 off the other interfaces; ``--allow`` narrows the *clients* further.
 
-    python -m live.stream serve --dir DIR --bind 192.168.1.148 --port 8097
+    python -m live.stream serve --dir DIR --bind 127.0.0.1 --port 8097
 """
 
 from __future__ import annotations
@@ -42,7 +42,10 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-STREAM_BIND = "192.168.1.148"  # this host's LAN address; FBOT_STREAM_BIND / --stream-bind override
+from factorio_bot.safepath import local_bind_address
+
+STREAM_BIND = "127.0.0.1"  # safe loopback default; FBOT_STREAM_BIND / --bind configure a LAN IP
+STREAM_BIND_ENV = "FBOT_STREAM_BIND"
 STREAM_PORT = 8097
 PLAYLIST = "stream.m3u8"
 SEGMENT_PATTERN = "seg-%d.ts"
@@ -57,8 +60,17 @@ HLS_JS_SRI = "sha384-OYXwUsBNRex9vwWB4Qxhv5BJQXmysScivKT6Q/AC3xiCOcczxtUcVMrTZ4D
 SEGMENT_RE = re.compile(r"seg-\d+\.ts")
 
 
+def validate_bind(addr: str) -> str:
+    """Validate an IPv4 loopback or RFC 1918 LAN bind address."""
+    return local_bind_address(addr)
+
+
 def stream_bind() -> str:
-    return os.environ.get("FBOT_STREAM_BIND") or STREAM_BIND
+    """Configured bind address from ``FBOT_STREAM_BIND``, else loopback ``127.0.0.1``."""
+    raw = os.environ.get(STREAM_BIND_ENV)
+    if raw is None or raw == "":
+        return STREAM_BIND
+    return validate_bind(raw)
 
 
 def hls_cmd(
@@ -345,8 +357,9 @@ def make_server(
     directory: Path, bind: str, port: int, allow: list[str] | None = None
 ) -> ThreadingHTTPServer:
     """The configured, bound server (``serve_forever()`` is the caller's)."""
+    validated_bind = validate_bind(bind)
     networks = [ipaddress.ip_network(a, strict=False) for a in (allow or [])]
-    server = ThreadingHTTPServer((bind, port), make_handler(directory, networks))
+    server = ThreadingHTTPServer((validated_bind, port), make_handler(directory, networks))
     server.daemon_threads = True
     return server
 
@@ -385,7 +398,11 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("command", choices=("serve",))
     ap.add_argument("--dir", required=True, help="where ffmpeg writes the playlist and segments")
-    ap.add_argument("--bind", default=None, help=f"address to bind (default {STREAM_BIND})")
+    ap.add_argument(
+        "--bind",
+        default=None,
+        help=f"IPv4 loopback or LAN address to bind (default ${STREAM_BIND_ENV} or {STREAM_BIND})",
+    )
     ap.add_argument("--port", type=int, default=STREAM_PORT)
     ap.add_argument(
         "--allow",
@@ -394,7 +411,11 @@ def main(argv: list[str] | None = None) -> int:
         help="only serve clients in this CIDR (repeatable; default: any that can reach the bind)",
     )
     args = ap.parse_args(argv)
-    return serve(Path(args.dir), args.bind or stream_bind(), args.port, args.allow)
+    try:
+        bind = validate_bind(args.bind) if args.bind is not None else stream_bind()
+    except ValueError as exc:
+        ap.error(str(exc))
+    return serve(Path(args.dir), bind, args.port, args.allow)
 
 
 if __name__ == "__main__":

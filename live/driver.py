@@ -9,6 +9,11 @@ entitles us to debug it (/proc/<pid>/mem reading) under Yama ptrace scope 1.
 
 from __future__ import annotations
 
+import contextlib
+import errno
+import os
+import secrets
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -45,6 +50,11 @@ except ImportError:
 LOADED_MARKERS = (b"to(InGame)", b"Checksum for script")
 #: Least wall seconds kept after the script-load line even when a marker is seen.
 LOADED_MARGIN_FLOOR_S = 4.0
+
+#: Allowed screenshot output extensions (ImageMagick `import` writes `png:-` to stdout).
+SCREENSHOT_EXTENSIONS = frozenset({".png"})
+#: Characters with special meaning in ImageMagick filename specs (coders, pipes, scenes, escapes).
+_IM_FORBIDDEN_NAME_CHARS = frozenset(":|@[]%")
 
 #: Upper-bound fallback for Xvfb readiness (replaces the old fixed 1.5 s sleep).
 XVFB_READY_TIMEOUT_S = 1.5
@@ -436,16 +446,30 @@ class GameSession:
     def pixels(self, coords: list[tuple[int, int]], shot: Path | None = None) -> list[tuple]:
         """RGB tuples at screen coords, sampled from one fresh screenshot."""
         shot = shot or (self.workdir / ".probe.png")
-        self.screenshot(shot)
-        fmt = "\n".join(f"%[pixel:p{{{x},{y}}}]" for x, y in coords)
+        _, png_bytes = self._capture_screenshot(shot)
+        validated_coords: list[tuple[int, int]] = []
+        for x, y in coords:
+            if (
+                isinstance(x, bool)
+                or isinstance(y, bool)
+                or not isinstance(x, int)
+                or not isinstance(y, int)
+            ):
+                raise ValueError(f"pixel coordinate must be an (int, int) pair: {(x, y)!r}")
+            if x < 0 or y < 0:
+                raise ValueError(f"pixel coordinate must be non-negative: {(x, y)!r}")
+            validated_coords.append((x, y))
+        if not validated_coords:
+            return []
+        fmt = "\n".join(f"%[pixel:p{{{x},{y}}}]" for x, y in validated_coords)
         res = subprocess.run(
-            [tool("magick"), str(shot), "-format", fmt, "info:"],
+            [tool("magick"), "png:-", "-format", fmt, "info:"],
+            input=png_bytes,
             capture_output=True,
-            text=True,
             check=True,
         )
         out = []
-        for line in res.stdout.strip().splitlines():
+        for line in res.stdout.decode("utf-8").strip().splitlines():
             rgb = line[line.index("(") + 1 : line.index(")")].split(",")
             out.append(tuple(int(float(v.rstrip("%"))) for v in rgb[:3]))
         return out
@@ -536,15 +560,211 @@ class GameSession:
             )
         raise TimeoutError("game never reached a dismissed-dialog in-game state")
 
-    def screenshot(self, path: Path | str) -> Path:
-        path = Path(path)
-        subprocess.run(
-            [tool("import"), "-window", "root", str(path)],
-            env=self._env(),
-            check=True,
-            capture_output=True,
+    def _screenshot_root_pairs(self) -> tuple[tuple[Path, Path], ...]:
+        """``(raw_root, resolved_root)`` directories this session may write screenshots into.
+
+        Trust model: ancestors above the session root (e.g. OS-managed symlinks
+        like ``/tmp`` or ``/var/run``) are resolved once via ``realpath`` and
+        trusted as the root anchor. Everything beneath that root is traversed
+        strictly descriptor-relative with ``O_DIRECTORY | O_NOFOLLOW``, so
+        neither pre-existing symlinks nor concurrent symlink swaps inside the
+        session tree can redirect writes outside the root.
+
+        Always permits ``self.workdir``. When ``self.fbdir`` sits beside
+        ``self.workdir`` under the same run directory (e.g. ``<run>/game`` and
+        ``<run>/fb``), also permits that shared run directory so callers can
+        write ``<run>/final.png``.
+        """
+        work_raw = Path(os.path.normpath(os.path.abspath(os.fspath(self.workdir))))
+        work_root = Path(os.path.realpath(os.fspath(self.workdir)))
+        pairs = [(work_raw, work_root)]
+        if self.fbdir is not None:
+            fb_raw = Path(os.path.normpath(os.path.abspath(os.fspath(self.fbdir))))
+            fb_root = Path(os.path.realpath(os.fspath(self.fbdir)))
+            shared = work_root.parent
+            if shared == fb_root.parent and shared != shared.parent:
+                shared_raw = work_raw.parent if work_raw.parent == fb_raw.parent else shared
+                pairs.append((shared_raw, shared))
+        return tuple(pairs)
+
+    def _screenshot_roots(self) -> tuple[Path, ...]:
+        """Resolved directories this session may write screenshots into."""
+        return tuple(resolved for _, resolved in self._screenshot_root_pairs())
+
+    def _validate_screenshot_path(self, path: Path | str) -> tuple[Path, tuple[str, ...], Path]:
+        raw = os.fspath(path)
+        if not isinstance(raw, str) or not raw or not raw.strip():
+            raise ValueError("screenshot path must be a non-empty string or Path")
+        if "\x00" in raw or "\n" in raw or "\r" in raw:
+            raise ValueError(f"screenshot path contains control characters: {raw!r}")
+        if raw.startswith("-"):
+            raise ValueError(f"screenshot path must not start with '-': {raw!r}")
+        resolved = Path(os.path.realpath(raw))
+        root_pairs = self._screenshot_root_pairs()
+        matched = next(
+            (
+                (raw_root, root)
+                for raw_root, root in root_pairs
+                if str(resolved).startswith(str(root) + os.sep)
+            ),
+            None,
         )
-        return path
+        if matched is None:
+            allowed = ", ".join(str(r) for _, r in root_pairs)
+            raise ValueError(f"screenshot path {raw!r} resolves to {resolved}, outside {allowed}")
+        raw_root, matched_root = matched
+        raw_abs = Path(os.path.normpath(os.path.abspath(raw)))
+        if str(raw_abs).startswith(str(raw_root) + os.sep):
+            rel_parts = raw_abs.relative_to(raw_root).parts
+        elif str(raw_abs).startswith(str(matched_root) + os.sep):
+            rel_parts = raw_abs.relative_to(matched_root).parts
+        else:
+            raise ValueError(f"screenshot path {raw!r} traverses a symlink outside {matched_root}")
+        if any(part.startswith("-") for part in rel_parts):
+            raise ValueError(f"screenshot path contains dash-prefixed component: {raw!r}")
+        name = rel_parts[-1]
+        if not name or any(ch in _IM_FORBIDDEN_NAME_CHARS for ch in name):
+            raise ValueError(f"screenshot filename contains disallowed characters: {name!r}")
+        if Path(name).suffix.lower() not in SCREENSHOT_EXTENSIONS:
+            raise ValueError(
+                f"unsupported screenshot extension {Path(name).suffix!r} (expected .png)"
+            )
+        return matched_root, rel_parts, matched_root.joinpath(*rel_parts)
+
+    @staticmethod
+    def _open_dir_nofollow(root_fd: int, dir_parts: tuple[str, ...]) -> int:
+        """Walk ``dir_parts`` relative to ``root_fd`` without following symlinks."""
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        if not dir_parts:
+            return os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=root_fd)
+        cur_fd = root_fd
+        owned = False
+        try:
+            for part in dir_parts:
+                try:
+                    next_fd = os.open(part, flags, dir_fd=cur_fd)
+                except OSError as exc:
+                    if exc.errno == errno.ELOOP:
+                        raise ValueError(f"screenshot path traverses a symlink: {part!r}") from None
+                    if exc.errno == errno.ENOTDIR:
+                        # Linux returns ENOTDIR (rather than ELOOP) for O_DIRECTORY | O_NOFOLLOW
+                        # on a symlink; inspect lstat to report symlinks clearly.
+                        try:
+                            if stat.S_ISLNK(os.lstat(part, dir_fd=cur_fd).st_mode):
+                                raise ValueError(
+                                    f"screenshot path traverses a symlink: {part!r}"
+                                ) from None
+                        except OSError:
+                            pass
+                        raise ValueError(
+                            f"screenshot path component is not a directory: {part!r}"
+                        ) from None
+                    if exc.errno == errno.ENOENT:
+                        raise FileNotFoundError(
+                            f"screenshot directory does not exist: {part!r}"
+                        ) from None
+                    raise
+                if owned:
+                    os.close(cur_fd)
+                cur_fd = next_fd
+                owned = True
+            result = cur_fd
+            owned = False
+            return result
+        finally:
+            if owned:
+                os.close(cur_fd)
+
+    @staticmethod
+    def _check_target_entry(parent_fd: int, name: str, target: Path) -> None:
+        """Reject symlinks, directories, or non-regular files at ``name`` in ``parent_fd``."""
+        try:
+            st = os.lstat(name, dir_fd=parent_fd)
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"screenshot path is a symlink: {target}")
+        if stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"screenshot path is a directory: {target}")
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"screenshot path is not a regular file: {target}")
+
+    @classmethod
+    def _write_atomic_dirfd(cls, parent_fd: int, name: str, data: bytes, target: Path) -> None:
+        """Write ``data`` to a temp file in ``parent_fd`` and atomically replace ``name``."""
+        cls._check_target_entry(parent_fd, name, target)
+        tmp_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
+        if hasattr(os, "O_NOFOLLOW"):
+            tmp_flags |= os.O_NOFOLLOW
+        tmp_name = ""
+        fd = -1
+        for _ in range(8):
+            candidate = f".{name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+            try:
+                fd = os.open(candidate, tmp_flags, 0o600, dir_fd=parent_fd)
+                tmp_name = candidate
+                break
+            except FileExistsError:
+                continue
+        if fd < 0:
+            raise FileExistsError(f"could not create temporary screenshot file for {target}")
+        replaced = False
+        try:
+            try:
+                view = memoryview(data)
+                written = 0
+                while written < len(view):
+                    written += os.write(fd, view[written:])
+            finally:
+                os.close(fd)
+            cls._check_target_entry(parent_fd, name, target)
+            os.replace(tmp_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            replaced = True
+        finally:
+            if not replaced:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(tmp_name, dir_fd=parent_fd)
+
+    def _capture_screenshot(self, path: Path | str) -> tuple[Path, bytes]:
+        matched_root, rel_parts, target = self._validate_screenshot_path(path)
+        dir_parts, name = rel_parts[:-1], rel_parts[-1]
+        root_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+        if hasattr(os, "O_NOFOLLOW"):
+            root_flags |= os.O_NOFOLLOW
+        root_fd = os.open(matched_root, root_flags)
+        try:
+            # Pre-capture check: fail fast before spawning ImageMagick.
+            pre_parent_fd = self._open_dir_nofollow(root_fd, dir_parts)
+            try:
+                self._check_target_entry(pre_parent_fd, name, target)
+            finally:
+                os.close(pre_parent_fd)
+
+            # Capture to stdout with `png:-` so no path ever enters ImageMagick's
+            # argv (`import` does not support POSIX `--` end-of-options).
+            res = subprocess.run(
+                [tool("import"), "-window", "root", "png:-"],
+                env=self._env(),
+                check=True,
+                capture_output=True,
+            )
+
+            # Post-capture re-traversal from root_fd with O_NOFOLLOW catches any
+            # intermediate directory or target symlink swapped during capture.
+            post_parent_fd = self._open_dir_nofollow(root_fd, dir_parts)
+            try:
+                self._write_atomic_dirfd(post_parent_fd, name, res.stdout, target)
+            finally:
+                os.close(post_parent_fd)
+        finally:
+            os.close(root_fd)
+        return target, res.stdout
+
+    def screenshot(self, path: Path | str) -> Path:
+        target, _ = self._capture_screenshot(path)
+        return target
 
     @property
     def pid(self) -> int:

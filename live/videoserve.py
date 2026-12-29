@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import os
 import re
 import signal
 import sys
@@ -23,7 +24,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-DEFAULT_BIND = "192.168.1.148"
+from factorio_bot.safepath import local_bind_address
+
+DEFAULT_BIND = "127.0.0.1"
+BIND_ENV = "FBOT_VIDEOSERVE_BIND"
 DEFAULT_PORT = 10250
 
 ALLOWED: dict[str, str] = {
@@ -39,6 +43,19 @@ CHUNK_SIZE = 1 << 20  # 1 MiB
 def default_root() -> Path:
     """Default directory holding recorded ``run-*`` subdirectories."""
     return Path.home() / "Videos" / "factorio-speedrun"
+
+
+def validate_bind(addr: str) -> str:
+    """Validate an IPv4 loopback or RFC 1918 LAN bind address."""
+    return local_bind_address(addr)
+
+
+def default_bind() -> str:
+    """Configured bind address from ``FBOT_VIDEOSERVE_BIND``, else loopback ``127.0.0.1``."""
+    raw = os.environ.get(BIND_ENV)
+    if raw is None or raw == "":
+        return DEFAULT_BIND
+    return validate_bind(raw)
 
 
 @lru_cache(maxsize=64)
@@ -239,7 +256,8 @@ def make_server(
     port: int = DEFAULT_PORT,
 ) -> ThreadingHTTPServer:
     """Build a bound ``ThreadingHTTPServer`` for ``root`` (``port=0`` allowed in tests)."""
-    server = ThreadingHTTPServer((bind, port), make_handler(Path(root)))
+    validated_bind = validate_bind(bind)
+    server = ThreadingHTTPServer((validated_bind, port), make_handler(Path(root)))
     server.daemon_threads = True
     return server
 
@@ -248,7 +266,7 @@ def serve(root: Path, bind: str, port: int) -> int:
     """Serve ``root`` until SIGTERM/SIGINT. Returns 0 on clean stop, 2 if bind fails."""
     try:
         server = make_server(root, bind, port)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         print(f"[videos] cannot serve {root} on {bind}:{port}: {exc!r}", file=sys.stderr)
         return 2
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -274,8 +292,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument(
         "--bind",
-        default=DEFAULT_BIND,
-        help=f"address to bind (default: {DEFAULT_BIND})",
+        default=None,
+        help=f"IPv4 loopback or LAN address to bind (default: ${BIND_ENV} or {DEFAULT_BIND})",
     )
     ap.add_argument(
         "--port",
@@ -287,8 +305,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    return serve(args.root, args.bind, args.port)
+    ap = build_parser()
+    args = ap.parse_args(argv)
+    try:
+        bind = validate_bind(args.bind) if args.bind is not None else default_bind()
+    except ValueError as exc:
+        ap.error(str(exc))
+    return serve(args.root, bind, args.port)
 
 
 if __name__ == "__main__":

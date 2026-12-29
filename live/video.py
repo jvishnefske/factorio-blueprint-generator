@@ -629,7 +629,14 @@ class RunRecorder:
         self.clock = clock
         self._popen = popen
         self.stream_dir = Path(stream_dir) if stream_dir else None  # None: no live stream
-        self.stream_bind = stream_bind or stream.stream_bind()
+        if self.stream_dir is None:
+            self.stream_bind: str | None = None
+        else:
+            self.stream_bind = (
+                stream.validate_bind(stream_bind)
+                if stream_bind is not None
+                else stream.stream_bind()
+            )
         self.stream_port = stream_port
         self.stream_allow = list(stream_allow or [])
         self.stream_proc = None
@@ -726,6 +733,7 @@ class RunRecorder:
         """The live stream's file server. Whatever goes wrong is a line in the log."""
         if self.stream_dir is None:
             return
+        bind = self.stream_bind or stream.stream_bind()
         try:
             self._clear_stream_dir()  # a resumed run starts a fresh playlist
             self.stream_dir.mkdir(parents=True, exist_ok=True)
@@ -738,7 +746,7 @@ class RunRecorder:
                     "--dir",
                     str(self.stream_dir),
                     "--bind",
-                    self.stream_bind,
+                    bind,
                     "--port",
                     str(self.stream_port),
                     *[a for net in self.stream_allow for a in ("--allow", net)],
@@ -749,7 +757,7 @@ class RunRecorder:
                 stderr=(self.dir / "stream-server.log").open("ab"),
             )
             self.log(
-                f"[stream] live view at http://{self.stream_bind}:{self.stream_port}/ "
+                f"[stream] live view at http://{bind}:{self.stream_port}/ "
                 f"(files in {self.stream_dir})"
             )
         except Exception as exc:  # no live view is better than no run

@@ -94,3 +94,52 @@ def test_x_display_canonical_form(spec, want):
 def test_x_display_refuses_anything_else(bad):
     with pytest.raises(ValueError, match="not a local X display"):
         x_display(bad)
+
+
+@pytest.mark.parametrize(
+    "ok",
+    [
+        "127.0.0.1",
+        "127.0.0.9",
+        "10.0.0.1",
+        "10.255.255.254",
+        "172.16.0.1",
+        "172.31.255.254",
+        "192.168.0.1",
+        "192.168.1.50",
+    ],
+)
+def test_local_bind_address_accepts_loopback_and_rfc1918(ok):
+    assert safepath.local_bind_address(ok) == ok
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "",
+        "   ",
+        "0.0.0.0",
+        "8.8.8.8",
+        "172.15.0.1",
+        "172.32.0.1",
+        "100.64.0.1",
+        "169.254.169.254",
+        "192.0.2.1",
+        "203.0.113.77",
+        "224.0.0.1",
+        "255.255.255.255",
+        "0127.0.0.1",
+        "999.0.0.1",
+        "::1",
+        "localhost",
+        "example.com",
+        "127.0.0.1:8097",
+        "http://127.0.0.1",
+        " 127.0.0.1 ",
+        "-b",
+        "127.0.0.1; id",
+    ],
+)
+def test_local_bind_address_rejects_unsafe_or_malformed(bad):
+    with pytest.raises(ValueError):
+        safepath.local_bind_address(bad)

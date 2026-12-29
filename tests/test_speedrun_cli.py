@@ -128,16 +128,25 @@ def test_the_live_view_is_on_by_default_and_has_its_own_switches(monkeypatch):
     speedrun.main([])
     args = seen["args"]
     assert args.no_stream is False and args.stream_port == 8097
-    assert args.stream_bind is None and args.stream_allow is None  # -> 192.168.1.148, any client
+    assert args.stream_bind is None and args.stream_allow is None  # -> 127.0.0.1, any client
     seen.clear()
     speedrun.main(
-        ["--no-stream", "--stream-bind", "127.0.0.1", "--stream-port", "9000",
+        ["--no-stream", "--stream-bind", "192.168.1.50", "--stream-port", "9000",
          "--stream-allow", "10.0.0.0/8", "--stream-allow", "192.168.1.0/24"]
     )  # fmt: skip
     args = seen["args"]
     assert args.no_stream is True and args.no_video is False  # the recording is separate
-    assert (args.stream_bind, args.stream_port) == ("127.0.0.1", 9000)
+    assert (args.stream_bind, args.stream_port) == ("192.168.1.50", 9000)
     assert args.stream_allow == ["10.0.0.0/8", "192.168.1.0/24"]
+
+
+@pytest.mark.parametrize("bad_bind", ["0.0.0.0", "8.8.8.8", "example.com", "--evil", ""])
+def test_stream_bind_rejects_unsafe_addresses(monkeypatch, capsys, bad_bind):
+    monkeypatch.setattr(speedrun, "cmd_run", lambda args: pytest.fail("dispatched"))
+    with pytest.raises(SystemExit) as exc:
+        speedrun.main([f"--stream-bind={bad_bind}"])
+    assert exc.value.code == 2
+    assert "--stream-bind" in capsys.readouterr().err
 
 
 def test_the_recorder_gets_a_scratch_stream_directory_beside_the_run_not_in_the_archive(
@@ -164,6 +173,12 @@ def test_the_recorder_gets_a_scratch_stream_directory_beside_the_run_not_in_the_
     off = speedrun.start_recorder(Args(video_dir=str(tmp_path), no_stream=True), run, said.append)
     assert off.stream_dir is None  # recorded, but not streamed
     assert any("--no-stream" in line for line in said)
+    # Invalid FBOT_STREAM_BIND in the environment must not disable recording under --no-stream.
+    monkeypatch.setenv("FBOT_STREAM_BIND", "0.0.0.0")
+    off_bad_env = speedrun.start_recorder(
+        Args(video_dir=str(tmp_path), no_stream=True), run, said.append
+    )
+    assert off_bad_env is not None and off_bad_env.stream_dir is None
     # --no-video turns both off: the stream is a tap of the recording
     assert speedrun.start_recorder(Args(no_video=True, no_stream=False), run, print) is None
 

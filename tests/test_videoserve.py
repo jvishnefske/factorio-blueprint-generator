@@ -393,6 +393,7 @@ def test_empty_and_unreadable_report_edge_cases(tmp_path: Path) -> None:
 
 
 def test_cli_defaults_and_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FBOT_VIDEOSERVE_BIND", raising=False)
     seen: list[tuple[Path, str, int]] = []
     monkeypatch.setattr(
         videoserve,
@@ -403,9 +404,120 @@ def test_cli_defaults_and_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert videoserve.main([]) == 0
     assert seen[-1] == (
         Path.home() / "Videos" / "factorio-speedrun",
-        "192.168.1.148",
+        "127.0.0.1",
         10250,
     )
 
-    assert videoserve.main(["--root", str(tmp_path), "--bind", "127.0.0.1", "--port", "0"]) == 0
-    assert seen[-1] == (tmp_path, "127.0.0.1", 0)
+    monkeypatch.setenv("FBOT_VIDEOSERVE_BIND", "192.168.1.50")
+    assert videoserve.main([]) == 0
+    assert seen[-1] == (
+        Path.home() / "Videos" / "factorio-speedrun",
+        "192.168.1.50",
+        10250,
+    )
+
+    assert videoserve.main(["--root", str(tmp_path), "--bind", "10.0.0.7", "--port", "0"]) == 0
+    assert seen[-1] == (tmp_path, "10.0.0.7", 0)
+
+
+@pytest.mark.parametrize(
+    "valid_bind",
+    ["127.0.0.1", "127.0.0.9", "10.0.0.7", "172.16.0.5", "192.168.1.50"],
+)
+def test_validate_bind_accepts_loopback_and_rfc1918_lan(valid_bind: str) -> None:
+    assert videoserve.validate_bind(valid_bind) == valid_bind
+
+
+@pytest.mark.parametrize(
+    "bad_bind",
+    [
+        "",
+        "   ",
+        "0.0.0.0",
+        "8.8.8.8",
+        "169.254.169.254",
+        "203.0.113.77",
+        "255.255.255.255",
+        "224.0.0.1",
+        "0127.0.0.1",
+        "::1",
+        "localhost",
+        "example.com",
+        "http://127.0.0.1",
+        "--port",
+        "127.0.0.1; id",
+        "127.0.0.1\n",
+    ],
+)
+def test_invalid_bind_is_rejected_across_api_env_and_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    bad_bind: str,
+) -> None:
+    monkeypatch.setattr(
+        videoserve, "serve", lambda *a, **k: pytest.fail("serve must not run on bad bind")
+    )
+    with pytest.raises(ValueError):
+        videoserve.validate_bind(bad_bind)
+    with pytest.raises(ValueError):
+        videoserve.make_server(tmp_path, bad_bind, 0)
+    with pytest.raises(SystemExit) as exc_cli:
+        videoserve.main(["--root", str(tmp_path), f"--bind={bad_bind}"])
+    assert exc_cli.value.code == 2
+    assert capsys.readouterr().err
+
+    if bad_bind != "":
+        monkeypatch.setenv("FBOT_VIDEOSERVE_BIND", bad_bind)
+        with pytest.raises(ValueError):
+            videoserve.default_bind()
+        with pytest.raises(SystemExit) as exc_env:
+            videoserve.main(["--root", str(tmp_path)])
+        assert exc_env.value.code == 2
+        assert capsys.readouterr().err
+
+
+def test_serve_returns_2_on_invalid_bind_without_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert videoserve.serve(tmp_path, "0.0.0.0", 0) == 2
+    assert "cannot serve" in capsys.readouterr().err
+
+
+def test_deploy_unit_configures_explicit_lan_env_without_hardcoded_site_ip() -> None:
+    import re
+
+    unit = (Path(__file__).resolve().parent.parent / "deploy" / "videoserve.service").read_text(
+        encoding="utf-8"
+    )
+    assert "EnvironmentFile=-%h/.config/factorio-bot/videoserve.env" in unit
+    assert "FBOT_VIDEOSERVE_BIND" in unit
+    assert "python3 -m live.videoserve" in unit
+    active_lines = "\n".join(
+        line for line in unit.splitlines() if line.strip() and not line.lstrip().startswith("#")
+    )
+    assert not re.search(r"\b(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d+\.\d+\b", active_lines)
+    assert "--bind 0.0.0.0" not in active_lines
+    for directive in (
+        "NoNewPrivileges=true",
+        "ProtectSystem=strict",
+        "ProtectHome=read-only",
+        "PrivateTmp=true",
+    ):
+        assert directive in unit
+
+
+def test_cli_bind_flag_overrides_env_for_deployed_service_compatibility(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FBOT_VIDEOSERVE_BIND", "127.0.0.1")
+    seen: list[tuple[Path, str, int]] = []
+    monkeypatch.setattr(
+        videoserve,
+        "serve",
+        lambda root, bind, port: seen.append((root, bind, port)) or 0,
+    )
+    assert (
+        videoserve.main(["--root", str(tmp_path), "--bind", "192.168.1.50", "--port", "10250"]) == 0
+    )
+    assert seen == [(tmp_path, "192.168.1.50", 10250)]

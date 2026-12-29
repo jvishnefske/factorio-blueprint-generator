@@ -1,9 +1,17 @@
 # Systemd user unit for the factorio-speedrun LAN video server.
 #
-# Install and enable (run as your regular user, not root):
-#   mkdir -p ~/.config/systemd/user
+# Security policy: this server is unauthenticated plain HTTP by design (for
+# LAN Safari/iOS playback with byte-range seeking). `live.videoserve` defaults
+# to loopback (`127.0.0.1`) and only accepts IPv4 loopback or RFC 1918 private
+# LAN addresses (`10/8`, `172.16/12`, `192.168/16`); wildcard `0.0.0.0` and
+# public IPs are refused so it is never exposed unintentionally.
+#
+# Enable LAN access explicitly per host (never hardcode a site IP in git):
+#   mkdir -p ~/.config/factorio-bot ~/.config/systemd/user
+#   printf 'FBOT_VIDEOSERVE_BIND=<your-rfc1918-lan-ip>\n' > ~/.config/factorio-bot/videoserve.env
 #   cp deploy/videoserve.service ~/.config/systemd/user/videoserve.service
-#   # Edit WorkingDirectory or append --root/--bind/--port if your paths differ.
+#   # Or override WorkingDirectory / --root / --bind / --port via a drop-in:
+#   #   systemctl --user edit videoserve.service
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now videoserve.service
 #
@@ -15,7 +23,7 @@
 #   loginctl enable-linger "$USER"
 
 [Unit]
-Description=Factorio speedrun LAN video server
+Description=Factorio speedrun LAN video server (HTTP)
 After=network-online.target
 Wants=network-online.target
 
@@ -23,9 +31,17 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=%h/src/factorio-bot
 Environment=PATH=%h/.nix-profile/bin:/run/current-system/sw/bin:/usr/bin:/bin
+Environment=PYTHONUNBUFFERED=1
+# Per-host explicit LAN bind config (e.g. FBOT_VIDEOSERVE_BIND=192.168.x.y).
+# Without it, live.videoserve safely binds to loopback 127.0.0.1.
+EnvironmentFile=-%h/.config/factorio-bot/videoserve.env
 ExecStart=/usr/bin/env python3 -m live.videoserve
 Restart=on-failure
 RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
 
 [Install]
 WantedBy=default.target
