@@ -9,15 +9,22 @@
 # Enable LAN access explicitly per host (never hardcode a site IP in git):
 #   mkdir -p ~/.config/factorio-bot ~/.config/systemd/user
 #   printf 'FBOT_VIDEOSERVE_BIND=<your-rfc1918-lan-ip>\n' > ~/.config/factorio-bot/videoserve.env
-#   cp deploy/videoserve.service ~/.config/systemd/user/videoserve.service
-#   # Or override WorkingDirectory / --root / --bind / --port via a drop-in:
-#   #   systemctl --user edit videoserve.service
+#   cp deploy/videoserve.service ~/.config/systemd/user/factorio-videoserve.service
+#   # Verify the checkout below contains live.videoserve; use a drop-in to change
+#   # WorkingDirectory, --root or --port when your installation differs.
 #   systemctl --user daemon-reload
-#   systemctl --user enable --now videoserve.service
+#   systemctl --user enable --now factorio-videoserve.service
+#
+# This is a deployment template, not an update of an already installed unit.
+# A LAN bind alone does not authorize clients or configure firewall/ingress:
+# restrict access to trusted clients and verify the phone's route separately.
+# For the live HLS stream, separately set FBOT_STREAM_BIND to the LAN address
+# in the speedrun launch environment and permit its chosen port; this unit
+# configures recorded video only. Do not publish either HTTP endpoint publicly.
 #
 # Inspect status and logs:
-#   systemctl --user status videoserve.service
-#   journalctl --user -u videoserve.service -f
+#   systemctl --user status factorio-videoserve.service
+#   journalctl --user -u factorio-videoserve.service -f
 #
 # To keep the user service running while logged out:
 #   loginctl enable-linger "$USER"
@@ -29,13 +36,13 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/src/factorio-bot
+WorkingDirectory=%h/src/factorio-bot-videoserve
 Environment=PATH=%h/.nix-profile/bin:/run/current-system/sw/bin:/usr/bin:/bin
 Environment=PYTHONUNBUFFERED=1
 # Per-host explicit LAN bind config (e.g. FBOT_VIDEOSERVE_BIND=192.168.x.y).
 # Without it, live.videoserve safely binds to loopback 127.0.0.1.
 EnvironmentFile=-%h/.config/factorio-bot/videoserve.env
-ExecStart=/usr/bin/env python3 -m live.videoserve
+ExecStart=/usr/bin/env python3 -m live.videoserve --port 10250
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true

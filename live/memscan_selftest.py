@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from live.driver import GameSession  # noqa: E402
+from live.driver import GameSession, ensure_private_dir  # noqa: E402
 from live.memscan import PoseSensor, calibrate_speed, walk_to  # noqa: E402
 
 #: The selftest's scratch tree inside the checkout (git-ignored live/runs/);
@@ -29,7 +29,7 @@ DISPLAY = ":98"
 
 
 def main() -> None:
-    WORKDIR.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(WORKDIR)
     save = WORKDIR / "run1.zip"
     shutil.copy(SAVE_SRC, save)
 

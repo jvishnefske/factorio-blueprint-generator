@@ -5,6 +5,8 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import signal
+import socket
 import sys
 import threading
 from collections.abc import Iterator
@@ -521,3 +523,201 @@ def test_cli_bind_flag_overrides_env_for_deployed_service_compatibility(
         videoserve.main(["--root", str(tmp_path), "--bind", "192.168.1.50", "--port", "10250"]) == 0
     )
     assert seen == [(tmp_path, "192.168.1.50", 10250)]
+
+
+def test_non_dict_report_shapes_render_as_unreadable(tmp_path: Path) -> None:
+    videoserve._summary.cache_clear()
+
+    list_run = tmp_path / "run-2026-07-01-0100"
+    list_run.mkdir()
+    (list_run / "run.mp4").write_bytes(b"mp4")
+    (list_run / "report.json").write_text("[1, 2, 3]", encoding="utf-8")
+
+    bad_nested = tmp_path / "run-2026-07-02-0200"
+    bad_nested.mkdir()
+    (bad_nested / "run.mp4").write_bytes(b"mp4")
+    (bad_nested / "report.json").write_text('{"report": "not-a-dict"}', encoding="utf-8")
+
+    rendered = videoserve.index_html(tmp_path)
+    assert rendered.count("report unreadable") == 2
+
+
+def test_file_stream_handles_early_eof_without_hanging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = tmp_path / "run-2026-08-01-0100"
+    run_dir.mkdir()
+    mp4 = run_dir / "run.mp4"
+    payload = b"A" * 200
+    mp4.write_bytes(payload)
+
+    real_open = Path.open
+
+    class TruncatedFile:
+        def __init__(self, data: bytes) -> None:
+            self._data = data
+            self._returned = False
+
+        def seek(self, offset: int) -> int:
+            return offset
+
+        def read(self, n: int = -1) -> bytes:
+            if self._returned:
+                return b""
+            self._returned = True
+            return self._data[:n]
+
+        def __enter__(self) -> TruncatedFile:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+    def fake_open(self: Path, mode: str = "r", *args: object, **kwargs: object):
+        if self == mp4 and mode == "rb":
+            return TruncatedFile(payload)
+        return real_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(videoserve, "CHUNK_SIZE", 64)
+    monkeypatch.setattr(Path, "open", fake_open)
+
+    srv = videoserve.make_server(tmp_path, "127.0.0.1", 0)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    thread.start()
+    try:
+        port = srv.server_address[1]
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", "/run-2026-08-01-0100/run.mp4")
+            resp = conn.getresponse()
+            assert resp.status == 200
+            with pytest.raises(http.client.IncompleteRead) as exc:
+                resp.read()
+            assert exc.value.partial == b"A" * 64
+        finally:
+            conn.close()
+
+        # Server remains healthy after early EOF.
+        code, _, _ = request(port, "GET", "/")
+        assert code == 200
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=5)
+
+
+def test_client_disconnect_mid_stream_is_ignored_cleanly(
+    video_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(videoserve, "CHUNK_SIZE", 100)
+    base_cls = videoserve.make_handler(video_tree)
+    errors: list[BaseException] = []
+    disconnected = threading.Event()
+
+    class DroppingHandler(base_cls):
+        def _file(self, path: Path, ctype: str) -> None:
+            real_write = self.wfile.write
+            body_writes = 0
+
+            def flaky_write(data: bytes) -> int:
+                nonlocal body_writes
+                # Allow headers through; drop on second body chunk to mimic a seek abort.
+                if path.name == "run.mp4" and len(data) == 100:
+                    body_writes += 1
+                    if body_writes == 2:
+                        disconnected.set()
+                        raise BrokenPipeError("client seeked away")
+                return real_write(data)
+
+            self.wfile.write = flaky_write  # type: ignore[method-assign]
+            try:
+                super()._file(path, ctype)
+            except BaseException as exc:
+                errors.append(exc)
+                raise
+
+    srv = videoserve.ThreadingHTTPServer(("127.0.0.1", 0), DroppingHandler)
+    srv.daemon_threads = True
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    thread.start()
+    try:
+        port = srv.server_address[1]
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", "/run-2026-01-01-1000/run.mp4")
+            resp = conn.getresponse()
+            assert resp.status == 200
+            with pytest.raises(http.client.IncompleteRead):
+                resp.read()
+        finally:
+            conn.close()
+        assert disconnected.wait(timeout=2)
+        assert errors == []
+
+        # Server continues serving subsequent requests normally.
+        code, _, _ = request(port, "GET", "/")
+        assert code == 200
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=5)
+
+
+def test_serve_handles_requests_and_stops_cleanly_on_sigterm(
+    video_tree: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    real_make_server = videoserve.make_server
+    bound_port: list[int] = []
+    ready = threading.Event()
+    client_result: list[tuple[int, bytes]] = []
+    client_error: list[BaseException] = []
+
+    def capturing_make_server(root: Path | str, bind: str, port: int):
+        srv = real_make_server(root, bind, port)
+        bound_port.append(srv.server_address[1])
+        ready.set()
+        return srv
+
+    monkeypatch.setattr(videoserve, "make_server", capturing_make_server)
+
+    def client_and_stop() -> None:
+        try:
+            assert ready.wait(timeout=5)
+            code, _, body = request(bound_port[0], "GET", "/")
+            client_result.append((code, body))
+        except BaseException as exc:
+            client_error.append(exc)
+        finally:
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    orig_term = signal.getsignal(signal.SIGTERM)
+    orig_int = signal.getsignal(signal.SIGINT)
+    worker = threading.Thread(target=client_and_stop, daemon=True)
+    worker.start()
+    try:
+        rc = videoserve.serve(video_tree, "127.0.0.1", 0)
+    finally:
+        signal.signal(signal.SIGTERM, orig_term)
+        signal.signal(signal.SIGINT, orig_int)
+        worker.join(timeout=5)
+
+    assert client_error == []
+    assert rc == 0
+    assert len(client_result) == 1
+    assert client_result[0][0] == 200
+    assert b"run-2026-01-01-1000" in client_result[0][1]
+    assert f"http://127.0.0.1:{bound_port[0]}/" in capsys.readouterr().out
+
+
+def test_serve_returns_2_when_port_is_already_in_use(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(1)
+        busy_port = sock.getsockname()[1]
+        assert videoserve.serve(tmp_path, "127.0.0.1", busy_port) == 2
+        assert "cannot serve" in capsys.readouterr().err
+    finally:
+        sock.close()

@@ -32,7 +32,7 @@ jobs:
         run: uv run --no-sync ruff check .
       - name: Tests with coverage floor
         run: >-
-          uv run --no-sync pytest -m "not game and not slow" --cov --cov-fail-under=93 -q
+          uv run --no-sync pytest -m "not game and not slow" --cov --cov-fail-under=95 -q
           --cov-report=term --cov-report=xml:coverage.xml
       - name: Upload coverage report
         if: always()

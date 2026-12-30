@@ -9,11 +9,13 @@ entitles us to debug it (/proc/<pid>/mem reading) under Yama ptrace scope 1.
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import errno
 import os
 import secrets
 import stat
+import struct
 import subprocess
 import time
 from pathlib import Path
@@ -56,6 +58,24 @@ SCREENSHOT_EXTENSIONS = frozenset({".png"})
 #: Characters with special meaning in ImageMagick filename specs (coders, pipes, scenes, escapes).
 _IM_FORBIDDEN_NAME_CHARS = frozenset(":|@[]%")
 
+#: Linux POSIX ACL xattr constants (<uapi/linux/posix_acl_xattr.h>) for fail-closed ACL checks.
+_POSIX_ACL_XATTR_ACCESS = "system.posix_acl_access"
+_POSIX_ACL_XATTR_DEFAULT = "system.posix_acl_default"
+_UNSUPPORTED_ACL_XATTRS = ("system.nfs4_acl", "system.richacl")
+_POSIX_ACL_VERSION = 0x0002
+_ACL_USER_OBJ = 0x01
+_ACL_USER = 0x02
+_ACL_GROUP_OBJ = 0x04
+_ACL_GROUP = 0x08
+_ACL_MASK = 0x10
+_ACL_OTHER = 0x20
+_ACL_VALID_TAGS = frozenset(
+    {_ACL_USER_OBJ, _ACL_USER, _ACL_GROUP_OBJ, _ACL_GROUP, _ACL_MASK, _ACL_OTHER}
+)
+_ACL_WRITE = 0x02
+_ACL_ALL_PERMS = 0x07
+_MAX_ANCESTOR_SYMLINKS = 40
+
 #: Upper-bound fallback for Xvfb readiness (replaces the old fixed 1.5 s sleep).
 XVFB_READY_TIMEOUT_S = 1.5
 
@@ -66,7 +86,7 @@ def _x_listening(display: str) -> bool:
     return number is not None and number in displays_in_use()
 
 
-__all__ = ["FACTORIO", "FACTORIO_DATA", "GameSession", "tool"]
+__all__ = ["FACTORIO", "FACTORIO_DATA", "GameSession", "ensure_private_dir", "tool"]
 
 
 # -- GUI state from pixels ------------------------------------------------------
@@ -205,7 +225,7 @@ class GameSession:
     # -- lifecycle ---------------------------------------------------------
 
     def write_config(self) -> Path:
-        self.workdir.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(self.workdir)
         cfg = self.workdir / "config.ini"
         cfg.write_text(
             "[path]\n"
@@ -237,7 +257,7 @@ class GameSession:
         cfg = self.write_config()
         xvfb_cmd = [tool("Xvfb"), self.display, "-screen", "0", f"{self.size[0]}x{self.size[1]}x24"]
         if self.fbdir:
-            self.fbdir.mkdir(parents=True, exist_ok=True)
+            ensure_private_dir(self.fbdir)
             xvfb_cmd += ["-fbdir", str(self.fbdir)]
         # A server already listening there is not ours: never mistake it for ready.
         preexisting_server = _x_listening(self.display)
@@ -563,17 +583,72 @@ class GameSession:
     def _screenshot_root_pairs(self) -> tuple[tuple[Path, Path], ...]:
         """``(raw_root, resolved_root)`` directories this session may write screenshots into.
 
-        Trust model: ancestors above the session root (e.g. OS-managed symlinks
-        like ``/tmp`` or ``/var/run``) are resolved once via ``realpath`` and
-        trusted as the root anchor. Everything beneath that root is traversed
-        strictly descriptor-relative with ``O_DIRECTORY | O_NOFOLLOW``, so
-        neither pre-existing symlinks nor concurrent symlink swaps inside the
-        session tree can redirect writes outside the root.
+        Trust model and explicitly enforced boundary:
+            To eliminate cross-UID rename-after-open and symlink-swap races without
+            relying on racy path rechecks (e.g. ``/proc/self/fd`` readlink or
+            path-vs-fd ``stat`` comparisons), every screenshot write enforces an
+            inductive descriptor-based trust boundary walked top-down from ``/``
+            using ``O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC``:
+
+            1. **Parent ancestors** (every directory strictly above the matched
+               session root, from ``/`` down to ``matched_root.parent``):
+               - Must be owned by ``root`` (UID 0) or our effective UID (``euid``).
+               - Must not grant group or other write (``mode & 0o022 == 0``),
+                 EXCEPT when the sticky bit (``S_ISVTX``, e.g. ``/tmp`` ``0o1777``)
+                 is set on a ``root``/``euid``-owned ancestor AND the traversed
+                 child is also verified to be owned by ``0`` or ``euid`` (POSIX
+                 sticky semantics then block unprivileged other-UID rename/unlink).
+               - Must have no write-granting POSIX access ACL (on non-sticky
+                 ancestors), no non-POSIX ACL (``system.nfs4_acl``,
+                 ``system.richacl``, or any unknown ``*acl*`` xattr), and
+                 inspectable xattrs (fail closed on any xattr error or missing
+                 OS primitives).
+               - Trusted symlink ancestors strictly along ``raw_root`` (e.g.
+                 ``/var/run -> /run``) are followed only when both the symlink's
+                 parent directory and resolved target satisfy the ancestor trust
+                 boundary and the symlink itself is owned by ``0`` or ``euid``.
+                 Post-capture traversal walks the canonical root with strict
+                 ``O_NOFOLLOW`` on every component (no symlinks permitted).
+            2. **Session directories** (``matched_root`` and every intermediate
+               subdirectory down to the target parent):
+               - Traversed strictly with ``O_DIRECTORY | O_NOFOLLOW`` (zero
+                 symlinks permitted).
+               - Must be owned by ``euid`` (not even UID 0 when running non-root).
+               - Must disable group and other write (``mode & 0o022 == 0``);
+                 sticky bit does NOT exempt writable session directories because
+                 other users could still plant entries or race new filenames.
+               - Because group membership (``st_gid``) cannot be proved single-user
+                 across NSS/LDAP/supplementary groups, non-sticky group-writable
+                 directories (e.g. ``0o775`` under UPG ``umask 0002``) intentionally
+                 fail closed.
+               - Must have no write-granting POSIX access OR default ACL
+                 (including latent entries masked by ``ACL_MASK``) and no
+                 non-POSIX/unknown ACLs.
+            3. **No stale dirfd across capture**:
+               - Pre-capture opens and closes the trusted directory chain before
+                 spawning ImageMagick; post-capture traverses fresh from ``/``
+                 so a rename during capture cannot redirect writes via a stale fd.
+            4. **Explicit assumptions and residual limitations**:
+               - **Same-UID actors** (other processes/threads sharing ``euid``)
+                 are inside the POSIX discretionary UID trust boundary and can
+                 still rename ``euid``-owned directories in the window between
+                 ``openat`` and ``os.replace`` (or tamper with files directly);
+                 isolating untrusted same-UID code requires separate UIDs, mount
+                 namespaces, or containers.
+               - **Privileged actors** (UID 0 / ``CAP_DAC_OVERRIDE`` /
+                 ``CAP_FOWNER`` / ``CAP_SYS_ADMIN``) are part of the OS TCB and
+                 can bypass DAC/sticky checks or alter mounts.
+               - **Filesystem semantics**: assumes the underlying filesystem
+                 honors POSIX ownership, sticky-bit, and xattr ACL semantics
+                 (filesystems where xattr/ACL inspection is unsupported or fails
+                 are rejected fail-closed).
 
         Always permits ``self.workdir``. When ``self.fbdir`` sits beside
         ``self.workdir`` under the same run directory (e.g. ``<run>/game`` and
         ``<run>/fb``), also permits that shared run directory so callers can
-        write ``<run>/final.png``.
+        write ``<run>/final.png`` (subject to the same session-directory trust
+        checks, so a shared sticky parent like ``/tmp`` is rejected for direct
+        writes while still permitted as an ancestor of ``<run>/game``).
         """
         work_raw = Path(os.path.normpath(os.path.abspath(os.fspath(self.workdir))))
         work_root = Path(os.path.realpath(os.fspath(self.workdir)))
@@ -591,7 +666,9 @@ class GameSession:
         """Resolved directories this session may write screenshots into."""
         return tuple(resolved for _, resolved in self._screenshot_root_pairs())
 
-    def _validate_screenshot_path(self, path: Path | str) -> tuple[Path, tuple[str, ...], Path]:
+    def _validate_screenshot_path(
+        self, path: Path | str
+    ) -> tuple[Path, Path, tuple[str, ...], Path]:
         raw = os.fspath(path)
         if not isinstance(raw, str) or not raw or not raw.strip():
             raise ValueError("screenshot path must be a non-empty string or Path")
@@ -615,8 +692,10 @@ class GameSession:
         raw_root, matched_root = matched
         raw_abs = Path(os.path.normpath(os.path.abspath(raw)))
         if str(raw_abs).startswith(str(raw_root) + os.sep):
+            open_root = raw_root
             rel_parts = raw_abs.relative_to(raw_root).parts
         elif str(raw_abs).startswith(str(matched_root) + os.sep):
+            open_root = matched_root
             rel_parts = raw_abs.relative_to(matched_root).parts
         else:
             raise ValueError(f"screenshot path {raw!r} traverses a symlink outside {matched_root}")
@@ -629,20 +708,337 @@ class GameSession:
             raise ValueError(
                 f"unsupported screenshot extension {Path(name).suffix!r} (expected .png)"
             )
-        return matched_root, rel_parts, matched_root.joinpath(*rel_parts)
+        return open_root, matched_root, rel_parts, matched_root.joinpath(*rel_parts)
 
     @staticmethod
-    def _open_dir_nofollow(root_fd: int, dir_parts: tuple[str, ...]) -> int:
-        """Walk ``dir_parts`` relative to ``root_fd`` without following symlinks."""
-        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
-        if hasattr(os, "O_NOFOLLOW"):
-            flags |= os.O_NOFOLLOW
+    def _require_trust_primitives() -> int:
+        """Return effective UID or fail closed if OS trust-boundary primitives are unavailable."""
+        if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+            raise PermissionError(
+                "cannot enforce screenshot trust boundary: O_NOFOLLOW/O_DIRECTORY unavailable"
+            )
+        if (
+            not hasattr(os, "geteuid")
+            or not hasattr(os, "listxattr")
+            or not hasattr(os, "getxattr")
+        ):
+            raise PermissionError(
+                "cannot enforce screenshot trust boundary: UID/xattr inspection unavailable"
+            )
+        return os.geteuid()
+
+    @staticmethod
+    def _verify_posix_acl_bytes(
+        data: bytes,
+        allowed_uids: frozenset[int],
+        *,
+        allow_sticky_write: bool,
+        label: str,
+        attr: str,
+    ) -> None:
+        """Parse Linux POSIX ACL xattr bytes and fail closed on any unsafe/unknown entry."""
+        if len(data) < 4 or (len(data) - 4) % 8 != 0:
+            raise PermissionError(f"malformed POSIX ACL {attr!r} on {label}")
+        (version,) = struct.unpack_from("<I", data, 0)
+        if version != _POSIX_ACL_VERSION:
+            raise PermissionError(f"unsupported POSIX ACL version {version} in {attr!r} on {label}")
+        entry_count = (len(data) - 4) // 8
+        if entry_count < 3:
+            raise PermissionError(f"incomplete POSIX ACL {attr!r} on {label}")
+
+        tags_seen: set[int] = set()
+        entries: list[tuple[int, int, int]] = []
+        for offset in range(4, len(data), 8):
+            tag, perm, entry_id = struct.unpack_from("<HHI", data, offset)
+            if tag not in _ACL_VALID_TAGS or (perm & ~_ACL_ALL_PERMS):
+                raise PermissionError(
+                    f"unrecognized POSIX ACL entry (tag={tag:#x}, perm={perm:#x}) "
+                    f"in {attr!r} on {label}"
+                )
+            tags_seen.add(tag)
+            entries.append((tag, perm, entry_id))
+
+        if not ({_ACL_USER_OBJ, _ACL_GROUP_OBJ, _ACL_OTHER} <= tags_seen):
+            raise PermissionError(f"missing required POSIX ACL base entries in {attr!r} on {label}")
+        if ({_ACL_USER, _ACL_GROUP} & tags_seen) and _ACL_MASK not in tags_seen:
+            raise PermissionError(f"extended POSIX ACL missing mask entry in {attr!r} on {label}")
+
+        if allow_sticky_write:
+            # On a root/euid-owned sticky ancestor (e.g. /tmp), Linux check_sticky()
+            # enforces owner-only rename/unlink regardless of POSIX ACL write bits;
+            # well-formedness above ensures no unrecognized ACL extension is present.
+            return
+
+        for tag, perm, entry_id in entries:
+            if tag in (_ACL_USER_OBJ, _ACL_MASK):
+                continue
+            if tag == _ACL_USER:
+                if entry_id not in allowed_uids and (perm & _ACL_WRITE):
+                    raise PermissionError(
+                        f"untrusted POSIX ACL {attr!r} on {label}: grants write to uid {entry_id}"
+                    )
+            elif tag in (_ACL_GROUP_OBJ, _ACL_GROUP, _ACL_OTHER) and (perm & _ACL_WRITE):
+                raise PermissionError(
+                    f"untrusted POSIX ACL {attr!r} on {label}: grants group/other write"
+                )
+
+    @classmethod
+    def _verify_dir_acls_fd(
+        cls,
+        fd: int,
+        allowed_uids: frozenset[int],
+        *,
+        is_session_dir: bool,
+        allow_sticky_write: bool,
+        label: str,
+    ) -> None:
+        """Fail-closed ACL inspection on an open directory file descriptor."""
+        try:
+            xattrs = os.listxattr(fd)
+        except OSError as exc:
+            raise PermissionError(
+                f"cannot inspect extended attributes/ACLs on {label}: {exc}"
+            ) from exc
+
+        known_posix = {_POSIX_ACL_XATTR_ACCESS, _POSIX_ACL_XATTR_DEFAULT}
+        for attr in xattrs:
+            if attr not in known_posix and "acl" in attr.lower():
+                raise PermissionError(f"unsupported ACL extended attribute {attr!r} on {label}")
+
+        no_attr_errnos = {errno.ENODATA}
+        if hasattr(errno, "ENOATTR"):
+            no_attr_errnos.add(errno.ENOATTR)
+        unsupported_errnos = no_attr_errnos | {errno.EOPNOTSUPP}
+        if hasattr(errno, "ENOTSUP"):
+            unsupported_errnos.add(errno.ENOTSUP)
+
+        # Explicitly probe non-POSIX ACL xattrs (e.g. NFSv4 may omit them from listxattr).
+        for attr in _UNSUPPORTED_ACL_XATTRS:
+            try:
+                os.getxattr(fd, attr)
+            except OSError as exc:
+                if exc.errno in unsupported_errnos:
+                    continue
+                raise PermissionError(
+                    f"cannot verify absence of {attr!r} on {label}: {exc}"
+                ) from exc
+            raise PermissionError(f"unsupported ACL attribute {attr!r} present on {label}")
+
+        posix_attrs = (
+            (_POSIX_ACL_XATTR_ACCESS, _POSIX_ACL_XATTR_DEFAULT)
+            if is_session_dir
+            else (_POSIX_ACL_XATTR_ACCESS,)
+        )
+        for attr in posix_attrs:
+            try:
+                acl_bytes = os.getxattr(fd, attr)
+            except OSError as exc:
+                if exc.errno in no_attr_errnos:
+                    continue
+                raise PermissionError(
+                    f"cannot inspect POSIX ACL {attr!r} on {label}: {exc}"
+                ) from exc
+            cls._verify_posix_acl_bytes(
+                acl_bytes,
+                allowed_uids,
+                allow_sticky_write=(allow_sticky_write and attr == _POSIX_ACL_XATTR_ACCESS),
+                label=label,
+                attr=attr,
+            )
+
+    @classmethod
+    def _verify_trusted_dir_fd(
+        cls,
+        fd: int,
+        euid: int,
+        *,
+        is_session_dir: bool,
+        label: str,
+    ) -> None:
+        """Enforce ownership, mode/sticky-bit, and ACL trust boundary on an open directory fd."""
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"screenshot path component is not a directory: {label}")
+
+        allowed_uids = frozenset({euid}) if is_session_dir else frozenset({0, euid})
+        if st.st_uid not in allowed_uids:
+            expected = f"uid {euid}" if is_session_dir else f"uid 0 or {euid}"
+            raise PermissionError(
+                f"untrusted directory owner on {label}: uid={st.st_uid} (expected {expected})"
+            )
+
+        mode = stat.S_IMODE(st.st_mode)
+        is_sticky = bool(mode & stat.S_ISVTX)
+        has_group_or_other_write = bool(mode & (stat.S_IWGRP | stat.S_IWOTH))
+
+        if is_session_dir:
+            if has_group_or_other_write:
+                raise PermissionError(
+                    f"untrusted session directory mode {oct(mode)} on {label} "
+                    f"(gid={st.st_gid}; group/other write must be disabled)"
+                )
+            allow_sticky_write = False
+        else:
+            if has_group_or_other_write and not is_sticky:
+                raise PermissionError(
+                    f"untrusted ancestor directory mode {oct(mode)} on {label} "
+                    f"(gid={st.st_gid}; non-sticky group/other write permits rename-after-open)"
+                )
+            allow_sticky_write = is_sticky
+
+        cls._verify_dir_acls_fd(
+            fd,
+            frozenset({0, euid}),
+            is_session_dir=is_session_dir,
+            allow_sticky_write=allow_sticky_write,
+            label=label,
+        )
+
+    @classmethod
+    def _open_trusted_root(
+        cls,
+        root_path: Path,
+        *,
+        allow_symlinks: bool,
+        create: bool = False,
+    ) -> tuple[int, Path]:
+        """Walk ``root_path`` from ``/`` enforcing the ancestor and root trust boundary on fds.
+
+        When ``create`` is True, missing components are created relative to the verified parent
+        descriptor with mode ``0o700`` (immune to permissive umasks such as ``0002``). Preexisting
+        directories are never ``chmod``ded and fail closed if unsafe; symlinks are never followed
+        as the final target directory or after a creation race.
+        """
+        euid = cls._require_trust_primitives()
+        if not root_path.is_absolute():
+            raise ValueError(f"screenshot root must be absolute: {root_path}")
+        if root_path == Path("/"):
+            raise ValueError("screenshot root cannot be '/'")
+
+        dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
+        slash_fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        stack: list[tuple[str, int]] = [("/", slash_fd)]
+        remaining = collections.deque(p for p in root_path.parts[1:] if p and p != ".")
+        symlinks_followed = 0
+        try:
+            cls._verify_trusted_dir_fd(slash_fd, euid, is_session_dir=False, label="/")
+            while remaining:
+                part = remaining.popleft()
+                if part == ".":
+                    continue
+                if part == "..":
+                    if len(stack) > 1:
+                        _, popped_fd = stack.pop()
+                        os.close(popped_fd)
+                    continue
+                cur_fd = stack[-1][1]
+                cur_label = "/" + "/".join(name for name, _ in stack[1:] + [(part, -1)])
+                created_or_raced = False
+                try:
+                    next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+                except OSError as exc:
+                    if exc.errno == errno.ENOENT and create:
+                        # Concurrent creator may race between open and mkdir:
+                        # never chmod a raced entry; reopen with O_NOFOLLOW
+                        # and enforce strict session-directory verification.
+                        with contextlib.suppress(FileExistsError):
+                            os.mkdir(part, 0o700, dir_fd=cur_fd)
+                        try:
+                            next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+                        except OSError as open_exc:
+                            if open_exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                                try:
+                                    lst = os.lstat(part, dir_fd=cur_fd)
+                                except OSError:
+                                    raise ValueError(
+                                        f"screenshot path component is not a directory: {part!r}"
+                                    ) from None
+                                if stat.S_ISLNK(lst.st_mode):
+                                    raise ValueError(
+                                        f"screenshot path traverses a symlink: {part!r}"
+                                    ) from None
+                                raise ValueError(
+                                    f"screenshot path component is not a directory: {part!r}"
+                                ) from None
+                            raise
+                        created_or_raced = True
+                    elif exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                        try:
+                            lst = os.lstat(part, dir_fd=cur_fd)
+                        except OSError:
+                            raise ValueError(
+                                f"screenshot path component is not a directory: {part!r}"
+                            ) from None
+                        if stat.S_ISLNK(lst.st_mode):
+                            if not allow_symlinks or (create and not remaining):
+                                raise ValueError(
+                                    f"screenshot path traverses a symlink: {part!r}"
+                                ) from None
+                            if lst.st_uid not in (0, euid):
+                                raise PermissionError(
+                                    f"untrusted symlink ancestor {cur_label}: "
+                                    f"uid={lst.st_uid} (expected 0 or {euid})"
+                                ) from None
+                            symlinks_followed += 1
+                            if symlinks_followed > _MAX_ANCESTOR_SYMLINKS:
+                                raise ValueError(
+                                    f"too many levels of symbolic links resolving {root_path}"
+                                ) from None
+                            link_target = os.readlink(part, dir_fd=cur_fd)
+                            if link_target.startswith("/"):
+                                while len(stack) > 1:
+                                    _, popped_fd = stack.pop()
+                                    os.close(popped_fd)
+                            target_parts = [p for p in link_target.split("/") if p and p != "."]
+                            remaining.extendleft(reversed(target_parts))
+                            continue
+                        raise ValueError(
+                            f"screenshot path component is not a directory: {part!r}"
+                        ) from None
+                    elif exc.errno == errno.ENOENT:
+                        raise FileNotFoundError(
+                            f"screenshot directory does not exist: {part!r}"
+                        ) from None
+                    else:
+                        raise
+
+                stack.append((part, next_fd))
+                if remaining:
+                    cls._verify_trusted_dir_fd(
+                        next_fd,
+                        euid,
+                        is_session_dir=created_or_raced,
+                        label=cur_label,
+                    )
+
+            if len(stack) <= 1:
+                raise ValueError(f"screenshot root cannot be '/': {root_path}")
+            canonical = Path("/", *(name for name, _ in stack[1:]))
+            cls._verify_trusted_dir_fd(
+                stack[-1][1], euid, is_session_dir=True, label=str(canonical)
+            )
+            _, root_fd = stack.pop()
+            return root_fd, canonical
+        finally:
+            while stack:
+                _, fd_to_close = stack.pop()
+                os.close(fd_to_close)
+
+    @classmethod
+    def _open_trusted_subdirs(
+        cls, root_fd: int, dir_parts: tuple[str, ...], root_path: Path
+    ) -> int:
+        """Walk ``dir_parts`` beneath ``root_fd`` with ``O_NOFOLLOW``, verifying each dir fd."""
+        euid = cls._require_trust_primitives()
         if not dir_parts:
-            return os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=root_fd)
+            return os.dup(root_fd)
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
         cur_fd = root_fd
+        cur_path = root_path
         owned = False
         try:
             for part in dir_parts:
+                cur_path = cur_path / part
                 try:
                     next_fd = os.open(part, flags, dir_fd=cur_fd)
                 except OSError as exc:
@@ -670,6 +1066,7 @@ class GameSession:
                     os.close(cur_fd)
                 cur_fd = next_fd
                 owned = True
+                cls._verify_trusted_dir_fd(cur_fd, euid, is_session_dir=True, label=str(cur_path))
             result = cur_fd
             owned = False
             return result
@@ -677,9 +1074,10 @@ class GameSession:
             if owned:
                 os.close(cur_fd)
 
-    @staticmethod
-    def _check_target_entry(parent_fd: int, name: str, target: Path) -> None:
-        """Reject symlinks, directories, or non-regular files at ``name`` in ``parent_fd``."""
+    @classmethod
+    def _check_target_entry(cls, parent_fd: int, name: str, target: Path) -> None:
+        """Reject symlinks, directories, non-regular files, or foreign-owned targets."""
+        euid = cls._require_trust_primitives()
         try:
             st = os.lstat(name, dir_fd=parent_fd)
         except FileNotFoundError:
@@ -690,14 +1088,17 @@ class GameSession:
             raise ValueError(f"screenshot path is a directory: {target}")
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"screenshot path is not a regular file: {target}")
+        if st.st_uid != euid:
+            raise PermissionError(
+                f"screenshot target is not owned by uid {euid} (uid={st.st_uid}): {target}"
+            )
 
     @classmethod
     def _write_atomic_dirfd(cls, parent_fd: int, name: str, data: bytes, target: Path) -> None:
         """Write ``data`` to a temp file in ``parent_fd`` and atomically replace ``name``."""
+        cls._require_trust_primitives()
         cls._check_target_entry(parent_fd, name, target)
-        tmp_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
-        if hasattr(os, "O_NOFOLLOW"):
-            tmp_flags |= os.O_NOFOLLOW
+        tmp_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW
         tmp_name = ""
         fd = -1
         for _ in range(8):
@@ -728,38 +1129,50 @@ class GameSession:
                     os.unlink(tmp_name, dir_fd=parent_fd)
 
     def _capture_screenshot(self, path: Path | str) -> tuple[Path, bytes]:
-        matched_root, rel_parts, target = self._validate_screenshot_path(path)
+        open_root, matched_root, rel_parts, target = self._validate_screenshot_path(path)
         dir_parts, name = rel_parts[:-1], rel_parts[-1]
-        root_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
-        if hasattr(os, "O_NOFOLLOW"):
-            root_flags |= os.O_NOFOLLOW
-        root_fd = os.open(matched_root, root_flags)
+
+        # Pre-capture: walk from '/' enforcing the full ancestor + session-dir
+        # trust boundary on every open fd and fail fast before spawning ImageMagick.
+        pre_root_fd, canonical_root = self._open_trusted_root(
+            open_root, allow_symlinks=(open_root != matched_root)
+        )
         try:
-            # Pre-capture check: fail fast before spawning ImageMagick.
-            pre_parent_fd = self._open_dir_nofollow(root_fd, dir_parts)
+            if canonical_root != matched_root:
+                raise ValueError(
+                    f"screenshot root {open_root} resolved to {canonical_root}, "
+                    f"expected {matched_root}"
+                )
+            pre_parent_fd = self._open_trusted_subdirs(pre_root_fd, dir_parts, canonical_root)
             try:
                 self._check_target_entry(pre_parent_fd, name, target)
             finally:
                 os.close(pre_parent_fd)
+        finally:
+            os.close(pre_root_fd)
 
-            # Capture to stdout with `png:-` so no path ever enters ImageMagick's
-            # argv (`import` does not support POSIX `--` end-of-options).
-            res = subprocess.run(
-                [tool("import"), "-window", "root", "png:-"],
-                env=self._env(),
-                check=True,
-                capture_output=True,
-            )
+        # Capture to stdout with `png:-` so no path ever enters ImageMagick's
+        # argv (`import` does not support POSIX `--` end-of-options).
+        res = subprocess.run(
+            [tool("import"), "-window", "root", "png:-"],
+            env=self._env(),
+            check=True,
+            capture_output=True,
+        )
 
-            # Post-capture re-traversal from root_fd with O_NOFOLLOW catches any
-            # intermediate directory or target symlink swapped during capture.
-            post_parent_fd = self._open_dir_nofollow(root_fd, dir_parts)
+        # Post-capture: re-traverse fresh from '/' using strict O_NOFOLLOW on
+        # every component of canonical_root and dir_parts, re-enforcing the full
+        # trust boundary on every open fd. Not holding a pre-capture dirfd across
+        # capture prevents a rename during capture from redirecting via stale fd.
+        post_root_fd, post_canonical = self._open_trusted_root(canonical_root, allow_symlinks=False)
+        try:
+            post_parent_fd = self._open_trusted_subdirs(post_root_fd, dir_parts, post_canonical)
             try:
                 self._write_atomic_dirfd(post_parent_fd, name, res.stdout, target)
             finally:
                 os.close(post_parent_fd)
         finally:
-            os.close(root_fd)
+            os.close(post_root_fd)
         return target, res.stdout
 
     def screenshot(self, path: Path | str) -> Path:
@@ -770,3 +1183,21 @@ class GameSession:
     def pid(self) -> int:
         assert self.game
         return self.game.pid
+
+
+def ensure_private_dir(path: Path | str) -> Path:
+    """Create ``path`` (and missing parents) as ``0o700`` under the screenshot trust boundary.
+
+    Uses top-down ``dir_fd`` traversal with ``O_NOFOLLOW`` and ``os.mkdir(..., 0o700, dir_fd=...)``
+    so permissive process umasks (e.g. ``0002``) never produce group/world-writable directories.
+    Preexisting directories are never ``chmod``ded and fail closed if unsafe.
+    """
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw or not raw.strip():
+        raise ValueError("directory path must be a non-empty string or Path")
+    if "\x00" in raw:
+        raise ValueError(f"directory path contains NUL byte: {raw!r}")
+    abs_path = Path(os.path.normpath(os.path.abspath(raw)))
+    dir_fd, canonical = GameSession._open_trusted_root(abs_path, allow_symlinks=True, create=True)
+    os.close(dir_fd)
+    return canonical

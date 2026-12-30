@@ -212,7 +212,7 @@ def cmd_sim(args) -> int:
 def cmd_live(args) -> int:
     """Execute the mission against a real game on a private X display."""
     from live.actions import AutosaveResearch, LiveBackend
-    from live.driver import GameSession
+    from live.driver import GameSession, ensure_private_dir
     from live.fastinput import XInput
     from live.lab import create_save
     from live.oracle import assert_pristine
@@ -223,7 +223,7 @@ def cmd_live(args) -> int:
     workdir = run_dir(args.workdir)
     if workdir.exists() and args.fresh:
         shutil.rmtree(workdir)
-    workdir.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(workdir)
     save = save_file(args.save) if args.save else create_save(workdir)
     live_save = workdir / "game-save.zip"
     if not live_save.exists():
@@ -583,6 +583,7 @@ def seed_from_checkpoint(args, workdir: Path, fast, say) -> dict:
 
 def cmd_run(args) -> int:
     """The default command: a supervised run from a fresh map towards a launch."""
+    from live.driver import ensure_private_dir
     from live.lab import create_save
     from live.oracle import assert_pristine, dump_map
     from live.rig import LiveRig
@@ -591,7 +592,7 @@ def cmd_run(args) -> int:
     workdir = run_dir(args.workdir)
     if workdir.exists() and args.fresh:
         shutil.rmtree(workdir)
-    workdir.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(workdir)
     say = Tee(workdir / "run.log")
     report_path = Path(args.report) if args.report else workdir / "report.json"
     say(f"[speedrun] run directory {workdir}")

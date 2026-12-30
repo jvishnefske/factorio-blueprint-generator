@@ -204,7 +204,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     out = confined(args.out, SCRATCH_ROOT)
-    out.mkdir(parents=True, exist_ok=True)
+    if args.mode == "x11":
+        from live.driver import ensure_private_dir
+
+        ensure_private_dir(out)
+    else:
+        out.mkdir(parents=True, exist_ok=True)
     (out / "logs").mkdir(exist_ok=True)
     stop_file = confined(args.stop_file, SCRATCH_ROOT) if args.stop_file else out / "STOP"
     steps = parse_steps(args.steps)
@@ -316,6 +321,10 @@ def prepare_mode(
     from live.netserver import PristineServer, ensure_template
 
     root = out / "games"
+    if args.mode == "x11":
+        from live.driver import ensure_private_dir
+
+        ensure_private_dir(root)
     template = ensure_template(root)
     if args.mode == "headless":
         return lambda name, i: modes.argv_headless(

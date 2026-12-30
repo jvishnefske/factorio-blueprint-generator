@@ -27,7 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parent.parent))
-from driver import GameSession  # noqa: E402
+from driver import GameSession, ensure_private_dir  # noqa: E402
 from memscan import PoseSensor  # noqa: E402
 from oracle import assert_pristine, dump_map  # noqa: E402
 from pilot import Pilot, nearest  # noqa: E402
@@ -54,9 +54,9 @@ def log(msg: str) -> None:
 def run(display: str, vnc_port: int | None, workdir: Path, record: Path | None = None) -> int:
     if workdir.exists():
         shutil.rmtree(workdir)
-    workdir.mkdir(parents=True)
+    ensure_private_dir(workdir)
     saves = workdir / "saves"
-    saves.mkdir()
+    ensure_private_dir(saves)
     shutil.copy(SAVE_SRC, saves / "run1.zip")
 
     session = GameSession(workdir, save=saves / "run1.zip", display=display)

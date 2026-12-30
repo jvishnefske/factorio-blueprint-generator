@@ -2,9 +2,53 @@
 
 from __future__ import annotations
 
+import json
+import os
+from types import SimpleNamespace
+
 import pytest
 
 from live import bench_fast as bf
+
+
+def test_main_creates_private_bench_before_save_under_permissive_umask(tmp_path, monkeypatch):
+    from live import lab, rig
+
+    monkeypatch.chdir(tmp_path)
+    bench = tmp_path / "private" / "bench"
+    calls = []
+
+    def create_save(path):
+        assert path == bench
+        assert path.stat().st_mode & 0o777 == 0o700
+        assert path.parent.stat().st_mode & 0o777 == 0o700
+        save = path / "source.zip"
+        save.write_bytes(b"save")
+        return save
+
+    class FakeRig:
+        def __init__(self, path, **kwargs):
+            assert path == bench
+            self.pose = SimpleNamespace(read=lambda: (1, 2))
+
+        def boot(self, save):
+            assert save.read_bytes() == b"save"
+            calls.append("boot")
+
+        def close(self):
+            calls.append("close")
+
+    monkeypatch.setattr(lab, "create_save", create_save)
+    monkeypatch.setattr(rig, "LiveRig", FakeRig)
+    monkeypatch.setattr(bf, "bench_speed", lambda *args, **kwargs: {"speed": 2})
+    monkeypatch.setattr(bf, "force_speed", lambda *args, **kwargs: None)
+    previous = os.umask(0)
+    try:
+        assert bf.main([str(bench), "--speeds", "2"]) == 0
+    finally:
+        os.umask(previous)
+    assert json.loads((bench / "bench-fast.json").read_text()) == [{"speed": 2}]
+    assert calls == ["boot", "close"]
 
 
 def test_stats_are_over_absolute_values():
