@@ -481,6 +481,24 @@ def test_craft_reports_an_empty_search_instead_of_clicking():
     assert ("click", *actions.FIRST_RECIPE_SLOT, 1) not in session.calls
 
 
+def test_craft_sees_a_thin_dark_icon_slot_filled_misses():
+    """m5-0818-craft (run-20261231-142220): the small electric pole was the
+    search's first result, but slot_filled's four probes all fell on the dark
+    slot background, and four recoveries reported "no result"."""
+
+    class ThinIcon(FakeSession):
+        def slot_filled(self, x, y):
+            self.calls.append(("slot_filled", x, y))
+            return False
+
+    state = crafting_state("small-electric-pole", per_read=2)
+    live, session, _ = backend(session=ThinIcon(), state=state)
+    detail = live.do_craft(step("craft", item="small-electric-pole", count=4, timeout=60.0))
+    assert ("icon_in_slot", *actions.FIRST_RECIPE_SLOT) in session.calls
+    assert session.calls.count(("click", *actions.FIRST_RECIPE_SLOT, 1)) == 2
+    assert "crafted 4x small-electric-pole (2 crafts)" in detail
+
+
 def test_place_holds_the_item_rotates_and_clicks_the_cursor_tile():
     state = FakeState(inventory={"stone-furnace": 2}, pose=(10.0, 10.0))
     live, session, _ = backend(state=state)
@@ -1623,6 +1641,40 @@ def test_clear_hand_says_so_when_the_stack_will_not_go_back():
     with pytest.raises(BackendError, match="could not put coal back"):
         live.clear_hand()
     assert session.calls.count(("key", "q")) == 3
+
+
+class ConsoleOpen(FakeSession):
+    """The console's input line has the keyboard (run-20261214-181058,
+    m5-0456): keys are typed into it as text and do nothing in the game,
+    memory still reads the world view, and Escape closes it without
+    touching the cursor."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.console = True
+        self.typed = ""
+
+    def key(self, keysym):
+        if not self.console:
+            return super().key(keysym)
+        self.calls.append(("key", keysym))
+        if keysym == "Escape":
+            self.console = False
+        else:
+            self.typed += keysym
+
+
+def test_clear_hand_takes_the_keys_back_from_an_open_console():
+    state = FakeState(inventory={"stone-furnace": 0})
+    state.cursor = ("stone-furnace", 5)
+    session = ConsoleOpen()
+    live, session, _ = backend(session=session, state=state)
+    live.clear_hand()
+    assert session.typed == "q"  # the first Q went into the console ...
+    assert session.calls.count(("key", "Escape")) == 1  # ... Escape closed it ...
+    assert state.cursor is None and state.inventory["stone-furnace"] == 5  # ... the next Q worked
+    # Escape did not clear the hand itself: Q did, once the console let go.
+    assert session.calls[-1] == ("key", "q")
 
 
 def test_clickable_excludes_the_quickbar_and_the_minimap():

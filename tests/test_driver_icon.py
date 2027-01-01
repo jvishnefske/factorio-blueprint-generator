@@ -114,3 +114,43 @@ def test_icon_in_slot_samples_the_grid_around_the_slot():
     shot = _Shot(DRILL)
     assert driver.GameSession.icon_in_slot(shot, 505, 315)
     assert shot.asked[0] == (497, 307) and shot.asked[-1] == (513, 323)
+
+
+# m5-0818-craft, run-20261231-142220 (frame at 0:57:37 of run.mp4): "small
+# electric pole" searched, the pole is the first result at (668, 272) with
+# its count "18", the pointer parked elsewhere. ICON_GRID around the slot:
+POLE = [
+    (46, 46, 46),
+    (63, 43, 0),
+    (38, 38, 38),
+    (39, 39, 39),
+    (45, 45, 45),
+    (46, 46, 46),
+    (87, 60, 15),
+    (35, 42, 37),
+    (44, 46, 46),
+    (47, 47, 47),
+    (44, 46, 46),
+    (105, 70, 5),
+    (36, 41, 47),
+    (59, 56, 30),
+    (71, 67, 57),
+    (44, 46, 46),
+    (59, 43, 41),
+    (35, 48, 47),
+    (255, 245, 240),
+    (252, 239, 255),
+    (41, 46, 45),
+    (83, 85, 85),
+    (142, 150, 140),
+    (186, 187, 179),
+    (136, 134, 144),
+]
+# ... and slot_filled's own four probes on the same frame.
+POLE_SLOT_FILLED_PROBES = [(36, 41, 47), (19, 15, 9), (36, 36, 36), (45, 45, 45)]
+
+
+def test_slot_filled_misses_the_pole_that_icon_present_sees():
+    """Why do_craft asks icon_in_slot too: four recoveries saw "no result"."""
+    assert not driver.GameSession.slot_filled(_Shot(POLE_SLOT_FILLED_PROBES), 668, 272)
+    assert driver.GameSession.icon_in_slot(_Shot(POLE), 668, 272)

@@ -501,7 +501,24 @@ class LiveBackend:
             self.session.key("q")
             if self._await_hand(lambda now: now is None):
                 return
+            self._unfocus_text_input()
         raise BackendError(f"could not put {held[0]} back: it is still on the cursor")
+
+    def _unfocus_text_input(self) -> None:
+        """Take keyboard focus back from a text line the game shows no GUI for.
+
+        run-20261214-181058, m5-0456/0457 (run.mp4 at 0:18:57): a fast-mode
+        speed command whose Return never registered left the console's input
+        line open, and every Q went into it as text ("/c game.speed=10qqqq")
+        while memory read the world view (the console is not a GUI to the
+        game) - four recoveries of "still on the cursor". Escape closes the
+        console and drops the text. With nothing focused it opens the game
+        menu instead; ``close_all`` sees that (the tick freezes) and closes it.
+        """
+        self.log("[actions] Q did not clear the hand: Escape, in case a text line has the keys")
+        self.session.key("Escape")
+        self.sleep(DWELL)
+        self.gui.close_all()
 
     def open_inventory(self) -> None:
         """Open the character screen and *see* it open, or raise.
@@ -692,7 +709,13 @@ class LiveBackend:
         # first (m5-0556). The compiler names the slot when it is another.
         col, row = step.params.get("slot") or (0, 0)
         at = (FIRST_RECIPE_SLOT[0] + col * CRAFT_PITCH, FIRST_RECIPE_SLOT[1] + row * CRAFT_PITCH)
-        if not self.session.slot_filled(*at):
+        # Either probe: slot_filled's four pixels miss the thin, dark small
+        # electric pole when the pointer is not over the slot (run-20261231-
+        # 142220 m5-0818: the result was on screen with its count, all four
+        # probes fell on the dark slot background, and every retry saw "no
+        # result"); icon_in_slot's grid sees it. It saw every other search
+        # result in that run, so it stays as the first check.
+        if not (self.session.slot_filled(*at) or self.session.icon_in_slot(*at)):
             self.gui.close_all()
             return f"recipe search for {name!r} showed no result at slot {(col, row)}"
         for _ in range(clicks):
