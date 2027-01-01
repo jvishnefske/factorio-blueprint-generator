@@ -285,11 +285,53 @@ def test_client_allowed_matches_networks_and_rejects_nonsense():
     assert stream.client_allowed("8.8.8.8", [])  # no list: whoever can reach the bind address
 
 
-def test_the_default_bind_is_the_lan_address_and_the_environment_overrides_it(monkeypatch):
+def test_the_default_bind_is_loopback_and_the_environment_overrides_it(monkeypatch):
     monkeypatch.delenv("FBOT_STREAM_BIND", raising=False)
-    assert stream.stream_bind() == "192.168.1.148" and stream.STREAM_PORT == 8097
-    monkeypatch.setenv("FBOT_STREAM_BIND", "127.0.0.1")
+    assert stream.stream_bind() == "127.0.0.1" and stream.STREAM_PORT == 8097
+    monkeypatch.setenv("FBOT_STREAM_BIND", "")
     assert stream.stream_bind() == "127.0.0.1"
+    for lan in ("127.0.0.9", "10.0.0.7", "172.16.0.5", "192.168.1.50"):
+        monkeypatch.setenv("FBOT_STREAM_BIND", lan)
+        assert stream.stream_bind() == lan
+
+
+@pytest.mark.parametrize(
+    "bad_bind",
+    [
+        "",
+        "   ",
+        "0.0.0.0",
+        "8.8.8.8",
+        "169.254.169.254",
+        "203.0.113.77",
+        "255.255.255.255",
+        "0127.0.0.1",
+        "::1",
+        "example.com",
+        "--allow",
+        "127.0.0.1; id",
+    ],
+)
+def test_stream_rejects_unsafe_or_malformed_bind_addresses(tmp_path, monkeypatch, capsys, bad_bind):
+    monkeypatch.setattr(stream, "serve", lambda *a, **k: pytest.fail("serve must not run"))
+    with pytest.raises(ValueError):
+        stream.validate_bind(bad_bind)
+    with pytest.raises(ValueError):
+        stream.make_server(tmp_path, bad_bind, 0)
+    with pytest.raises(SystemExit) as exc_cli:
+        stream.main(["serve", "--dir", str(tmp_path), f"--bind={bad_bind}"])
+    assert exc_cli.value.code == 2
+    assert capsys.readouterr().err
+    if bad_bind != "":
+        monkeypatch.setenv("FBOT_STREAM_BIND", bad_bind)
+        with pytest.raises(ValueError):
+            stream.stream_bind()
+        with pytest.raises(SystemExit) as exc_env:
+            stream.main(["serve", "--dir", str(tmp_path)])
+        assert exc_env.value.code == 2
+        assert capsys.readouterr().err
+    with pytest.raises(ValueError):
+        recorder(tmp_path, stream_dir=tmp_path / "stream", stream_bind=bad_bind)
 
 
 def test_serve_reports_an_address_it_cannot_bind_instead_of_a_traceback(tmp_path, capsys):
@@ -385,12 +427,24 @@ def test_no_stream_dir_means_no_server_and_no_hls_flag(tmp_path):
     rec.stop()  # nothing to stop
 
 
+@pytest.mark.parametrize("bad_env", ["0.0.0.0", "8.8.8.8", "not-an-ip"])
+def test_no_stream_dir_ignores_invalid_stream_bind_env(tmp_path, monkeypatch, bad_env):
+    monkeypatch.setenv("FBOT_STREAM_BIND", bad_env)
+    rec, logs, _, made = recorder(tmp_path, stream_dir=None)
+    assert rec.stream_dir is None
+    assert rec.stream_bind is None
+    assert rec.start()
+    assert len(made) == 1 and "--hls-dir" not in made[0]
+    assert not any("[stream]" in line for line in logs)
+    rec.stop()
+
+
 def test_the_recorder_starts_the_capture_with_a_stream_and_its_file_server(tmp_path):
     scratch = tmp_path / "run" / "stream"
     rec, logs, _, made = recorder(
         tmp_path,
         stream_dir=scratch,
-        stream_bind="192.168.1.148",
+        stream_bind="192.168.1.50",
         stream_port=8097,
         stream_allow=["192.168.1.0/24", "10.0.0.0/8"],
     )
@@ -398,7 +452,7 @@ def test_the_recorder_starts_the_capture_with_a_stream_and_its_file_server(tmp_p
     capture, server = made
     assert capture[capture.index("--hls-dir") + 1] == str(scratch)
     assert server[:4] == [sys.executable, "-m", "live.stream", "serve"]
-    assert server[server.index("--bind") + 1] == "192.168.1.148"
+    assert server[server.index("--bind") + 1] == "192.168.1.50"
     assert server[server.index("--port") + 1] == "8097"
     assert server[server.index("--dir") + 1] == str(scratch)
     allows = [server[i + 1] for i, a in enumerate(server) if a == "--allow"]
@@ -406,7 +460,7 @@ def test_the_recorder_starts_the_capture_with_a_stream_and_its_file_server(tmp_p
     assert scratch.is_dir()
     # the scratch stream is not in the video archive
     assert not str(scratch).startswith(str(rec.dir.parent))
-    assert any("live view at http://192.168.1.148:8097/" in line for line in logs)
+    assert any("live view at http://192.168.1.50:8097/" in line for line in logs)
 
 
 def test_stopping_the_recording_stops_the_server_and_clears_the_scratch_files(

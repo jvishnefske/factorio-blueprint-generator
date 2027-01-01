@@ -288,13 +288,14 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     from factorio_bot.safepath import confined
+    from live.driver import ensure_private_dir
     from live.fastmode import FastMode
     from live.lab import create_save
     from live.rig import LiveRig
     from live.video import RunRecorder
 
     bench = confined(args.bench_dir)
-    bench.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(bench)
     save = create_save(bench)  # fresh seed-424242 map, inside the bench dir
     live_save = bench / "game-save.zip"
     shutil.copyfile(save, live_save)

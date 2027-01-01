@@ -16,6 +16,7 @@ the target out from under the check.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 from pathlib import Path
@@ -64,6 +65,30 @@ def confined(user_path: str | os.PathLike[str], *extra_roots: str | os.PathLike[
 
 
 _DISPLAY_RE = re.compile(r":?(\d{1,4})(?:\.(\d{1,2}))?")
+_IPV4_RE = re.compile(r"([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})")
+
+
+def local_bind_address(addr: str) -> str:
+    """Validate ``addr`` as a canonical IPv4 loopback or RFC 1918 private LAN address.
+
+    Accepts ``127.0.0.0/8`` and RFC 1918 private ranges (``10/8``, ``172.16/12``,
+    ``192.168/16``) only. Rejects wildcard (``0.0.0.0``), public, link-local,
+    multicast, broadcast, documentation/test-net, IPv6, hostnames, leading zeros,
+    and option-like strings. Rebuilt from parsed octets.
+    """
+    if not isinstance(addr, str) or _IPV4_RE.fullmatch(addr) is None:
+        raise ValueError(f"invalid IPv4 bind address: {addr!r}")
+    try:
+        ip = ipaddress.IPv4Address(addr)
+    except ValueError:
+        raise ValueError(f"invalid IPv4 bind address: {addr!r}") from None
+    a, b, c, d = ip.packed
+    is_rfc1918 = a == 10 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168)
+    if not (ip.is_loopback or is_rfc1918):
+        raise ValueError(
+            f"bind address {addr!r} must be an IPv4 loopback or private LAN (RFC 1918) address"
+        )
+    return f"{a}.{b}.{c}.{d}"
 
 
 def x_display(spec: str) -> str:

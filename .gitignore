@@ -178,3 +178,8 @@ live/runs/
 # Fuzzing (see fuzz/README.md)
 fuzz/work/
 fuzz/artifacts/
+
+# Local CI isolated environments and raw coverage data
+.ci-venvs/
+coverage-az.xml
+covdata-*.coverage

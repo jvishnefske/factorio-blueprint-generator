@@ -26,14 +26,27 @@ jobs:
         run: >-
           uv sync --locked --python 3.13 --no-build --no-install-project
           --extra lp --extra rx --extra plot --extra az --group dev
+      - name: Verify non-torch environment
+        run: >-
+          uv run --no-sync python -c
+          'import importlib.util; assert importlib.util.find_spec("torch") is None'
       - name: Format check
         run: uv run --no-sync ruff format --check .
       - name: Lint
         run: uv run --no-sync ruff check .
-      - name: Tests with coverage floor
+      - name: Tests (full-tree coverage collection)
+        env:
+          COVERAGE_FILE: covdata-test.coverage
         run: >-
-          uv run --no-sync pytest -m "not game and not slow" --cov --cov-fail-under=93 -q
-          --cov-report=term --cov-report=xml:coverage.xml
+          uv run --no-sync pytest -m "not game and not slow"
+          --cov=. --cov-fail-under=0 --cov-report= -q
+      - name: Scoped coverage floor (95%) and Sonar XML
+        run: >-
+          uv run --no-sync python tools/ci_coverage.py scoped
+          --data-file covdata-test.coverage
+          --from-pyproject pyproject.toml
+          --fail-under 95
+          --xml coverage.xml
       - name: Upload coverage report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -41,6 +54,12 @@ jobs:
           name: coverage-test
           path: coverage.xml
           if-no-files-found: ignore
+      - name: Upload raw coverage data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: covdata-test
+          path: covdata-test.coverage
+          if-no-files-found: error
 
   slow-sim:
     # The whole-mission simulator runs (`-m slow`), one job per long mission so the
@@ -97,15 +116,24 @@ jobs:
         run: >-
           uv sync --locked --python 3.13 --no-build --no-install-project
           --extra lp --extra az --group dev --group az-torch
-      - name: AZ torch tests with coverage floor
+      - name: AZ torch tests (full-tree coverage collection)
+        env:
+          COVERAGE_FILE: covdata-az-torch.coverage
         run: >-
           uv run --no-sync pytest tests/test_az_model.py tests/test_az_train.py
           tests/test_az_loop.py tests/test_azinfer.py
           tests/test_az_real_learn.py tests/test_az_real_loop.py
           tests/test_az_traces_train.py -q
-          --cov=az.model --cov=az.train --cov=az.loop --cov=az.bench_infer
-          --cov=az.real.learn --cov=az.real.loop --cov=az.traces.train
-          --cov-fail-under=97 --cov-report=term --cov-report=xml:coverage-az.xml
+          --cov=. --cov-fail-under=0 --cov-report=
+      - name: AZ torch scoped coverage floor (97%) and Sonar XML
+        run: >-
+          uv run --no-sync python tools/ci_coverage.py scoped
+          --data-file covdata-az-torch.coverage
+          --module az.model --module az.train --module az.loop
+          --module az.bench_infer --module az.real.learn
+          --module az.real.loop --module az.traces.train
+          --fail-under 97
+          --xml coverage-az.xml
       - name: Upload coverage report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -113,6 +141,39 @@ jobs:
           name: coverage-az-torch
           path: coverage-az.xml
           if-no-files-found: ignore
+      - name: Upload raw coverage data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: covdata-az-torch
+          path: covdata-az-torch.coverage
+          if-no-files-found: error
+
+  full-coverage:
+    # Broad full tracked production Python coverage floor (83.16%) across the full
+    # audited scope (excluding only tests and vendored code; including tools/ and fuzz/),
+    # combining the non-torch and az-torch runs with the same verifier as `just ci`.
+    name: full-coverage
+    needs: [test, az-torch]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install
+        run: uv sync --locked --python 3.13 --no-build --no-install-project --group dev
+      - name: Download raw coverage data
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: covdata-*
+          merge-multiple: true
+      - name: Combine and verify broad coverage floor (83.16%)
+        run: >-
+          uv run --no-sync python tools/ci_coverage.py full
+          --inputs covdata-test.coverage covdata-az-torch.coverage
+          --combined covdata-full.coverage
+          --fail-under 83.16
 
   sonar:
     # CI analysis, so SonarCloud gets the coverage reports of the test and az-torch jobs

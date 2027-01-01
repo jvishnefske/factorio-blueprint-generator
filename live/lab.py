@@ -33,7 +33,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from live.driver import FACTORIO, GameSession  # noqa: E402
+from live.driver import FACTORIO, GameSession, ensure_private_dir  # noqa: E402
 
 SEED = 424242
 DISPLAY = ":97"
@@ -48,7 +48,7 @@ def create_save(rundir: Path) -> Path:
     then moved into ``rundir/saves``.
     """
     saves = rundir / "saves"
-    saves.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(saves)
     save = saves / f"bench-{SEED}.zip"
     if save.exists():
         return save
@@ -106,7 +106,7 @@ def send_msg(conn: socket.socket, payload: bytes) -> None:
 
 
 def serve(rundir: Path) -> None:
-    rundir.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(rundir)
     save = create_save(rundir)
     workdir = rundir / "game"
     if workdir.exists():

@@ -147,20 +147,27 @@ archive (`run.mp4` is the archive); the playlist and segments are scratch files 
 `<run dir>/stream/` and are deleted when the run ends. `live/stream.py` has the
 ffmpeg command and a small static file server (its own niced process, one address,
 three kinds of path: the page, `stream.m3u8`, `seg-N.ts`) that serves them on
-`http://192.168.1.148:8097/` while the run is going.
+`http://127.0.0.1:8097/` by default (or the LAN address set via `$FBOT_STREAM_BIND`
+/ `--stream-bind`) while the run is going.
 
 To watch from outside the LAN, open `https://fbot.<site host>` (the homelab-flux
 `fbot-stream` app) on the phone, log in once with the Keycloak passkey, and the
-page plays the stream: no app and no VNC client. The file server is unauthenticated
-plain HTTP by design; the login is done by that ingress, so do not port-forward
-`:8097` anywhere. For interactive control or takeover on the LAN use
-`live/vncview.py` instead.
+page plays the stream: no app and no VNC client. Both `live/stream.py` (live
+HLS) and `live/videoserve.py` (recorded MP4 archive) are unauthenticated plain
+HTTP by design, so both default to loopback `127.0.0.1` and only accept IPv4
+loopback or RFC 1918 private LAN addresses (refusing `0.0.0.0` and public IPs).
+For LAN iPhone playback, configure the host's LAN IP explicitly via
+`$FBOT_STREAM_BIND` / `--stream-bind` (live runs) and
+`~/.config/factorio-bot/videoserve.env` (`FBOT_VIDEOSERVE_BIND=<lan-ip>`) or
+`--bind <lan-ip>` with `deploy/videoserve.service` (recorded archive); never
+port-forward `:8097` or `:10250` to the public internet. For interactive
+control or takeover on the LAN use `live/vncview.py` instead.
 
 | flag | effect |
 |---|---|
 | `--no-video` | no recording **and** no live view (the stream taps the recorder's capture) |
 | `--no-stream` | record, but serve no live view |
-| `--stream-bind ADDR` / `$FBOT_STREAM_BIND` | listen address (default `192.168.1.148`) |
+| `--stream-bind ADDR` / `$FBOT_STREAM_BIND` | listen IPv4 loopback or RFC 1918 LAN address (default `127.0.0.1`) |
 | `--stream-port N` | port (default `8097`; the cluster's EndpointSlice points here) |
 | `--stream-allow CIDR` | repeatable; only serve clients in these networks (default: any that can reach the bind address - the cluster nodes' addresses are what the ingress connects from) |
 

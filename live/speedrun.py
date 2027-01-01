@@ -14,8 +14,9 @@
     # ~/Videos/factorio-speedrun/<run-id>/: run.mp4, run.srt
     # and a copy of report.json (live/video.py); runs are kept until the disk
     # is >90% used, then the oldest go.
-    # It is also streamed live (HLS, view-only, http://192.168.1.148:8097/ -
-    # live/stream.py, served to a phone through the cluster's ingress);
+    # It is also streamed live (HLS, view-only, default 127.0.0.1:8097; set
+    # $FBOT_STREAM_BIND or --stream-bind for LAN access - live/stream.py,
+    # served to a phone through the cluster's ingress);
     # --no-stream turns that off, --no-video turns both off.
 
     # what the compiler would do, without touching a game
@@ -211,7 +212,7 @@ def cmd_sim(args) -> int:
 def cmd_live(args) -> int:
     """Execute the mission against a real game on a private X display."""
     from live.actions import AutosaveResearch, LiveBackend
-    from live.driver import GameSession
+    from live.driver import GameSession, ensure_private_dir
     from live.fastinput import XInput
     from live.lab import create_save
     from live.oracle import assert_pristine
@@ -222,7 +223,7 @@ def cmd_live(args) -> int:
     workdir = run_dir(args.workdir)
     if workdir.exists() and args.fresh:
         shutil.rmtree(workdir)
-    workdir.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(workdir)
     save = save_file(args.save) if args.save else create_save(workdir)
     live_save = workdir / "game-save.zip"
     if not live_save.exists():
@@ -582,6 +583,7 @@ def seed_from_checkpoint(args, workdir: Path, fast, say) -> dict:
 
 def cmd_run(args) -> int:
     """The default command: a supervised run from a fresh map towards a launch."""
+    from live.driver import ensure_private_dir
     from live.lab import create_save
     from live.oracle import assert_pristine, dump_map
     from live.rig import LiveRig
@@ -590,7 +592,7 @@ def cmd_run(args) -> int:
     workdir = run_dir(args.workdir)
     if workdir.exists() and args.fresh:
         shutil.rmtree(workdir)
-    workdir.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(workdir)
     say = Tee(workdir / "run.log")
     report_path = Path(args.report) if args.report else workdir / "report.json"
     say(f"[speedrun] run directory {workdir}")
@@ -901,7 +903,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument(
         "--stream-bind",
-        help="address the live view listens on (default $FBOT_STREAM_BIND or 192.168.1.148)",
+        help="IPv4 loopback or LAN address the live view listens on "
+        "(default $FBOT_STREAM_BIND or 127.0.0.1)",
     )
     ap.add_argument("--stream-port", type=int, default=STREAM_PORT, help="live view port")
     ap.add_argument(
@@ -925,6 +928,13 @@ def main(argv: list[str] | None = None) -> int:
         "the report says pristine: false. Default: off, no console command",
     )
     args = ap.parse_args(argv)
+    if args.stream_bind is not None:
+        from live.stream import validate_bind as validate_stream_bind
+
+        try:
+            args.stream_bind = validate_stream_bind(args.stream_bind)
+        except ValueError as exc:
+            ap.error(f"--stream-bind: {exc}")
     if args.from_checkpoint and args.command != "run":
         ap.error("--from-checkpoint is only for the run command")
     if args.fast is not None and args.command != "run":
