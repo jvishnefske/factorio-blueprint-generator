@@ -334,3 +334,25 @@ def test_wait_tick_steady_dead_process_raises_immediately():
     with pytest.raises(RuntimeError, match="factorio exited"):
         rig.wait_tick_steady(tick, alive=lambda: clock.now < 0.6, clock=clock, sleep=clock.sleep)
     assert clock.now < 1.5
+
+
+# -- GameSession.screenshot ---------------------------------------------------
+
+
+def test_screenshot_keeps_the_path_off_the_command_line(tmp_path, monkeypatch):
+    commands = []
+
+    def fake_run(cmd, **kw):
+        commands.append(cmd)
+        assert kw["check"] and kw["capture_output"]
+        return driver.subprocess.CompletedProcess(cmd, 0, stdout=b"png bytes", stderr=b"")
+
+    monkeypatch.setattr(driver.subprocess, "run", fake_run)
+    monkeypatch.setattr(driver, "tool", lambda name: f"/fake/{name}")
+    sess = driver.GameSession(workdir=tmp_path, display=":197")
+
+    target = tmp_path / "msl:odd|name.png"
+    assert sess.screenshot(str(target)) == target
+
+    assert target.read_bytes() == b"png bytes"
+    assert commands == [["/fake/import", "-window", "root", "png:-"]]
