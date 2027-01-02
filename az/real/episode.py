@@ -227,7 +227,15 @@ def main(argv: list[str] | None = None, rig_factory=None) -> int:
         with logfile.open("a") as fh:
             fh.write(line + "\n")
 
-    site_plan = sites.plan_sites(world_mod.real_map(True))
+    # the sites of the seed being played: the fixture map's sites sent every other seed's
+    # first `clear` to a tree that stands on seed 424242 only
+    try:
+        terrain = world_mod.seed_map(
+            args.seed, root if args.backend == "lan" else None, log, args.oracle_port
+        )
+    except ValueError as exc:
+        ap.error(str(exc))
+    site_plan = sites.plan_sites(terrain)
     shard_dir = confined(args.shard_dir, SCRATCH_ROOT) if args.shard_dir else None
 
     def make_agent():
