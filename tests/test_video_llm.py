@@ -33,7 +33,8 @@ def test_ffprobe_path_is_none_without_ffmpeg(monkeypatch):
 
 def test_open_reports_false_for_a_missing_screen_file(tmp_path):
     source = video.FrameSource(tmp_path / "Xvfb_screen0")
-    assert source.open() is False
+    opened = source.open()
+    assert opened is False
     assert source.stale()
     assert source.size is None
 
@@ -42,12 +43,14 @@ def test_open_rejects_a_16bpp_screen_file(tmp_path):
     fb = tmp_path / "Xvfb_screen0"
     xwd_file(fb)
     accepted = video.FrameSource(fb)
-    assert accepted.open()  # the same file is fine at 32 bpp
+    opened = accepted.open()
+    assert opened  # the same file is fine at 32 bpp
     accepted.close()
     raw = bytearray(fb.read_bytes())
     raw[44:48] = struct.pack(">I", 16)  # bits_per_pixel, field 11 of the header
     fb.write_bytes(bytes(raw))
     source = video.FrameSource(fb)
-    assert source.open() is False
+    opened = source.open()
+    assert opened is False
     assert source.stale()
     assert source.size is None

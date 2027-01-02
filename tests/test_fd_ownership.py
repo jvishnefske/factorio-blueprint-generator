@@ -46,7 +46,8 @@ def opened(monkeypatch):
     with open(os.devnull, "rb") as devnull:
 
         def fake_open(path, flags, *rest):
-            assert path == f"/proc/{os.getpid()}/mem" and flags == os.O_RDONLY
+            assert path == f"/proc/{os.getpid()}/mem"
+            assert flags == os.O_RDONLY
             fds.append(os.dup(devnull.fileno()))
             return fds[-1]
 
@@ -64,7 +65,8 @@ def test_a_failed_scan_closes_its_descriptor(monkeypatch, opened, case):
     monkeypatch.setattr(owner, attr, fail)
     with pytest.raises(RuntimeError, match="scan failed"):
         call()
-    assert len(opened) == 1 and not _is_open(opened[0])
+    assert len(opened) == 1
+    assert not _is_open(opened[0])
 
 
 @pytest.mark.parametrize("case", range(5))
@@ -72,7 +74,8 @@ def test_a_found_sensor_keeps_the_descriptor(monkeypatch, opened, case):
     owner, attr, call = calls()[case]
     monkeypatch.setattr(owner, attr, lambda mem_fd, **kwargs: ("sensor", mem_fd))
     result = call()
-    assert result == ("sensor", opened[0]) and _is_open(opened[0])
+    assert result == ("sensor", opened[0])
+    assert _is_open(opened[0])
     os.close(opened[0])
 
 
@@ -87,7 +90,8 @@ def real_opened(monkeypatch):
     with open(f"/proc/{os.getpid()}/mem", "rb", buffering=0) as mem:
 
         def mem_copy(path, flags, *rest):
-            assert path == f"/proc/{os.getpid()}/mem" and flags == os.O_RDONLY
+            assert path == f"/proc/{os.getpid()}/mem"
+            assert flags == os.O_RDONLY
             fds.append(os.dup(mem.fileno()))
             return fds[-1]
 
@@ -123,7 +127,8 @@ def test_a_walkmap_whose_masks_cannot_be_read_closes_its_descriptor(tmp_path, re
     )
     with pytest.raises(OSError):
         walkmem.WalkMap.attach(os.getpid(), surface=0, offsets_cache=cache)
-    assert len(real_opened) == 1 and not _is_open(real_opened[0])
+    assert len(real_opened) == 1
+    assert not _is_open(real_opened[0])
 
 
 class FakeWalkMap:
@@ -145,8 +150,10 @@ def test_an_attached_state_owns_its_descriptor(tmp_path, monkeypatch, real_opene
     monkeypatch.setattr(State, "read_inventory", lambda self: {})
     wm = FakeWalkMap()
     st = State.attach(Session(), wm=wm, offsets_cache=_state_offsets_cache(tmp_path))
-    assert st.controller == 0x1234 and st.wm is wm
-    assert real_opened == [st.mem_fd] and _is_open(st.mem_fd)
+    assert st.controller == 0x1234
+    assert st.wm is wm
+    assert real_opened == [st.mem_fd]
+    assert _is_open(st.mem_fd)
     st.close()
     assert not _is_open(real_opened[0])
     assert not wm.closed  # a WalkMap the caller passed in stays the caller's
@@ -157,9 +164,11 @@ def test_a_state_that_cannot_be_built_closes_its_descriptor(tmp_path, monkeypatc
         raise OSError("process_vm_readv unavailable")
 
     monkeypatch.setattr(walkmem, "_ProcessVmReader", no_vm_reader)
+    session, wm, cache = Session(), FakeWalkMap(), _state_offsets_cache(tmp_path)
     with pytest.raises(OSError, match="process_vm_readv"):
-        State.attach(Session(), wm=FakeWalkMap(), offsets_cache=_state_offsets_cache(tmp_path))
-    assert len(real_opened) == 1 and not _is_open(real_opened[0])
+        State.attach(session, wm=wm, offsets_cache=cache)
+    assert len(real_opened) == 1
+    assert not _is_open(real_opened[0])
 
 
 # -- live.procmem.scan_mem itself ---------------------------------------------------------------
@@ -173,7 +182,8 @@ def test_scan_mem_hands_the_descriptor_to_what_the_scan_returns(real_opened):
         return "sensor"
 
     assert scan_mem(os.getpid(), scan) == "sensor"
-    assert seen == real_opened and _is_open(seen[0])
+    assert seen == real_opened
+    assert _is_open(seen[0])
 
 
 @pytest.mark.parametrize("error", [RuntimeError("scan failed"), KeyboardInterrupt()])
@@ -183,4 +193,5 @@ def test_scan_mem_closes_the_descriptor_when_the_scan_raises(real_opened, error)
 
     with pytest.raises(type(error)):
         scan_mem(os.getpid(), scan)
-    assert len(real_opened) == 1 and not _is_open(real_opened[0])
+    assert len(real_opened) == 1
+    assert not _is_open(real_opened[0])

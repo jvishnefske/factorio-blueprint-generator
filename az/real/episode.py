@@ -234,7 +234,10 @@ def main(argv: list[str] | None = None, rig_factory=None) -> int:
             args.seed, root if args.backend == "lan" else None, log, args.oracle_port
         )
     except ValueError as exc:
-        ap.error(str(exc))
+        # what ap.error() does, spelled out so that this path visibly ends here
+        ap.print_usage(sys.stderr)
+        print(f"{ap.prog}: error: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
     site_plan = sites.plan_sites(terrain)
     shard_dir = confined(args.shard_dir, SCRATCH_ROOT) if args.shard_dir else None
 

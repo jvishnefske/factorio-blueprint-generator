@@ -143,7 +143,8 @@ def test_frame_source_reads_tight_pixels_and_follows_a_new_x_server(tmp_path):
     fb = tmp_path / "Xvfb_screen0"
     source = video.FrameSource(fb)
     opened = source.open()
-    assert not opened and source.stale()  # no server yet
+    assert not opened
+    assert source.stale()  # no server yet
     pixels = xwd_file(fb)
     opened = source.open()
     assert opened
@@ -589,7 +590,8 @@ def record_frames(tmp_path, frames=12, name="run.mp4", size=(64, 48)) -> Path:
     out = tmp_path / name
     with StopWhen(frames) as watch:
         code = video.capture(fb, out, None, fps=10, stats=tmp_path / "stats.json", stop=watch.stop)
-    assert code == 0 and not watch.timed_out
+    assert code == 0
+    assert not watch.timed_out
     return out
 
 
@@ -597,7 +599,8 @@ def test_stop_when_ends_on_the_frame_count_the_condition_or_the_limit(tmp_path):
     fb = tmp_path / "Xvfb_screen0"
     xwd_file(fb)
     source = video.FrameSource(fb)
-    assert source.open()
+    opened = source.open()
+    assert opened
     original = video.FrameSource.frame
     ready = []
     with StopWhen(frames=2, until=lambda: ready) as watch:
@@ -606,22 +609,27 @@ def test_stop_when_ends_on_the_frame_count_the_condition_or_the_limit(tmp_path):
         assert not watch.stop.is_set()  # three frames, but the condition does not hold yet
         ready.append(1)
         source.frame()
-        assert watch.stop.is_set() and watch.grabbed == 4 and not watch.timed_out
+        assert watch.stop.is_set()
+        assert watch.grabbed == 4
+        assert not watch.timed_out
     assert video.FrameSource.frame is original
     with StopWhen(frames=2) as watch:
         source.frame()
         assert not watch.stop.is_set()
         source.frame()
-        assert watch.stop.is_set() and not watch.timed_out
+        assert watch.stop.is_set()
+        assert not watch.timed_out
     with StopWhen(until=lambda: True, after=2) as watch:  # two more frames, then stop
         source.frame()
         source.frame()
         assert not watch.stop.is_set()
         source.frame()
-        assert watch.stop.is_set() and watch.held == 1
+        assert watch.stop.is_set()
+        assert watch.held == 1
     with StopWhen(frames=99, limit=-1.0) as watch:  # the give-up: never a hang
         source.frame()
-        assert watch.stop.is_set() and watch.timed_out
+        assert watch.stop.is_set()
+        assert watch.timed_out
     source.close()
 
 
@@ -631,7 +639,8 @@ def test_capture_loop_counts_frames_and_finalises(tmp_path):
     out = record_frames(tmp_path, frames=20)
     wall = time.monotonic() - started
     stats = json.loads((tmp_path / "stats.json").read_text())
-    assert stats["exit"] == 0 and stats["frames"] == 20
+    assert stats["exit"] == 0
+    assert stats["frames"] == 20
     info = video.probe(out)
     assert info["ok"] and info["codec"] == "h264" and info["frames"] > 0
     # Real time, not sped up or stretched. The video cannot be longer than the

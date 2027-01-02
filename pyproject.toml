@@ -88,7 +88,9 @@ source = [
     "live.stream",
     "live.xdisplay",
     # Memory-reading modules whose construction and descriptor handling have tests against
-    # our own process and fakes (the scans themselves need a game; -m game runs those).
+    # our own process and fakes (memscan's scans run on a simulated process; the other
+    # scans need a game, and -m game runs those).
+    "live.memscan",
     "live.procmem",
     "live.state",
     "live.walkmem",

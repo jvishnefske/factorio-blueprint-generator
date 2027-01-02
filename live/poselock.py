@@ -40,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from live.memscan import (  # noqa: E402
     Encoding,
     PoseSensor,
+    Region,
     parse_maps,
     read_values,
     snapshot_all,
@@ -250,6 +251,38 @@ def _find_on(
     return sensor
 
 
+_CHUNK = 1 << 26
+
+
+def _read_region(mem_fd: int, r: Region) -> bytes:
+    """The bytes of `r`: in one read when it is small, else in 64 MB chunks up to the
+    first that fails (b"" when none can be read)."""
+    data = os.pread(mem_fd, r.size, r.start) if r.size <= _CHUNK else b""
+    if data:
+        return data
+    chunks = []
+    pos = r.start
+    while pos < r.end:
+        n = min(_CHUNK, r.end - pos)
+        try:
+            chunks.append(os.pread(mem_fd, n, pos))
+        except OSError:
+            break
+        pos += n
+    return b"".join(chunks)
+
+
+def _pairs_in_box(
+    data: bytes, start: int, x_box: tuple[float, float], y_box: tuple[float, float]
+) -> np.ndarray:
+    """Addresses of the int32 pairs (x at the address, y after it) in `data`, which was
+    read from `start`, that lie inside both boxes (raw units, bounds included)."""
+    arr = np.frombuffer(data, dtype="<i4", count=len(data) // 4)
+    x_ok = (arr[:-1] >= x_box[0]) & (arr[:-1] <= x_box[1])
+    y_ok = (arr[1:] >= y_box[0]) & (arr[1:] <= y_box[1])
+    return np.nonzero(x_ok & y_ok)[0].astype(np.int64) * 4 + start
+
+
 def find_by_value(
     session,
     xi: XInput,
@@ -297,27 +330,9 @@ def _find_by_value_on(
     found: list[np.ndarray] = []
     with stopped(pid):
         for r in regions:
-            data = os.pread(mem_fd, r.size, r.start) if r.size <= (1 << 26) else b""
-            if not data:
-                # large regions in chunks
-                chunks = []
-                pos = r.start
-                while pos < r.end:
-                    n = min(1 << 26, r.end - pos)
-                    try:
-                        chunks.append(os.pread(mem_fd, n, pos))
-                    except OSError:
-                        break
-                    pos += n
-                data = b"".join(chunks)
-                if not data:
-                    continue
-            arr = np.frombuffer(data, dtype="<i4", count=len(data) // 4)
-            x_ok = (arr[:-1] >= lo_x) & (arr[:-1] <= hi_x)
-            y_ok = (arr[1:] >= lo_y) & (arr[1:] <= hi_y)
-            idx = np.nonzero(x_ok & y_ok)[0]
-            if len(idx):
-                found.append(idx.astype(np.int64) * 4 + r.start)
+            data = _read_region(mem_fd, r)
+            if data:
+                found.append(_pairs_in_box(data, r.start, (lo_x, hi_x), (lo_y, hi_y)))
     addrs = np.concatenate(found) if found else np.empty(0, np.int64)
     log(f"[pose] value prior: {len(addrs)} candidate pairs")
     if not len(addrs):

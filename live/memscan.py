@@ -22,6 +22,7 @@ import os
 import signal
 import struct
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
@@ -319,6 +320,357 @@ def read_values(mem_fd: int, addrs: np.ndarray, enc: Encoding) -> np.ndarray:
 
 
 # --------------------------------------------------------------------------
+# scan steps (the sensors' find() dances, one step per method)
+# --------------------------------------------------------------------------
+
+_POSE_ENCODING = {e.name: e for e in ENCODINGS}
+
+
+def _tally(cands: dict[str, tuple[np.ndarray, np.ndarray]]) -> str:
+    """``name=count`` per encoding, for the scan log."""
+    return ", ".join(f"{n}={len(c[0])}" for n, c in cands.items())
+
+
+def _tally_addrs(found: dict[str, np.ndarray]) -> str:
+    return ", ".join(f"{n}={len(a)}" for n, a in found.items())
+
+
+def _quiet(*_args, **_kwargs) -> None:
+    """The log of a scan that was asked not to print."""
+
+
+@dataclass
+class _PoseScan:
+    """State of one PoseSensor scan: the descriptor, the walks and the pass count.
+
+    Each method is one step of the differential scan; between steps the candidates
+    (``{encoding name: (addrs, values)}``) only shrink.
+    """
+
+    mem_fd: int
+    session: GameSession
+    hold: float
+    settle: float
+    log: Callable[..., object]
+    passes: int = 0
+    finalists: dict[str, np.ndarray] = field(default_factory=dict)
+    frac: dict[str, np.ndarray] = field(default_factory=dict)
+
+    @property
+    def pid(self) -> int:
+        return self.session.pid
+
+    def _walk(self, key: str) -> None:
+        self.session.hold(key, self.hold)
+        time.sleep(self.settle)
+
+    def east(self, regions: list[Region]) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+        """Pass 1: snapshot, walk east, keep every value that rose like x."""
+        with stopped(self.pid):
+            snap_a = snapshot_all(self.mem_fd, regions)
+        self._walk("d")
+        with stopped(self.pid):
+            cands = diff_against(self.mem_fd, snap_a, ENCODINGS, sign=+1, lo=DELTA_LO, hi=DELTA_HI)
+        snap_a.clear()
+        self.passes = 1
+        self.log("[scan] pass 1 (east): " + _tally(cands))
+        return cands
+
+    def _refined(self, pair: tuple[np.ndarray, np.ndarray], enc: Encoding, sign: int):
+        addrs, vals = pair
+        if not len(addrs):
+            return addrs, vals
+        cur = read_values(self.mem_fd, addrs, enc)
+        keep = refine_mask(vals, cur, sign)
+        return addrs[keep], cur[keep]
+
+    def alternate_x(
+        self, cands: dict[str, tuple[np.ndarray, np.ndarray]], max_passes: int, converge_at: int
+    ) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+        """Alternating west/east walks on x until few candidates remain."""
+        sign = -1  # next walk is west
+        while self.passes < max_passes:
+            alive = [c for c in cands.values() if len(c[0])]
+            if not alive:
+                raise RuntimeError("scan lost all candidates on every encoding")
+            best = min(len(c[0]) for c in alive)
+            if best and best <= converge_at and self.passes >= 3:
+                break
+            key = "d" if sign > 0 else "a"
+            self._walk(key)
+            with stopped(self.pid):
+                new = {enc.name: self._refined(cands[enc.name], enc, sign) for enc in ENCODINGS}
+            self.passes += 1
+            if all(len(pair[0]) == 0 for pair in new.values()):
+                # every encoding went dark: the player was probably blocked.
+                # Keep previous candidates and try the opposite direction.
+                self.log(f"[scan] pass {self.passes} ({key}): blocked? keeping candidates")
+            else:
+                cands = new
+                self.log(f"[scan] pass {self.passes} ({key}): " + _tally(cands))
+            sign = -sign
+        return cands
+
+    def _xy(self, addrs: np.ndarray, enc: Encoding) -> tuple[np.ndarray, np.ndarray]:
+        return (
+            read_values(self.mem_fd, addrs, enc),
+            read_values(self.mem_fd, addrs + enc.itemsize, enc),
+        )
+
+    def south(self, cands: dict[str, tuple[np.ndarray, np.ndarray]]) -> None:
+        """y verification: walk south; y (at addr+itemsize) must rise while x stays put."""
+        with stopped(self.pid):
+            pre = {
+                enc.name: self._xy(cands[enc.name][0], enc)
+                for enc in ENCODINGS
+                if len(cands[enc.name][0])
+            }
+        self._walk("s")
+        with stopped(self.pid):
+            for enc in ENCODINGS:
+                if enc.name not in pre:
+                    continue
+                addrs = cands[enc.name][0]
+                x0, y0 = pre[enc.name]
+                x1, y1 = self._xy(addrs, enc)
+                keep = refine_mask(y0, y1, +1) & stable_mask(x0, x1)
+                cands[enc.name] = (addrs[keep], x1[keep])
+        self.passes += 1
+        self.log(f"[scan] pass {self.passes} (s, y-check): " + _tally(cands))
+
+    def north(self, cands: dict[str, tuple[np.ndarray, np.ndarray]]) -> None:
+        """Live verification without SIGSTOP: undo the south walk; y must fall."""
+        before: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        for enc in ENCODINGS:
+            addrs = cands[enc.name][0]
+            if len(addrs):
+                before[enc.name] = (addrs, read_values(self.mem_fd, addrs + enc.itemsize, enc))
+        self._walk("w")
+        self.finalists = {}
+        for name, (addrs, y_before) in before.items():
+            enc = _POSE_ENCODING[name]
+            y_after = read_values(self.mem_fd, addrs + enc.itemsize, enc)
+            ok = refine_mask(y_before, y_after, -1)
+            if np.any(ok):
+                self.finalists[name] = addrs[ok]
+        self.passes += 1
+        self.log(f"[scan] pass {self.passes} (w, live): " + _tally_addrs(self.finalists))
+        if not self.finalists:
+            raise RuntimeError(
+                "no candidate survived live verification; encodings had " + _tally(cands)
+            )
+        self.frac = {n: np.zeros(len(a), dtype=bool) for n, a in self.finalists.items()}
+
+    def _poses(self) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+        return {n: self._xy(a, _POSE_ENCODING[n]) for n, a in self.finalists.items()}
+
+    def _keep(self, name: str, ok: np.ndarray) -> None:
+        self.finalists[name] = self.finalists[name][ok]
+        self.frac[name] = self.frac[name][ok]
+
+    def strict_walk(self, key: str, axis: int, sign: int) -> None:
+        """One commanded walk read before, halfway and after, all via plain reads.
+
+        A true position mirror tracks the walk on `axis` the whole way and keeps the
+        other axis still; a frame-scratch mirror that only holds position-shaped values
+        now and then does not.
+        """
+        before = self._poses()
+        self.session.key_down(key)
+        time.sleep(self.hold / 2)
+        mid = self._poses()
+        time.sleep(self.hold / 2)
+        self.session.key_up(key)
+        time.sleep(self.settle)
+        after = self._poses()
+        self.passes += 1
+        for name in self.finalists:
+            m0, s0 = before[name][axis], before[name][1 - axis]
+            mm, sm = mid[name][axis], mid[name][1 - axis]
+            m1, s1 = after[name][axis], after[name][1 - axis]
+            ok = (
+                refine_mask(m0, m1, sign)
+                & refine_mask(m0, mm, sign, lo=0.0)
+                & refine_mask(mm, m1, sign, lo=0.0)
+                & stable_mask(s0, s1, tol=0.5)
+                & stable_mask(s0, sm, tol=0.5)
+            )
+            frac = self.frac[name]
+            for v in (mm, m1, sm):
+                frac |= np.isfinite(v) & (np.abs(v - np.round(v)) > 1.0 / 512.0)
+            self._keep(name, ok)
+        self.log(f"[scan] pass {self.passes} ({key}, strict): " + _tally_addrs(self.finalists))
+
+    def strict_idle(self) -> None:
+        """No input: a position mirror is frozen."""
+        time.sleep(0.4)
+        p0 = self._poses()
+        time.sleep(0.6)
+        p1 = self._poses()
+        self.passes += 1
+        for name in self.finalists:
+            (x0, y0), (x1, y1) = p0[name], p1[name]
+            self._keep(name, stable_mask(x0, x1, tol=0.01) & stable_mask(y0, y1, tol=0.01))
+        self.log(f"[scan] pass {self.passes} (idle, strict): " + _tally_addrs(self.finalists))
+
+    def ranked(self) -> tuple[list[tuple[int, int, Encoding, int]], dict[str, list[int]]]:
+        """Survivors as (whole-tile?, encoding preference, encoding, addr), and by encoding.
+
+        Sub-tile resolution ranks first: some mirrors are whole-tile quantized (chart and
+        minimap centers) and would break closed-loop control with tol < 1.
+        """
+        ranked: list[tuple[int, int, Encoding, int]] = []
+        survivors: dict[str, list[int]] = {}
+        for pref, enc in enumerate(ENCODINGS):  # float64, float32, int32
+            addrs_ok = self.finalists.get(enc.name)
+            if addrs_ok is None:
+                continue
+            survivors[enc.name] = [int(a) for a in addrs_ok]
+            for a, subtile in zip(addrs_ok, self.frac[enc.name], strict=True):
+                ranked.append((0 if subtile else 1, pref, enc, int(a)))
+        return ranked, survivors
+
+    def order(
+        self,
+        ranked: list[tuple[int, int, Encoding, int]],
+        expect: tuple[float, float] | None,
+        expect_tol: float,
+    ) -> list[tuple[int, int, Encoding, int]]:
+        """Best candidate first.
+
+        A mirror can track every commanded walk and still live in another coordinate
+        frame (chart/render space). When the caller knows roughly where the player IS
+        (oracle spawn + walks), candidates far from it are deprioritized hard.
+        """
+        if expect is None:
+            return sorted(ranked, key=lambda t: (t[0], t[1], t[3]))
+        ex, ey = expect
+        scored = []
+        for subtile_rank, pref, enc, a in ranked:
+            x, y = self._xy(np.array([a]), enc)
+            dx, dy = abs(float(x[0]) - ex), abs(float(y[0]) - ey)
+            near = 0 if (dx <= expect_tol and dy <= expect_tol) else 1
+            scored.append((near, subtile_rank, pref, enc, a))
+        scored.sort(key=lambda t: (t[0], t[1], t[2], t[4]))
+        if scored[0][0] == 1:
+            self.log("[scan] WARNING: no candidate near expected position; values may be offset")
+        return [(st, pf, e_, a_) for _, st, pf, e_, a_ in scored]
+
+
+@dataclass
+class _CountScan:
+    """State of one CountSensor scan: candidates plus the burst and idle rounds run."""
+
+    mem_fd: int
+    mine_burst: Callable[[], object]
+    settle: float
+    idle_time: float
+    log: Callable[..., object]
+    cands: dict[str, tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)
+    bursts: int = 0
+    idles: int = 0
+
+    def first_burst(self, pid: int, regions: list[Region]) -> None:
+        with stopped(pid):
+            snap_a = snapshot_all(self.mem_fd, regions)
+        self.mine_burst()
+        time.sleep(self.settle)
+        with stopped(pid):
+            self.cands = diff_against(
+                self.mem_fd,
+                snap_a,
+                COUNT_ENCODINGS,
+                sign=+1,
+                lo=COUNT_LO,
+                hi=COUNT_HI,
+                max_coord=MAX_COUNT,
+                min_val=0.0,
+            )
+        snap_a.clear()
+        self.bursts, self.idles = 1, 0
+        self.log("[count] burst 1: " + _tally(self.cands))
+
+    def counts(self) -> int:
+        return sum(len(c[0]) for c in self.cands.values())
+
+    def idle_round(self) -> None:
+        """Nothing happens: a count is exactly frozen."""
+        time.sleep(self.idle_time)
+        for enc in COUNT_ENCODINGS:
+            addrs, vals = self.cands[enc.name]
+            if not len(addrs):
+                continue
+            cur = read_values(self.mem_fd, addrs, enc)
+            keep = stable_mask(vals, cur, tol=0.0)
+            self.cands[enc.name] = (addrs[keep], cur[keep])
+        self.idles += 1
+        self.log(f"[count] idle {self.idles}: " + _tally(self.cands))
+
+    def _gained(self, pair: tuple[np.ndarray, np.ndarray], enc: Encoding):
+        addrs, vals = pair
+        if not len(addrs):
+            return addrs, vals
+        cur = read_values(self.mem_fd, addrs, enc)
+        keep = refine_mask(
+            vals, cur, +1, lo=COUNT_LO, hi=COUNT_HI, max_coord=MAX_COUNT, min_val=0.0
+        )
+        return addrs[keep], cur[keep]
+
+    def burst_round(self) -> None:
+        """One mining burst: a count rises by the mined amount."""
+        self.mine_burst()
+        time.sleep(self.settle)
+        new = {enc.name: self._gained(self.cands[enc.name], enc) for enc in COUNT_ENCODINGS}
+        self.bursts += 1
+        if all(len(v[0]) == 0 for v in new.values()) and self.counts() > 0:
+            # a whole burst produced nothing (blocked cursor? autosave freeze?): keep
+            # the previous candidates and let the caller's rounds budget retry.
+            self.log(f"[count] burst {self.bursts}: no survivors, keeping candidates (retry)")
+            return
+        self.cands.update(new)
+        self.log(f"[count] burst {self.bursts}: " + _tally(self.cands))
+
+    def refine(self, rounds: int, converge_at: int, max_extra: int) -> None:
+        """Alternating idle/burst rounds, then extra pairs until at most `converge_at` remain."""
+        for i in range(rounds):
+            if self.counts() == 0:
+                break
+            if self.counts() <= 3 and self.idles >= 2 and self.bursts >= 3:
+                break  # already converged
+            if i % 2 == 0:
+                self.idle_round()
+            else:
+                self.burst_round()
+        extra = 0
+        while self.counts() > converge_at and extra < max_extra:
+            self.idle_round()
+            self.burst_round()
+            extra += 2
+        if self.counts() == 0:
+            raise RuntimeError("count scan lost all candidates on every encoding")
+
+    def ranked(self, expect_range: tuple[int, int]):
+        """Candidates best first, and the survivors' addresses by encoding.
+
+        Value inside the caller's expected stack range first (this rejects monotonic
+        production-statistics counters that pass every rise/freeze filter but hold
+        lifetime totals), then plausible small totals, int32 over int16, low address.
+        """
+        ranked: list[tuple[int, int, int, Encoding, int, int]] = []
+        survivors: dict[str, list[int]] = {}
+        lo, hi = expect_range
+        for pref, enc in enumerate(COUNT_ENCODINGS):
+            addrs, vals = self.cands[enc.name]
+            survivors[enc.name] = [int(a) for a in addrs]
+            for a, v in zip(addrs, vals, strict=True):
+                in_range = 0 if lo <= v <= hi else 1
+                plausible = 0 if 0 < v < 10000 else 1
+                ranked.append((in_range, plausible, pref, enc, int(a), int(v)))
+        ranked.sort(key=lambda t: (t[0], t[1], t[2], t[4]))
+        return ranked, survivors
+
+
+# --------------------------------------------------------------------------
 # the sensor
 # --------------------------------------------------------------------------
 
@@ -398,244 +750,37 @@ class PoseSensor:
         """find() over an open ``/proc/<pid>/mem`` descriptor, which the result then owns."""
         t0 = time.monotonic()
         pid = session.pid
-        log = print if verbose else (lambda *a, **k: None)
+        scan = _PoseScan(mem_fd, session, hold, settle, print if verbose else _quiet)
 
         maps_text = Path(f"/proc/{pid}/maps").read_text()
         regions = parse_maps(maps_text, max_size=region_max)
         total = sum(r.size for r in regions)
-        log(f"[scan] {len(regions)} regions, {total / 1e6:.0f} MB to snapshot")
+        scan.log(f"[scan] {len(regions)} regions, {total / 1e6:.0f} MB to snapshot")
 
-        # pass 0: full snapshot A
-        with stopped(pid):
-            snap_a = snapshot_all(mem_fd, regions)
+        cands = scan.alternate_x(scan.east(regions), max_passes, converge_at)
+        scan.south(cands)
+        scan.north(cands)
+        # live verification pass B (strict, mirrors the acceptance criteria): several
+        # commanded walks plus an idle-persistence check, all via plain reads.
+        scan.strict_walk("d", axis=0, sign=+1)  # east: x up, y still
+        scan.strict_idle()  # no input: both frozen
+        scan.strict_walk("s", axis=1, sign=+1)  # south: y up, x still
+        scan.strict_walk("a", axis=0, sign=-1)  # west: x down, y still
 
-        # pass 1: walk east, snapshot B region-by-region, diff all encodings
-        session.hold("d", hold)
-        time.sleep(settle)
-        with stopped(pid):
-            cands = diff_against(mem_fd, snap_a, ENCODINGS, sign=+1, lo=DELTA_LO, hi=DELTA_HI)
-        snap_a.clear()
-        passes = 1
-        log(
-            "[scan] pass 1 (east): "
-            + ", ".join(f"{e.name}={len(cands[e.name][0])}" for e in ENCODINGS)
-        )
-
-        # alternating refinement passes on x
-        sign = -1  # next walk is west
-        while passes < max_passes:
-            alive = {n: c for n, c in cands.items() if len(c[0])}
-            if not alive:
-                raise RuntimeError("scan lost all candidates on every encoding")
-            best = min(len(c[0]) for c in alive.values())
-            if best and best <= converge_at and passes >= 3:
-                break
-            key = "d" if sign > 0 else "a"
-            session.hold(key, hold)
-            time.sleep(settle)
-            with stopped(pid):
-                new: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-                for enc in ENCODINGS:
-                    addrs, vals = cands[enc.name]
-                    if not len(addrs):
-                        new[enc.name] = (addrs, vals)
-                        continue
-                    cur = read_values(mem_fd, addrs, enc)
-                    keep = refine_mask(vals, cur, sign)
-                    new[enc.name] = (addrs[keep], cur[keep])
-            passes += 1
-            if all(len(new[n][0]) == 0 for n in new):
-                # every encoding went dark: the player was probably blocked.
-                # Keep previous candidates and try the opposite direction.
-                log(f"[scan] pass {passes} ({key}): blocked? keeping candidates")
-                sign = -sign
-                continue
-            cands = new
-            log(
-                f"[scan] pass {passes} ({key}): "
-                + ", ".join(f"{e.name}={len(cands[e.name][0])}" for e in ENCODINGS)
-            )
-            sign = -sign
-
-        # y verification: walk south; y (at addr+itemsize) must increase while
-        # x stays put.
-        pre: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-        with stopped(pid):
-            for enc in ENCODINGS:
-                addrs, _ = cands[enc.name]
-                if not len(addrs):
-                    pre[enc.name] = (np.empty(0), np.empty(0))
-                    continue
-                pre[enc.name] = (
-                    read_values(mem_fd, addrs, enc),
-                    read_values(mem_fd, addrs + enc.itemsize, enc),
-                )
-        session.hold("s", hold)
-        time.sleep(settle)
-        with stopped(pid):
-            for enc in ENCODINGS:
-                addrs, _ = cands[enc.name]
-                if not len(addrs):
-                    continue
-                x0, y0 = pre[enc.name]
-                x1 = read_values(mem_fd, addrs, enc)
-                y1 = read_values(mem_fd, addrs + enc.itemsize, enc)
-                keep = refine_mask(y0, y1, +1) & stable_mask(x0, x1)
-                cands[enc.name] = (addrs[keep], x1[keep])
-        passes += 1
-        log(
-            f"[scan] pass {passes} (s, y-check): "
-            + ", ".join(f"{e.name}={len(cands[e.name][0])}" for e in ENCODINGS)
-        )
-
-        # live verification without SIGSTOP, pass A: undo the south walk; y
-        # (at addr+itemsize) must decrease on a commanded walk north.
-        live_before: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-        for enc in ENCODINGS:
-            addrs, _ = cands[enc.name]
-            if len(addrs):
-                live_before[enc.name] = (addrs, read_values(mem_fd, addrs + enc.itemsize, enc))
-        session.hold("w", hold)
-        time.sleep(settle)
-        finalists: dict[str, np.ndarray] = {}
-        for enc in ENCODINGS:
-            if enc.name not in live_before:
-                continue
-            addrs, y_before = live_before[enc.name]
-            y_after = read_values(mem_fd, addrs + enc.itemsize, enc)
-            ok = refine_mask(y_before, y_after, -1)
-            if np.any(ok):
-                finalists[enc.name] = addrs[ok]
-        passes += 1
-        log(
-            f"[scan] pass {passes} (w, live): "
-            + ", ".join(f"{n}={len(a)}" for n, a in finalists.items())
-        )
-        if not finalists:
-            raise RuntimeError(
-                "no candidate survived live verification; encodings had "
-                + ", ".join(f"{n}={len(c[0])}" for n, c in cands.items())
-            )
-
-        # live verification pass B (strict, mirrors the acceptance criteria):
-        # several commanded walks plus an idle-persistence check, all via plain
-        # reads. This kills frame-scratch mirrors that only transiently hold
-        # position-shaped values: a true position mirror tracks EVERY commanded
-        # walk on the right axis, keeps the other axis still, and is frozen
-        # while no movement key is held.
-        frac: dict[str, np.ndarray] = {
-            n: np.zeros(len(a), dtype=bool) for n, a in finalists.items()
-        }
-
-        def bulk_pose(name: str) -> tuple[np.ndarray, np.ndarray]:
-            enc_ = next(e for e in ENCODINGS if e.name == name)
-            a = finalists[name]
-            return read_values(mem_fd, a, enc_), read_values(mem_fd, a + enc_.itemsize, enc_)
-
-        def note_frac(name: str, *arrays: np.ndarray) -> None:
-            f = frac[name]
-            for v in arrays:
-                f |= np.isfinite(v) & (np.abs(v - np.round(v)) > 1.0 / 512.0)
-
-        def live_round(key: str, axis: int, sign: int) -> None:
-            nonlocal passes
-            before = {n: bulk_pose(n) for n in finalists}
-            session.key_down(key)
-            time.sleep(hold / 2)
-            mid = {n: bulk_pose(n) for n in finalists}
-            time.sleep(hold / 2)
-            session.key_up(key)
-            time.sleep(settle)
-            after = {n: bulk_pose(n) for n in finalists}
-            passes += 1
-            for name in list(finalists):
-                m0, s0 = before[name][axis], before[name][1 - axis]
-                mm, sm = mid[name][axis], mid[name][1 - axis]
-                m1, s1 = after[name][axis], after[name][1 - axis]
-                ok = (
-                    refine_mask(m0, m1, sign)
-                    & refine_mask(m0, mm, sign, lo=0.0)
-                    & refine_mask(mm, m1, sign, lo=0.0)
-                    & stable_mask(s0, s1, tol=0.5)
-                    & stable_mask(s0, sm, tol=0.5)
-                )
-                note_frac(name, mm, m1, sm)
-                finalists[name] = finalists[name][ok]
-                frac[name] = frac[name][ok]
-            log(
-                f"[scan] pass {passes} ({key}, strict): "
-                + ", ".join(f"{n}={len(a)}" for n, a in finalists.items())
-            )
-
-        def idle_round() -> None:
-            nonlocal passes
-            time.sleep(0.4)
-            p0 = {n: bulk_pose(n) for n in finalists}
-            time.sleep(0.6)
-            p1 = {n: bulk_pose(n) for n in finalists}
-            passes += 1
-            for name in list(finalists):
-                (x0, y0), (x1, y1) = p0[name], p1[name]
-                ok = stable_mask(x0, x1, tol=0.01) & stable_mask(y0, y1, tol=0.01)
-                finalists[name] = finalists[name][ok]
-                frac[name] = frac[name][ok]
-            log(
-                f"[scan] pass {passes} (idle, strict): "
-                + ", ".join(f"{n}={len(a)}" for n, a in finalists.items())
-            )
-
-        live_round("d", axis=0, sign=+1)  # east: x up, y still
-        idle_round()  # no input: both frozen
-        live_round("s", axis=1, sign=+1)  # south: y up, x still
-        live_round("a", axis=0, sign=-1)  # west: x down, y still
-
-        # rank survivors: sub-tile resolution first (some mirrors are
-        # whole-tile quantized — e.g. chart/minimap centers — and would break
-        # closed-loop control with tol < 1), then encoding preference order.
-        ranked: list[tuple[int, int, Encoding, int]] = []
-        survivors: dict[str, list[int]] = {}
-        for pref, enc in enumerate(ENCODINGS):  # float64, float32, int32
-            if enc.name not in finalists:
-                continue
-            addrs_ok = finalists[enc.name]
-            survivors[enc.name] = [int(a) for a in addrs_ok]
-            for a, subtile in zip(addrs_ok, frac[enc.name], strict=True):
-                ranked.append((0 if subtile else 1, pref, enc, int(a)))
+        ranked, survivors = scan.ranked()
         if not ranked:
             raise RuntimeError(
                 "no candidate survived strict live verification; y-check finalists had "
-                + ", ".join(f"{n}={len(c[0])}" for n, c in cands.items())
+                + _tally(cands)
             )
-        # absolute cross-check: a mirror can track every commanded walk and
-        # still live in another coordinate frame (chart/render space). When the
-        # caller knows roughly where the player IS (oracle spawn + walks),
-        # candidates far from it are deprioritized hard.
-        if expect is not None:
-            ex, ey = expect
-            scored = []
-            for subtile_rank, pref, enc_, a in ranked:
-                x = float(read_values(mem_fd, np.array([a]), enc_)[0])
-                y = float(read_values(mem_fd, np.array([a]) + enc_.itemsize, enc_)[0])
-                near = 0 if (abs(x - ex) <= expect_tol and abs(y - ey) <= expect_tol) else 1
-                scored.append((near, subtile_rank, pref, enc_, a))
-            scored.sort(key=lambda t: (t[0], t[1], t[2], t[4]))
-            if scored[0][0] == 1:
-                log("[scan] WARNING: no candidate near expected position; values may be offset")
-            ranked = [(st, pf, e_, a_) for _, st, pf, e_, a_ in scored]
-
-        if expect is None:
-            ranked.sort(key=lambda t: (t[0], t[1], t[3]))
-        _, _, enc_won, addr_won = ranked[0]
-        chosen = (enc_won, addr_won)
-        mirrors = survivors[enc_won.name]
-
-        enc, addr = chosen
-        subtile = ranked[0][0] == 0
+        subtile_rank, _, enc, addr = scan.order(ranked, expect, expect_tol)[0]
+        mirrors = survivors[enc.name]
+        subtile = subtile_rank == 0
         scan_time = time.monotonic() - t0
-        log(
+        scan.log(
             f"[scan] locked {enc.name} @ 0x{addr:x} "
             f"({'sub-tile' if subtile else 'TILE-QUANTIZED'}, {len(mirrors)} mirror(s), "
-            f"{passes} passes, {scan_time:.1f}s)"
+            f"{scan.passes} passes, {scan_time:.1f}s)"
         )
         return cls(
             pid=pid,
@@ -644,10 +789,10 @@ class PoseSensor:
             mem_fd=mem_fd,
             mirrors=mirrors,
             info={
-                "passes": passes,
+                "passes": scan.passes,
                 "scan_time": scan_time,
                 "candidates": {n: len(c[0]) for n, c in cands.items()},
-                "finalists": {n: len(a) for n, a in finalists.items()},
+                "finalists": {n: len(a) for n, a in scan.finalists.items()},
                 "survivors": {n: len(a) for n, a in survivors.items()},
                 "subtile": subtile,
                 "snapshot_bytes": total,
@@ -751,128 +896,28 @@ class CountSensor:
         """find() over an open ``/proc/<pid>/mem`` descriptor, which the result then owns."""
         t0 = time.monotonic()
         pid = session.pid
-        log = print if verbose else (lambda *a, **k: None)
+        scan = _CountScan(mem_fd, mine_burst, settle, idle_time, print if verbose else _quiet)
         pose_start = sensor.read()
 
         regions = parse_maps(Path(f"/proc/{pid}/maps").read_text(), max_size=region_max)
         total = sum(r.size for r in regions)
-        log(f"[count] {len(regions)} regions, {total / 1e6:.0f} MB to snapshot")
+        scan.log(f"[count] {len(regions)} regions, {total / 1e6:.0f} MB to snapshot")
 
-        with stopped(pid):
-            snap_a = snapshot_all(mem_fd, regions)
-        mine_burst()
-        time.sleep(settle)
-        with stopped(pid):
-            cands = diff_against(
-                mem_fd,
-                snap_a,
-                COUNT_ENCODINGS,
-                sign=+1,
-                lo=COUNT_LO,
-                hi=COUNT_HI,
-                max_coord=MAX_COUNT,
-                min_val=0.0,
-            )
-        snap_a.clear()
-        bursts, idles = 1, 0
-        log(
-            "[count] burst 1: "
-            + ", ".join(f"{e.name}={len(cands[e.name][0])}" for e in COUNT_ENCODINGS)
-        )
-
-        def counts() -> int:
-            return sum(len(c[0]) for c in cands.values())
-
-        def idle_round() -> None:
-            nonlocal idles
-            time.sleep(idle_time)
-            for enc in COUNT_ENCODINGS:
-                addrs, vals = cands[enc.name]
-                if not len(addrs):
-                    continue
-                cur = read_values(mem_fd, addrs, enc)
-                keep = stable_mask(vals, cur, tol=0.0)
-                cands[enc.name] = (addrs[keep], cur[keep])
-            idles += 1
-            log(
-                f"[count] idle {idles}: "
-                + ", ".join(f"{e.name}={len(cands[e.name][0])}" for e in COUNT_ENCODINGS)
-            )
-
-        def burst_round() -> None:
-            nonlocal bursts
-            prev = {n: c for n, c in cands.items()}
-            mine_burst()
-            time.sleep(settle)
-            new: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-            for enc in COUNT_ENCODINGS:
-                addrs, vals = prev[enc.name]
-                if not len(addrs):
-                    new[enc.name] = (addrs, vals)
-                    continue
-                cur = read_values(mem_fd, addrs, enc)
-                keep = refine_mask(
-                    vals, cur, +1, lo=COUNT_LO, hi=COUNT_HI, max_coord=MAX_COUNT, min_val=0.0
-                )
-                new[enc.name] = (addrs[keep], cur[keep])
-            bursts += 1
-            if all(len(v[0]) == 0 for v in new.values()) and counts() > 0:
-                # a whole burst produced nothing (blocked cursor? autosave
-                # freeze?) — keep the previous candidates and let the caller's
-                # rounds budget retry.
-                log(f"[count] burst {bursts}: no survivors, keeping candidates (retry)")
-                return
-            cands.update(new)
-            log(
-                f"[count] burst {bursts}: "
-                + ", ".join(f"{e.name}={len(cands[e.name][0])}" for e in COUNT_ENCODINGS)
-            )
-
-        for i in range(rounds):
-            if counts() == 0:
-                break
-            if counts() <= 3 and idles >= 2 and bursts >= 3:
-                break  # already converged
-            if i % 2 == 0:
-                idle_round()
-            else:
-                burst_round()
-        extra = 0
-        while counts() > converge_at and extra < max_extra:
-            idle_round()
-            burst_round()
-            extra += 2
-        if counts() == 0:
-            raise RuntimeError("count scan lost all candidates on every encoding")
-
-        # choose: value inside the caller's expected stack range first (this
-        # rejects monotonic production-statistics counters that pass every
-        # rise/freeze filter but hold lifetime totals), then plausible small
-        # totals, int32 over int16, low address
-        ranked: list[tuple[int, int, int, Encoding, int, int]] = []
-        survivors: dict[str, list[int]] = {}
-        lo, hi = expect_range
-        for pref, enc in enumerate(COUNT_ENCODINGS):
-            addrs, vals = cands[enc.name]
-            survivors[enc.name] = [int(a) for a in addrs]
-            for a, v in zip(addrs, vals, strict=True):
-                in_range = 0 if lo <= v <= hi else 1
-                plausible = 0 if 0 < v < 10000 else 1
-                ranked.append((in_range, plausible, pref, enc, int(a), int(v)))
-        ranked.sort(key=lambda t: (t[0], t[1], t[2], t[4]))
+        scan.first_burst(pid, regions)
+        scan.refine(rounds, converge_at, max_extra)
+        ranked, survivors = scan.ranked(expect_range)
         if ranked[0][0] == 1:
-            log(f"[count] WARNING: no candidate value inside expected range {expect_range}")
-        ranked = [(p_, pf, e_, a_, v_) for _, p_, pf, e_, a_, v_ in ranked]
-        _, _, enc, addr, value = ranked[0]
+            scan.log(f"[count] WARNING: no candidate value inside expected range {expect_range}")
+        _, _, _, enc, addr, value = ranked[0]
 
         pose_end = sensor.read()
         drift = math.hypot(pose_end[0] - pose_start[0], pose_end[1] - pose_start[1])
         if drift > 1.0:
-            log(f"[count] WARNING: player drifted {drift:.2f} tiles during the scan")
+            scan.log(f"[count] WARNING: player drifted {drift:.2f} tiles during the scan")
         scan_time = time.monotonic() - t0
-        log(
+        scan.log(
             f"[count] locked {enc.name} @ 0x{addr:x} value={value} "
-            f"({len(survivors[enc.name])} mirror(s), {bursts} bursts + {idles} idles, "
+            f"({len(survivors[enc.name])} mirror(s), {scan.bursts} bursts + {scan.idles} idles, "
             f"{scan_time:.1f}s)"
         )
         return cls(
@@ -882,8 +927,8 @@ class CountSensor:
             mem_fd=mem_fd,
             mirrors=survivors[enc.name],
             info={
-                "bursts": bursts,
-                "idles": idles,
+                "bursts": scan.bursts,
+                "idles": scan.idles,
                 "scan_time": scan_time,
                 "survivors": {n: len(a) for n, a in survivors.items()},
                 "value_at_lock": value,

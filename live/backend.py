@@ -176,18 +176,22 @@ class Observers:
 
     def __init__(self, log: Callable[[str], Any] | None = None):
         self.log = log
-        self._subscribers: list[object] = []
+        # Replaced, never mutated: an emit walks the tuple it started with, so a callback may
+        # subscribe or unsubscribe without changing who that emit reaches.
+        self._subscribers: tuple[object, ...] = ()
 
     def __len__(self) -> int:
         return len(self._subscribers)
 
     def subscribe(self, observer: object) -> Callable[[], None]:
         """Add `observer`; the returned callable removes it again (safe to call twice)."""
-        self._subscribers.append(observer)
+        self._subscribers = (*self._subscribers, observer)
 
         def unsubscribe() -> None:
-            if observer in self._subscribers:
-                self._subscribers.remove(observer)
+            subscribers = self._subscribers
+            if observer in subscribers:
+                i = subscribers.index(observer)
+                self._subscribers = subscribers[:i] + subscribers[i + 1 :]
 
         return unsubscribe
 
@@ -195,7 +199,7 @@ class Observers:
         """Call `method` on every subscriber that has it; `method` is one of OBSERVER_EVENTS."""
         if method not in OBSERVER_EVENTS:
             raise ValueError(f"{method!r} is not an observer event ({', '.join(OBSERVER_EVENTS)})")
-        for observer in list(self._subscribers):
+        for observer in self._subscribers:
             fn = getattr(observer, method, None)
             if fn is None:
                 continue

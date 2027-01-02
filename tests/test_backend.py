@@ -55,6 +55,31 @@ def test_observers_fan_out_and_unsubscribe_is_idempotent():
     assert b.seen == [("tick", 7, 99), ("ready", {"n": 1})]
 
 
+def test_an_emit_reaches_those_subscribed_when_it_started():
+    hub = gb.Observers()
+    late = Listener()
+    calls: list[str] = []
+
+    class Leaver:
+        def on_tick(self, tick, crc):
+            calls.append("leaver")
+            drop_self()  # leaving mid-emit does not skip the next subscriber
+            hub.subscribe(late)  # joining mid-emit is seen from the next emit on
+
+    drop_self = hub.subscribe(Leaver())
+    after = Listener()
+    hub.subscribe(after)
+    hub.on_tick(1, 2)
+    assert calls == ["leaver"]
+    assert after.seen == [("tick", 1, 2)]
+    assert late.seen == []
+    assert len(hub) == 2
+    hub.on_tick(3, 4)
+    assert calls == ["leaver"]
+    assert after.seen == [("tick", 1, 2), ("tick", 3, 4)]
+    assert late.seen == [("tick", 3, 4)]
+
+
 def test_what_an_observer_raises_is_logged_and_never_reaches_the_run():
     lines: list[str] = []
 
@@ -89,7 +114,8 @@ def test_a_bare_adapter_names_what_a_subclass_must_provide():
     for call in (lambda: bare.raw, bare.tick, lambda: bare.advance(1.0)):
         with pytest.raises(NotImplementedError):
             call()
-    assert bare.start_tick == 0 and bare.research_progress() == {}
+    assert bare.start_tick == 0
+    assert bare.research_progress() == {}
     assert bare.audit() == {"pristine": None, "error": None}
     with pytest.raises(AttributeError, match="no attribute 'console'"):
         _ = bare.console  # only the engine seam passes through
@@ -103,8 +129,10 @@ def test_research_the_backend_cannot_observe_is_none_not_empty():
 
     blind = Blind(gb.BackendInfo("gui", True, True, "process-memory", "realtime"))
     assert blind.research() is None  # "cannot say", which is not "nothing researched"
-    assert blind.position() == (1.0, 2.0) and blind.inventory() == {"wood": 1}
-    assert blind.supports("wait") and not blind.supports("walk")
+    assert blind.position() == (1.0, 2.0)
+    assert blind.inventory() == {"wood": 1}
+    assert blind.supports("wait")
+    assert not blind.supports("walk")
 
 
 # -- the offline model ------------------------------------------------------------------------
@@ -125,13 +153,16 @@ def test_the_sim_backend_opens_with_a_start_kit_and_simworld_arguments(tmp_path)
         workdir=tmp_path, start_kit={"wood": 3}, extra={"start": (2.0, 5.0)}, log=lambda m: None
     )
     with gb.open_backend("sim", cfg) as game:
-        assert isinstance(game, gb.GameBackend) and game.info.kind == "sim"
-        assert game.inventory() == {"wood": 3} and game.position() == (2.0, 5.0)
+        assert isinstance(game, gb.GameBackend)
+        assert game.info.kind == "sim"
+        assert game.inventory() == {"wood": 3}
+        assert game.position() == (2.0, 5.0)
         assert game.research() == (frozenset(), None)
         assert game.exact_research("automation") is False
         game.world.researched.add("automation")
         assert game.exact_research("automation") is True
-        assert game.save("anything") is None and not game.closed
+        assert game.save("anything") is None
+        assert not game.closed
     assert game.closed
 
 
@@ -152,12 +183,14 @@ def test_the_engine_runs_on_game_time_and_takes_a_callers_engine_class(fake_back
             return super().run_step(step)
 
     engine = fake_backend.engine(factory=Counting, log=lambda *_: None)
-    assert isinstance(engine, Counting) and engine.backend is fake_backend.raw
+    assert isinstance(engine, Counting)
+    assert engine.backend is fake_backend.raw
     t0 = engine.clock()
     engine.sleep(2.0)
     assert engine.clock() - t0 == pytest.approx(2.0)  # the model's clock, not the wall's
     wait = m.Step(id="w", kind="wait", expect=[m.near(0.0, 0.0, tol=5.0)], timeout=1.0)
-    assert engine.run_step(wait).status == VERIFIED and Counting.steps == 1
+    assert engine.run_step(wait).status == VERIFIED
+    assert Counting.steps == 1
 
 
 def test_world_stream_samples_the_backend_on_the_tick_scheduler(fake_backend):
@@ -199,10 +232,13 @@ def headless(tmp_path):
 def test_the_headless_adapter_reads_the_console(headless):
     con = headless.backend.console
     assert isinstance(headless, gb.GameBackend)
-    assert headless.info.pristine is False and headless.info.clock == "stepped"
-    assert headless.tick() == 600 and headless.start_tick == 600
+    assert headless.info.pristine is False
+    assert headless.info.clock == "stepped"
+    assert headless.tick() == 600
+    assert headless.start_tick == 600
     headless.advance(1.5)
-    assert con.ticks == [90] and headless.game_seconds() == pytest.approx(1.5)
+    assert con.ticks == [90]
+    assert headless.game_seconds() == pytest.approx(1.5)
     assert headless.position() == (1.5, -2.0)
     assert headless.inventory() == {"iron-plate": 8}
     assert [e.name for e in headless.entities_near(1.5, 1.5, 1.0)] == ["wooden-chest"]
@@ -227,18 +263,22 @@ def test_the_headless_engine_waits_in_game_time(headless):
     t0 = engine.clock()
     engine.sleep(2.0)
     assert engine.clock() - t0 == pytest.approx(2.0)
-    assert engine.backend is headless.backend and engine.observer is headless.observers
+    assert engine.backend is headless.backend
+    assert engine.observer is headless.observers
 
 
 def test_a_headless_checkpoint_is_the_save_and_the_state_beside_it(headless, tmp_path):
     saved = headless.save("ck-1")
-    assert saved == tmp_path / "ck-1.zip" and saved.exists()
+    assert saved == tmp_path / "ck-1.zip"
+    assert saved.exists()
     state = json.loads((tmp_path / "ck-1.state.json").read_text())
-    assert state["tick"] == 600 and state["start_tick"] == 600
+    assert state["tick"] == 600
+    assert state["start_tick"] == 600
     with pytest.raises(ValueError, match="bad checkpoint name"):
         headless.save("a/b")
     audit = headless.audit()
-    assert audit["pristine"] is False and "console" in audit["error"]
+    assert audit["pristine"] is False
+    assert "console" in audit["error"]
     headless.close()
     assert headless.backend.console.stopped
 
@@ -283,18 +323,21 @@ def test_the_lan_adapter_reads_the_rig(tmp_path):
     game = gb.LanGame(rig)
     assert isinstance(game, gb.GameBackend)
     assert game.info == gb.BackendInfo("lan", True, True, "server-memory", "realtime", None)
-    assert game.timings == {"total_s": 1.5} and game.exact_research is None
+    assert game.timings == {"total_s": 1.5}
+    assert game.exact_research is None
     assert (game.tick(), game.start_tick, game.game_seconds()) == (160, 100, 1.0)
-    assert game.position() == (1.0, 2.0) and game.inventory() == {"wood": 1}
+    assert game.position() == (1.0, 2.0)
+    assert game.inventory() == {"wood": 1}
     assert [e.name for e in game.entities_near(3.0, 4.0, 1.5)] == ["stone-furnace"]
     assert game.research() == (frozenset(), "automation")
     assert game.research_progress() == {"ticks": 120, "queue": ["automation"]}
-    assert (
-        game.raw is rig.backend and game.supports("walk") and game.do_walk.__self__ is rig.backend
-    )
+    assert game.raw is rig.backend
+    assert game.supports("walk")
+    assert game.do_walk.__self__ is rig.backend
     assert game.audit() == {"pristine": True, "error": None}
     engine = game.engine()
-    assert engine.backend is rig.backend and engine.clock is time.monotonic
+    assert engine.backend is rig.backend
+    assert engine.clock is time.monotonic
     game.close()
     game.close()
     assert rig.closed == 1
@@ -312,9 +355,11 @@ def test_the_lan_adapter_covers_what_a_rig_may_lack(tmp_path):
     rig.session.tick = None  # before the first tick closure
     rig.state.character_position = lambda: None  # the character is not found yet
     game = gb.LanGame(rig)
-    assert game.info.pristine is False and game.info.speed == 8.0
+    assert game.info.pristine is False
+    assert game.info.speed == 8.0
     assert game.exact_research("automation") is True
-    assert game.tick() == 0 and game.position() == (0.0, 0.0)
+    assert game.tick() == 0
+    assert game.position() == (0.0, 0.0)
     game.advance(0.25)
     assert slept == [0.25]
     assert game.save("ck") is None  # no server to copy an autosave from
@@ -369,18 +414,24 @@ def test_the_gui_adapter_reads_the_rig_and_follows_a_restart(tmp_path):
     game = gb.GuiGame(rig)
     assert isinstance(game, gb.GameBackend)
     assert game.info == gb.BackendInfo("gui", True, True, "process-memory", "realtime", None)
-    assert game.timings == {"total": 70.0} and game.exact_research is None
+    assert game.timings == {"total": 70.0}
+    assert game.exact_research is None
     assert game.start_tick == 5000
     game.advance(2.0)
-    assert game.tick() == 5120 and game.game_seconds() == 2.0
-    assert game.position() == (3.0, -4.0) and game.inventory() == {"stone-furnace": 1}
+    assert game.tick() == 5120
+    assert game.game_seconds() == 2.0
+    assert game.position() == (3.0, -4.0)
+    assert game.inventory() == {"stone-furnace": 1}
     assert [e.name for e in game.entities_near(1.0, 1.0, 2.0)] == ["boiler"]
-    assert game.research() is None and game.research_progress() == {}  # no reader: cannot say
+    assert game.research() is None
+    assert game.research_progress() == {}  # no reader: cannot say
     engine = game.engine()
-    assert engine.clock is rig.clock.game and engine.sleep is rig.clock.sleep_game
+    assert engine.clock is rig.clock.game
+    assert engine.sleep is rig.clock.sleep_game
     first = rig.backend
     rig.backend = SimWorld(log=lambda *_: None)  # a restart from an autosave builds a new one
-    assert game.raw is rig.backend and game.raw is not first
+    assert game.raw is rig.backend
+    assert game.raw is not first
     game.close()
     assert rig.closed == 1
 
@@ -407,13 +458,15 @@ def test_the_gui_audit_and_checkpoint_come_from_the_games_own_directory(tmp_path
     assert game.audit() == {"pristine": True, "error": None}
     (game_dir / "game.log").write_text("1.0 [COMMAND] player (command): game.speed=8\n")
     audit = game.audit()
-    assert audit["pristine"] is False and "console command detected" in audit["error"]
+    assert audit["pristine"] is False
+    assert "console command detected" in audit["error"]
 
 
 def test_a_fast_gui_game_is_never_pristine(tmp_path):
     (tmp_path / "game").mkdir()
     game = gb.GuiGame(gui_rig(tmp_path, fast=SimpleNamespace(speed=8)))
-    assert game.info.pristine is False and game.info.speed == 8.0
+    assert game.info.pristine is False
+    assert game.info.speed == 8.0
     assert game.audit() == {"pristine": False, "error": None}
 
 
@@ -441,7 +494,8 @@ def test_open_headless_boots_a_fresh_game_and_sets_the_hands(tmp_path, monkeypat
         workdir=tmp_path, root=tmp_path / "root", seed=7, start_kit={"wood": 1}, log=lambda m: None
     )
     game = gb.open_backend("headless", cfg)
-    assert isinstance(game, gb.HeadlessGame) and game.timings["total_s"] >= 0.0
+    assert isinstance(game, gb.HeadlessGame)
+    assert game.timings["total_s"] >= 0.0
     assert seen == {"root": tmp_path / "root", "seed": 7}
     assert '{["wood"] = 1}' in con.last("inv.clear()")
 
@@ -527,8 +581,11 @@ def test_open_gui_boots_the_rig_on_a_copy_of_a_fresh_map(tmp_path, live_rig):
     work = tmp_path / "w"
     game = backend_real.open_gui(gb.BackendConfig(workdir=work, display=":123", research=False))
     rig = live_rig.made[0]
-    assert isinstance(game, gb.GuiGame) and game.rig is rig and game.start_tick == 42
-    assert rig.booted == work / "game-save.zip" and rig.booted.read_bytes() == b"fresh map"
+    assert isinstance(game, gb.GuiGame)
+    assert game.rig is rig
+    assert game.start_tick == 42
+    assert rig.booted == work / "game-save.zip"
+    assert rig.booted.read_bytes() == b"fresh map"
     assert (rig.display, rig.want_research, rig.fast) == (":123", False, None)
     assert game.info.pristine is True
 
@@ -539,8 +596,10 @@ def test_open_gui_takes_a_save_and_a_speed(tmp_path, live_rig):
     cfg = gb.BackendConfig(workdir=tmp_path / "w", seed=1, save=save, speed=8)
     game = backend_real.open_gui(cfg)
     rig = live_rig.made[0]
-    assert rig.booted.read_bytes() == b"checkpoint" and rig.fast.speed == 8
-    assert game.info.pristine is False and game.info.speed == 8.0
+    assert rig.booted.read_bytes() == b"checkpoint"
+    assert rig.fast.speed == 8
+    assert game.info.pristine is False
+    assert game.info.speed == 8.0
 
 
 def test_open_gui_refuses_a_seed_it_cannot_create_and_closes_a_failed_boot(tmp_path, live_rig):
@@ -579,7 +638,8 @@ def test_open_lan_starts_the_rig_and_closes_it_if_the_start_fails(tmp_path, monk
     cfg = gb.BackendConfig(workdir=tmp_path, root=tmp_path, port=1, oracle_port=2, seed=5)
     game = backend_real.open_lan(cfg)
     rig = FakeGameRig.made[0]
-    assert isinstance(game, gb.LanGame) and rig.started
+    assert isinstance(game, gb.LanGame)
+    assert rig.started
     assert (rig.cfg.port, rig.cfg.oracle_port, rig.cfg.seed) == (1, 2, 5)
     FakeGameRig.fail = True
     with pytest.raises(RuntimeError, match="no server"):
