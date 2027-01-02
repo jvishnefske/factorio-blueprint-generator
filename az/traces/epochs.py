@@ -34,6 +34,10 @@ from az.traces import format as fmt
 from az.traces import jobs, seeds, signal
 
 ROCM = "python3.withPackages(p:[p.torchWithRocm p.numpy])"
+#: the trainer's shell for --device cpu. Not the ROCm build: importing that one opens the GPU,
+#: and while another process holds the GPU the import blocks in the kernel's DRM driver
+#: (uninterruptible: measured 2027-01-01, the trainer sat there until killed).
+CPU = "python3.withPackages(p:[p.torch p.numpy])"
 EVENTS = ("seed-chosen", "collect-done", "signal", "train", "no-signal", "epoch-done")
 
 
@@ -76,6 +80,8 @@ class EpochConfig:
     port_base: int = 38120
     margin: float = signal.DEFAULT_MARGIN
     train_steps: int = 400
+    #: the trainer's device: auto (the GPU when torch sees one), cpu or cuda
+    device: str = "auto"
     python: str | None = None
     log: Callable[[str], None] = print
     heldout: tuple[int, ...] = field(default_factory=lambda: seeds.HELD_OUT)
@@ -131,13 +137,15 @@ def load_corpus(cfg: EpochConfig) -> tuple[list[fmt.Trace], list[fmt.Trace]]:
 def rocm_train(
     cfg: EpochConfig, dataset: Path, out: Path, name: str, init: Path | None, epoch: int, seed: int
 ) -> dict:
-    """Run az.traces.train in a torch/ROCm shell; returns its metrics file."""
+    """Run az.traces.train in a torch shell (ROCm, or plain CPU torch for --device cpu);
+    returns its metrics file."""
     cmd = (
         f"cd {cfg.code_dir} && PYTHONPATH={cfg.code_dir} python -m az.traces.train "
         f"--dataset {dataset} --out {out} --name {name} --epoch {epoch} --data-seed {seed} "
-        f"--steps {cfg.train_steps}" + (f" --init {init}" if init else "")
+        f"--steps {cfg.train_steps} --device {cfg.device}" + (f" --init {init}" if init else "")
     )
-    subprocess.run(["nix-shell", "--impure", "-p", ROCM, "--run", cmd], check=True, timeout=3600)
+    shell = CPU if cfg.device == "cpu" else ROCM
+    subprocess.run(["nix-shell", "--impure", "-p", shell, "--run", cmd], check=True, timeout=3600)
     return json.loads((out / f"{name}.metrics.json").read_text())
 
 

@@ -16,6 +16,8 @@ What this adds (package `az/traces/`, tests `tests/test_az_traces_*.py`):
 | training | `dataset.py`, `train.py` | arrays for the heads that passed; torch/ROCm trainer with auxiliary heads, runtime npz unchanged |
 | epoch loop | `epochs.py`, `run.py` | seed -> collect -> test -> train -> evaluate, restartable ledger, every line carries the seed |
 | live check | `check.py` | the net against what the bot really did on held-out traces |
+| live GUI runs | `gui.py`, `backfill.py` | the GUI bot's runs as traces: recorded live, and converted from old runs (section 13) |
+| pretraining | `macromap.py`, `pretrain.py` | GUI traces as the net can read them: cut at M3, clock-scaled, primitive steps as macro labels |
 
 ## 1. The trace format (version 1)
 
@@ -109,6 +111,8 @@ policy <- L1_macro, every other passing family -> an auxiliary head on the trunk
 weight decay 1e-4, global gradient clip 1.0, warm-up + cosine learning rate, warm start from the
 previous epoch's npz; all hyperparameters are written to the ledger and the metrics file.
 Training runs in a ROCm torch subprocess (`nix-shell --impure -p 'python3.withPackages(p:[p.torchWithRocm p.numpy])'`).
+With `--device cpu` the subprocess is the plain CPU torch build (`p.torch`): importing the ROCm
+build opens the GPU and blocks while another process holds it (section 13.5).
 
 ## 7. Running it
 
@@ -295,3 +299,218 @@ primitive steps of the 6 held-out compiler traces, 1937 snapshots:
 9. Next blocker: the value head decays when its family drops out of the passing set; and a
    learner that uses the policy/value to *choose* actions needs a real paired evaluation
    (docs/AZ-REAL.md), not an offline agreement number.
+
+## 13. Live GUI runs as traces, and pretraining on them
+
+The owner's request: *"record live factorio and use as input to pre train nn"*. Sections 1-12 record
+the LAN bot on a headless server. The GUI bot (`live/speedrun.py`, `LiveBackend` on a real
+Factorio window, usually `--fast 10`) was not recorded at all: its runs left a video, a run log
+and a report.
+
+### 13.1 Recording (`az/traces/gui.py`)
+
+`speedrun.py run` now records every run as a trace (on by default; `--no-trace` turns it off,
+`--trace-dir` / `$FBOT_TRACES` say where, default `~/.cache/factorio-bot/traces/<run-id>`; a
+resumed run writes `<run-id>-partN`). The recorder is an **engine observer**:
+`live/engine.py` got one more event, `on_observe(view)`, fired with every `WorldView` the engine
+reads, next to the existing `on_step_start` / `on_step_end`. `GuiTraceObserver` keeps the first
+and the last view of a step as its `snap_before` / `snap_after` and **reads nothing itself**: no
+memory read, no screen grab, no key. On the bot's thread an event is a reference assignment and a
+queue put; turning views into records and writing them is the recorder thread's work. Those three
+method names are also the `subscribe` surface of the common `GameBackend` (card t_1bee13d4), so
+the recorder attaches there unchanged once that lands.
+
+The format is section 1's, with these differences (all stated in the header):
+
+| | LAN trace | GUI trace |
+|---|---|---|
+| `header.backend` | absent (= LAN) | `"gui"` |
+| `header.speed`, `pristine` | 1.0, true | the `--fast N` speed and false for a fast run |
+| snapshots | read from server memory by the recorder, radius 48 | the engine's own views, radius 24; `"source": "observed"`; no `cls` per entity (built / natural / resource by the game data's names); no cursor |
+| `steps.jsonl` | as section 1 | plus `verdict`, `checks` (each verify condition with its verdict and what was seen), `game_s`, `wall0`, `looks`, and `video` |
+| `ticks.npz` | CRC of every tick, position every 6 ticks | no CRC; positions at the engine's looks only |
+| `echo.jsonl.xz` | every input action | none (no protocol client): the action is the step |
+| `events.jsonl` | step-in-milestone | plus the supervisor's `milestone` events |
+| `final.json` | supervisor report | the speedrun report (no step list, no paths), `recoveries`, `stopped_at`, `stop_reason`, `recorder_overhead`, `video` |
+
+**Video pairing.** Every step carries `video: {file, t0, t1, frame0, frame1}`: seconds from the
+first frame of `run.mp4` and the frame index at the capture's rate (10 fps), from the wall
+clock of the step's start and end and the recorder's start time. A step gets no link while the
+capture process is not running.
+
+**Header seed.** A fresh map is seed 424242 (`live/lab.py`); a run on `--save` records the seed
+given with `--trace-seed`, or `-1` with `map_gen.seed_known = false`.
+
+### 13.2 What the recorder costs the bot (measured)
+
+Three measurements, 2027-01-01, on a machine under heavy unrelated load (load average 60-160):
+
+1. **Inside every trace**: `final.json` `recorder_overhead` is the time the observer's own calls
+   took on the bot's thread, and the CPU time of the recorder thread. Five complete M1-M3 runs at
+   game speed 1 (214-223 steps, 430-446 snapshots, 42-55 minutes of wall time each): 0.072 s,
+   0.080 s, 0.084 s, 0.117 s and 0.145-0.222 s (the two earliest, before the `scrub` fast path)
+   on the bot's thread, mean 48-145 us per call, worst single call 14-40 ms (a thread switch
+   under load, not work); recorder thread 0.63-0.89 s of CPU per run; 0 recorder errors. That is
+   under 0.01 % of the run.
+2. **Paired real runs**, same save (seed 424242), same commit, through M3 at speed 1, three with
+   `--no-trace` and two recorded, run side by side: game tick at M3 173541 / 165923 / 173111
+   without the recorder (mean 170858), 173376 / 173055 with it (mean 173216). The difference
+   (+1.4 %) is smaller than the spread of the unrecorded runs among themselves (4.6 %):
+   **no slowdown is measurable on the real game.** Five runs are not enough to bound it tighter.
+3. **Worst case without a game**: `python -m az.traces.gui bench` runs a 300-step mission on a
+   fake backend that never waits, with 1200 entities in every view: 2748 us per step
+   unrecorded, 2988 us recorded (+240 us, 9 %; the unrecorded rounds alone spread 1351 us under
+   the load), of which 3.6 us are the observer's calls and the rest is the recorder thread
+   taking the interpreter (1.4 ms of CPU per step). A real step takes seconds, so this is the
+   bound, not the expectation.
+
+A trace is 230-250 kB for an M1-M3 run. A recorder that fails says so once in the log
+(`no training trace for this run` / `did not close cleanly`) and the run goes on.
+
+Found while measuring: `format.scrub` compiled its regular expressions on every string; a
+snapshot has hundreds. A string without a `/` now returns at once (recorder thread 14 s -> 0.7 s
+of CPU per run). And `live/video.py` refuses a `--video-dir` outside its allowed roots only
+inside the capture process, which then dies without the run noticing: the first three recorded
+runs (g1-g3) pointed at a video that does not exist. The recorder now gives no link while the
+capture process is not alive; those three traces had their links removed.
+
+### 13.3 Backfill (`az/traces/backfill.py`)
+
+`python -m az.traces.backfill --runs ~/.cache/factorio-bot/runs --videos ~/Videos/factorio-speedrun
+--archives live/runs/calibration/live --out OUT --report OUT/backfill.json` converts finished
+runs. The steps come from `journal.jsonl` (or the copy of the step list in `report.json` when the
+work directory is gone), their parameters from `mission.json`, else the run log, else the video
+subtitles; the video offset of a step is the subtitle that first names it. The world at each step
+boundary is **reconstructed** from the run's own observed deltas (inventory: summed deltas,
+re-based on every sighting of the character, whose contents are the whole inventory; entities:
+added minus removed; research: the technologies a `researched` check of the run saw). What was in
+view before the run (or a resumed part) began is not in a delta and so not in the reconstruction;
+every such snapshot says `"source": "reconstructed"`.
+
+**Result on this machine (2027-01-01): 7 of 17 runs usable, 3544 steps, 3536 of them with a video
+offset.**
+
+| run | steps | source | note |
+|---|---|---|---|
+| run-20261214-150100 | 150 | report step list | M5 part only (resumed from an M3 checkpoint) |
+| run-20261214-151557 | 597 | report step list | M5 part only |
+| run-20261214-164200 | 104 | report step list | M5 part only |
+| run-20261214-165427 | 1168 | report step list | M5 part only |
+| run-20261214-181058 | 235 | report step list | M5 part only |
+| run-20261231-142220 | 801 | journal | M1-M5 from a fresh map, fast 10; 793 steps with a video offset |
+| run-20270101-103430 | 489 | journal | M5 part only; 1 inventory sighting disagreed with the deltas |
+
+Unusable, and why: run-20261212-112628 has no journal and no step list in a report (run log and
+saves only); eight calibration archives (run-20261212-095604, -102914, -112517, -201444,
+-202530, -204422, -204425, -205503) are slim journals with no game ticks and no observed deltas
+per step; run-20261213-185048 has game ticks but no observed deltas. The inventory never went
+negative in any reconstruction; it was re-based on a character sighting 15-348 times per run;
+120-593 entity removals per run were of entities never seen added (they stood before the run or
+the resume began), which is the stated limit of the reconstruction.
+
+For the **net**, only one backfilled run counts (run-20261231-142220, its M1-M3 part, 221
+steps): the other six are M5 play after a checkpoint resume, beyond the macro goal. They remain
+valid traces for anything that learns past M3.
+
+### 13.4 From GUI traces to something the net can learn (`pretrain.py`, `macromap.py`)
+
+The net's world ends at the macro goal (M3), its clock is the pristine LAN bot's, and its policy
+head speaks 108 macro actions. Three adjustments, each written into the dataset's
+`meta.pretrain`:
+
+1. `through_view(trace, "M3")`: the M1-M3 part of a GUI trace. Time "to the end" is then time
+   to the goal; a run that never reached M3 is an incomplete episode (truncation penalty, as for
+   a failed LAN episode). A run that starts after M3 (every checkpoint resume) has nothing the
+   net can read.
+2. `time_scales`: a GUI trace's seconds times (median M1-M3 duration of the complete LAN
+   compiler traces / the GUI trace's own). A calibration of the whole episode, not a measurement
+   of where the GUI bot is slower.
+3. `macromap.macro_action`: `mine_resource`, `craft`, `research` and `wait` steps are a macro
+   action on their own (count and seconds snapped to the nearest option the macro world offers);
+   walks, placements, inserts and takes are parts of composite macro actions and get no label.
+   Label family `L1_macro_mapped` (not in `labels.FAMILIES`: the epoch loop is unchanged); its
+   rows go to the policy head with the mapping's own action set as the mask, because a derived
+   172-vector has no legality mask.
+
+Nothing trains without section 5's signal test: `python -m az.traces.pretrain signal` runs it
+over the registered families plus `L1_macro_mapped`, and `pretrain dataset` builds heads only for
+the pairs that passed.
+
+### 13.5 The experiment: does pretraining on GUI traces help? (measured 2027-01-01)
+
+Everything below ran on the real game; nothing is SimWorld. Scratch data:
+`~/.hermes/cache/scratch/fbot-t4ac3` (not in the repo).
+
+**Data.** GUI: 5 recorded runs (4 complete M1-M3 at speed 1 on seeds 424242, 7480452, 3199272,
+1856594; one stopped in M1) + the one backfilled run with an M1-M3 part = 6 views, 1124 steps,
+4 seeds. LAN (sections 2-8, collected again for this experiment because no earlier corpus or
+checkpoint exists on this machine): 3 training seeds (7480452, 1981967, 6400026; 17 traces,
+1432 steps; 5 of 6 compiler runs reached M3) and the 6 held-out seeds (12 traces, 1450 steps;
+4 of 6 compiler runs reached M3). Two more GUI runs (seed 424242) were recorded afterwards
+for the overhead pairing and are not in the numbers below.
+
+**Signal test, train = GUI views only, test = LAN held-out seeds** (`pretrain signal
+--gui-only`; 8 of 24 pairs pass):
+
+| family | extractor | rows train/test | skill | boot lo | verdict |
+|---|---|---|---|---|---|
+| `L1_macro_mapped` (policy, behaviour cloning) | az172-v1 | 307/288 | 0.308 | 0.242 | SIGNAL |
+| `L1_macro_mapped` | raw-counts-v1 | 307/288 | 0.454 | 0.410 | SIGNAL |
+| `L2_to_end` (value) | az172-v1 | 1124/1450 | 0.110 | -0.041 | **NO-SIGNAL** |
+| `L2_success` | az172-v1 | 1124/1450 | 0.129 | 0.019 | NO-SIGNAL (not under the shuffle null) |
+| `L3_next_inventory`, `L3_next_power`, `L5_step_ticks` | both | 1124/1450 | 0.18-0.75 | > 0 | SIGNAL |
+
+So the GUI traces carry a **policy** signal that transfers to unseen seeds of the LAN bot (held-out
+accuracy of the pretrained net 26.4 % over 36 mappable actions, loss 2.36 against 3.48 for the
+constant), and **no value signal**: four seeds and five complete episodes do not predict time to
+the goal on other maps, even after the clock scaling. The value head was therefore not
+pretrained, by the rule of section 5. With LAN training seeds the same value family passes
+(skill 0.084, boot lo 0.007, 3 seeds) and the macro policy family has too few rows
+(157 < 200: INSUFFICIENT), so the LAN-only net has a value head and an untrained policy head.
+
+**Nets** (`az/traces/train.py`, 400 steps, width 256, 3 blocks, CPU):
+
+| net | trained on | heads |
+|---|---|---|
+| `gui-pretrain` | GUI views | policy (307 rows) + 3 aux |
+| `lan-base` (the comparison: this experiment's "current epoch") | LAN train | value + 5 aux |
+| `gui-then-lan` (the candidate) | `lan-base`'s data, warm-started from `gui-pretrain` | value + 5 aux, policy carried from pretraining |
+
+Held-out value loss: `lan-base` 0.0487, `gui-then-lan` 0.0494 (constant 0.0878). Pretraining did
+not improve the value head offline.
+
+**Paired real evaluation** (`az.real.episode --net X --sims 64`, pristine, seed 424242, 6 pairs
+side by side, a failed episode counts 7200 s, `stats.paired_decision`):
+
+| | reached the goal | time counted | moves | what it played | game seconds at the end |
+|---|---|---|---|---|---|
+| `gui-then-lan` (pretrained) | 0 of 6 | 7200 s each | 138-141 | 1 `mine`, 137-140 `wait(20)` | 3005-3012 (cut off at `--max-game-s`) |
+| `lan-base` | 0 of 6 | 7200 s each | 160 | 3 `mine`, 1 `build_pair`, 156 `wait(10)` | 1711-1743 (move limit) |
+| scripted reference plan (1 episode, same setup) | yes | 1696.2 s | 52 | `az/guide.py` | 1731.7 |
+
+`paired_decision`: n = 6, mean gain 0.0 s, 90 % interval [0.0, 0.0], p = 1.0, 0 wins: **not
+significant, no promotion.** All 12 episodes were pristine and none failed for an
+infrastructure reason.
+
+**Pretraining on the GUI traces did not help on the real game.** Neither net plays: both wait
+out the episode, the pretrained one slightly more passively (one action that is not a wait
+against four). The behaviour-cloned policy head predicts the bot's mine / craft / research /
+wait steps on unseen seeds, but a search that must also place, feed and connect machines gets
+no prior for those from it (the composite macro actions have no label in a primitive trace),
+and a value head trained on 1432 states of scripted runs does not tell progress from waiting.
+Both nets are far below the scripted plan, so the tie says nothing fine about pretraining;
+it says a net from this little data, with or without GUI traces, is not a player.
+
+**What this does not show.** The comparison net is a 3-seed reproduction, not the 8-epoch net of
+section 8 (its checkpoint is not on this machine). One evaluation map. The policy labels cover
+the four primitive kinds that are a macro action alone (61 of ~220 steps per run).
+
+**Also found** (reported to the card, not fixed here): `--device cpu` still ran the trainer in
+the ROCm torch shell, whose import blocks in the kernel's DRM driver while another process
+holds the GPU (fixed here: `epochs.CPU`); `--fast 10` could not be reached under this load
+(`FastModeError`), so the recorded runs are speed 1; a collect job that is interrupted and
+played again appends its steps to the first attempt's `steps.jsonl` (4 held-out scripted traces
+failed `validate` with "record N has index 0"); the research-progress oracle of concurrent runs
+shares one port ("research read failed: factorio exited early" in every concurrent run, retried);
+the scripted and perturbed macro plans fail on most seeds at their first `clear`
+("nothing to mine").

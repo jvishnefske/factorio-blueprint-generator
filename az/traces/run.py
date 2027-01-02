@@ -109,6 +109,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--port-base", type=int, default=38120)
     ap.add_argument("--npz", type=Path, help="the net to check (check)")
     ap.add_argument("--train-steps", type=int, default=400)
+    ap.add_argument(
+        "--device",
+        default="auto",
+        choices=("auto", "cpu", "cuda"),
+        help="the trainer's device (cpu: never touch the GPU, e.g. while another job holds it)",
+    )
     args = ap.parse_args(argv)
     root = confined(args.root, SCRATCH_ROOT)
     ledger = epochs.EpochLedger(root / "epochs.jsonl")
@@ -127,6 +133,7 @@ def main(argv: list[str] | None = None) -> int:
         workers=args.workers,
         port_base=args.port_base,
         train_steps=args.train_steps,
+        device=args.device,
     )
     if args.command == "next-seed":
         return _next_seed(cfg, ledger)

@@ -236,6 +236,13 @@ def test_rocm_train_builds_the_command(tmp_path, monkeypatch):
     assert seen["cmd"][:4] == ["nix-shell", "--impure", "-p", epochs.ROCM]
     assert "--init" in seen["cmd"][-1]
     assert "--data-seed 77" in seen["cmd"][-1]
+    assert "--device auto" in seen["cmd"][-1]
+    cpu = epochs.EpochConfig(
+        root=cfg.root, lan_root=cfg.lan_root, code_dir=cfg.code_dir, device="cpu"
+    )
+    epochs.rocm_train(cpu, tmp_path / "d.npz", tmp_path / "ck", "epoch-02", None, 2, 77)
+    assert "--device cpu" in seen["cmd"][-1]
+    assert seen["cmd"][3] == epochs.CPU  # the CPU build: the ROCm one opens the GPU on import
     epochs.rocm_train(cfg, tmp_path / "d.npz", tmp_path / "ck", "epoch-02", None, 2, 77)
     assert "--init" not in seen["cmd"][-1]
 

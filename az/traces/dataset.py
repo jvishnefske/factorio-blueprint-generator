@@ -29,9 +29,11 @@ VALUE_FAMILY = "L2_to_end"
 POLICY_FAMILY = "L1_macro"
 
 
-def value_target(log1p_seconds: np.ndarray, complete: bool) -> np.ndarray:
-    """The value-head target from the L2_to_end label (log1p seconds)."""
-    seconds = np.expm1(np.asarray(log1p_seconds, dtype=np.float64))
+def value_target(log1p_seconds: np.ndarray, complete: bool, time_scale: float = 1.0) -> np.ndarray:
+    """The value-head target from the L2_to_end label (log1p seconds). `time_scale` converts
+    the seconds of a trace whose clock is not the pristine LAN bot's (a GUI run: header
+    ``value_time_scale``, az/traces/pretrain.py) before they are normalised."""
+    seconds = np.expm1(np.asarray(log1p_seconds, dtype=np.float64)) * time_scale
     v = -np.minimum(seconds / macro.T_SCALE, 1.0)
     if not complete:
         v = v - macro.TRUNCATION_PENALTY
@@ -77,7 +79,10 @@ def _build_split(
     m = np.concatenate(ms)
     if name == "value":
         parts = [
-            value_target(ls.y[:, 0], L.is_success(t)) for ls, t in zip(sets, used, strict=True)
+            value_target(
+                ls.y[:, 0], L.is_success(t), float(t.header.get("value_time_scale") or 1.0)
+            )
+            for ls, t in zip(sets, used, strict=True)
         ]
         y = np.concatenate(parts)
         m = np.ones(len(y), dtype=bool)
