@@ -121,7 +121,8 @@ def test_the_tap_writes_frames_on_a_thread_of_its_own(tmp_path):
     tap = make_tap(tmp_path, TapProc(pipe))
     tap.offer(b"one")
     assert wait_for(lambda: pipe.writes == [b"one"])
-    assert tap.close() == 0 and pipe.closed and tap.dead is None and tap.frames == 1
+    rc = tap.close()
+    assert rc == 0 and pipe.closed and tap.dead is None and tap.frames == 1
 
 
 def test_a_stalled_encoder_never_makes_the_caller_wait_and_the_newest_frame_wins(tmp_path):
@@ -145,7 +146,8 @@ def test_a_dead_encoder_closes_the_tap_and_offering_goes_on_harmlessly(tmp_path)
     tap.offer(b"x")
     assert wait_for(lambda: tap.dead is not None)
     tap.offer(b"y")  # no exception, no wait
-    assert tap.close() == 1 and "exited" in tap.dead
+    rc = tap.close()
+    assert rc == 1 and "exited" in tap.dead
 
 
 def test_a_tap_that_cannot_start_ffmpeg_is_dead_not_raising(tmp_path):
@@ -155,12 +157,14 @@ def test_a_tap_that_cannot_start_ffmpeg_is_dead_not_raising(tmp_path):
     tap = stream.StreamTap(["ffmpeg"], tmp_path / "s.log", {}, popen=boom)
     assert "could not start" in tap.dead
     tap.offer(b"x")
-    assert tap.close() is None
+    rc = tap.close()
+    assert rc is None
 
 
 def test_an_encoder_that_exits_nonzero_at_the_end_is_reported(tmp_path):
     tap = make_tap(tmp_path, TapProc(Pipe(), code=3))
-    assert tap.close() == 3 and tap.dead == "the stream encoder exited 3"
+    rc = tap.close()
+    assert rc == 3 and tap.dead == "the stream encoder exited 3"
 
 
 def test_an_encoder_that_will_not_finish_is_killed_not_waited_for(tmp_path):
@@ -168,7 +172,8 @@ def test_an_encoder_that_will_not_finish_is_killed_not_waited_for(tmp_path):
     tap = make_tap(tmp_path, proc)
     tap.offer(b"x")
     assert wait_for(lambda: tap.frames == 1)
-    assert tap.close() == -9 and proc.killed and "killed" in tap.dead
+    rc = tap.close()
+    assert rc == -9 and proc.killed and "killed" in tap.dead
 
 
 # -- the page -----------------------------------------------------------------------------

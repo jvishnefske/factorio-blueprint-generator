@@ -140,16 +140,20 @@ def xwd_file(path: Path, width=4, height=2, pad=0, byte_order=0) -> bytes:
 def test_frame_source_reads_tight_pixels_and_follows_a_new_x_server(tmp_path):
     fb = tmp_path / "Xvfb_screen0"
     source = video.FrameSource(fb)
-    assert not source.open() and source.stale()  # no server yet
+    opened = source.open()
+    assert not opened and source.stale()  # no server yet
     pixels = xwd_file(fb)
-    assert source.open()
+    opened = source.open()
+    assert opened
     assert source.size == (4, 2) and source.pix_fmt == "bgr0"
     assert source.frame() == pixels and not source.stale()
     # the X server is restarted: a new file under the same name
     fb.unlink()
     assert source.stale()
     padded = xwd_file(fb, pad=4)
-    assert source.stale() and source.open()
+    assert source.stale()
+    opened = source.open()
+    assert opened
     assert source.frame() == padded  # row padding is stripped
     source.close()
     assert source.stale()
@@ -158,7 +162,8 @@ def test_frame_source_reads_tight_pixels_and_follows_a_new_x_server(tmp_path):
 def test_frame_source_refuses_a_screen_it_cannot_encode(tmp_path):
     fb = tmp_path / "Xvfb_screen0"
     fb.write_bytes(b"not an xwd file at all" * 10)
-    assert not video.FrameSource(fb).open()
+    opened = video.FrameSource(fb).open()
+    assert not opened
 
 
 # -- retention --------------------------------------------------------------------

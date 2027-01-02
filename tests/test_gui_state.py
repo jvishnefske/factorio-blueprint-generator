@@ -96,6 +96,7 @@ def test_grey_terrain_under_one_probe_is_still_the_world():
 
 class FakeSession(driver.GameSession):
     def __init__(self, states):
+        super().__init__(workdir=Path("fake-session"))  # nothing is written: the fake never boots
         self.states = list(states)
         self.keys = []
 

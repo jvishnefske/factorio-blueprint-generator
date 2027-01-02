@@ -142,6 +142,19 @@ def run_html(name: str, run_dir: Path) -> str:
     )
 
 
+def _listed_run(base_dir: Path, name: str) -> Path | None:
+    """The run directory called ``name``, as the root's own listing has it; None if there is none.
+
+    A request names a run, but the path served is the one the listing gives, so nothing the
+    client sends is joined onto the root."""
+    if not RUN_RE.fullmatch(name):
+        return None
+    try:
+        return next((d for d in base_dir.iterdir() if d.name == name and d.is_dir()), None)
+    except OSError:  # the root itself is missing or unreadable
+        return None
+
+
 def make_handler(root: Path) -> type[BaseHTTPRequestHandler]:
     """Create a request handler class bound to ``root``."""
     base_dir = Path(root)
@@ -172,17 +185,21 @@ def make_handler(root: Path) -> type[BaseHTTPRequestHandler]:
             if not parts:
                 self._send(200, "text/html; charset=utf-8", index_html(base_dir).encode())
                 return
-            if not RUN_RE.fullmatch(parts[0]) or not (base_dir / parts[0]).is_dir():
+            run_dir = _listed_run(base_dir, parts[0])
+            if run_dir is None:
                 self._send(404, "text/plain", b"not found")
                 return
-            run_dir = base_dir / parts[0]
             if len(parts) == 1:
-                self._send(200, "text/html; charset=utf-8", run_html(parts[0], run_dir).encode())
+                page = run_html(run_dir.name, run_dir)
+                self._send(200, "text/html; charset=utf-8", page.encode())
                 return
-            if len(parts) != 2 or parts[1] not in ALLOWED or not (run_dir / parts[1]).is_file():
+            # the file's name is ALLOWED's own key, never the request's string
+            wanted = parts[1] if len(parts) == 2 else None
+            filename = next((f for f in ALLOWED if f == wanted), None)
+            if filename is None or not (run_dir / filename).is_file():
                 self._send(404, "text/plain", b"not found")
                 return
-            self._file(run_dir / parts[1], ALLOWED[parts[1]])
+            self._file(run_dir / filename, ALLOWED[filename])
 
         def do_HEAD(self) -> None:  # noqa: N802
             self.do_GET()

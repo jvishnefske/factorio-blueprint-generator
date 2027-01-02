@@ -1668,7 +1668,6 @@ class Compiler:
             # The pair has to run long enough to smelt `take` plates: the
             # furnace burns for take x recipe time, the drill for as long as it
             # takes to mine the ore that feeds it.
-            smelt_seconds = take_seconds = 0.0
             fuel: list[tuple[tuple[float, float], int]] = []
             for drill, furnace, take in loads:
                 smelt_seconds = take * self.gd.recipes[plate].energy

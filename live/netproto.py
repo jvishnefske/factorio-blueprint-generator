@@ -203,7 +203,7 @@ def encode_header(h: Header) -> bytes:
     b0 = h.type | (0x40 if h.fragmented else 0) | (0x80 if h.last_fragment else 0)
     b0 |= 0x20 if h.random_bit else 0
     w.u8(b0)
-    needs_id = not (h.type in _NO_ID_TYPES and not h.fragmented)
+    needs_id = h.type not in _NO_ID_TYPES or bool(h.fragmented)
     if needs_id:
         w.u16((h.msg_id or 0) | (0x8000 if h.confirms else 0))
     elif h.confirms:

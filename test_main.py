@@ -2,12 +2,12 @@ import json
 
 import pytest
 
-import main
 from main import (
     FitnessEvaluator,
     GameDataLoader,
     ProductionCalculator,
     StateManager,
+    main,
 )
 from models import (
     BlueprintState,
@@ -370,4 +370,4 @@ def test_evaluate_returns_footprint_plus_production_cost(fitness_evaluator):
 
 
 def test_main():
-    main.main()
+    main()

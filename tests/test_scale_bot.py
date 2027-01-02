@@ -203,7 +203,8 @@ def test_walk_leg_stops_walking_even_when_cut_short():
 
 def test_walk_leg_normal_completion():
     acts = []
-    assert L.walk_leg(lambda k, d: acts.append(k), lambda s: None, (0, 1), 4, 10, 11) is None
+    result = L.walk_leg(lambda k, d: acts.append(k), lambda s: None, (0, 1), 4, 10, 11)
+    assert result is None
     assert acts == [10, 11]
 
 
@@ -336,7 +337,8 @@ class FakeGame:
 
 def test_cycle_order_and_durations():
     game, waits = FakeGame(), []
-    assert L.run_cycle(game, lambda s: waits.append(s), (540, 270)) is None
+    result = L.run_cycle(game, lambda s: waits.append(s), (540, 270))
+    assert result is None
     assert game.calls == [
         ("hold", "d", 3.0),
         ("hold", "a", 3.0),
@@ -700,10 +702,6 @@ def test_headless_run_sigterm_path(botmod, monkeypatch, tmp_path, capsys):
 def test_headless_exits_nonzero_when_the_server_dies(botmod, monkeypatch, capsys):
     client = FakeClient()
     patch_headless(monkeypatch, botmod, client)
-
-    def die(self):
-        self.stopped = True
-
     sd = L.Shutdown()
     args = L.parse_bot_args(
         ["--mode", "headless", "--root", str(SCRATCH / "unit" / "h"), "--port", "35801"]

@@ -96,7 +96,7 @@ class Rcon:
                 if abs(float(got) - speed) < 1e-6:
                     return
             except ValueError:
-                pass
+                pass  # a reply that is not a number is not the new speed: ask again
         raise RconError(f"game.speed did not become {speed} after {tries} tries")
 
     def researched(self, tech: str) -> bool:

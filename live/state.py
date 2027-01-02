@@ -485,17 +485,23 @@ class State:
             owned.append(wm)
 
         mem_fd = os.open(f"/proc/{pid}/mem", os.O_RDONLY)
-        st = cls(
-            pid=pid,
-            mem_fd=mem_fd,
-            base=base,
-            offsets=offs,
-            vtables=vtables,
-            controller=0,
-            wm=wm,
-            pose=pose,
-            tick=tick,
-        )
+        try:
+            st = cls(
+                pid=pid,
+                mem_fd=mem_fd,
+                base=base,
+                offsets=offs,
+                vtables=vtables,
+                controller=0,
+                wm=wm,
+                pose=pose,
+                tick=tick,
+            )
+        except BaseException:
+            os.close(
+                mem_fd
+            )  # st owns the descriptor once it is built; st.close() closes it after that
+            raise
         st._owned = owned
         try:
             st.controller = st._harvest_controller(session, log=log)

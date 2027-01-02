@@ -125,6 +125,6 @@ def serve(root: Path | str, port: int, lan: bool = False, log=print) -> None:
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        pass
+        pass  # Ctrl-C stops the status page; the server is closed below
     finally:
         server.server_close()

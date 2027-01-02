@@ -513,7 +513,7 @@ class SimMap:
                         if base:
                             # Richer in the middle, as a real patch is: 1.5x
                             # the base at the centre down to 0.5x at the rim.
-                            edge = math.sqrt(dx * dx + dy * dy) / max(1, radius)
+                            edge = math.hypot(dx, dy) / max(1, radius)
                             amounts[(cx + dx, cy + dy)] = max(1, int(base * (1.5 - edge)))
 
         # Generous patches on purpose: a real Nauvis start has several of each
@@ -1559,7 +1559,6 @@ class SimWorld:
         if minable is None:
             ent.status = NO_RESOURCE
             return
-        ratio = 1.0
         if drill["energy"] == "burner":
             ratio = self._burn(ent, drill["energy_usage"] * dt)
             if ratio <= 1e-9:

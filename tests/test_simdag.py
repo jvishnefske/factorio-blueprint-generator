@@ -13,7 +13,6 @@ from pathlib import Path
 
 import pytest
 
-import live.simdag as simdag
 from live.simdag import (
     Incremental,
     LayerItem,
@@ -470,15 +469,14 @@ def test_5000_node_random_layered_dag_orders_under_100ms() -> None:
 def test_incremental_caching_and_remove_node_invalidation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls = 0
-    real_update_order = simdag.update_order
+    calls: list[UpdateGraph] = []  # one entry per recomputation
+    real_update_order = update_order
 
     def counting_update_order(graph: UpdateGraph) -> list[list[LayerItem]]:
-        nonlocal calls
-        calls += 1
+        calls.append(graph)
         return real_update_order(graph)
 
-    monkeypatch.setattr(simdag, "update_order", counting_update_order)
+    monkeypatch.setattr("live.simdag.update_order", counting_update_order)
 
     inc = Incremental()
     assert inc.version == 0
@@ -490,17 +488,17 @@ def test_incremental_caching_and_remove_node_invalidation(
     inc.add_edge("a", "b")
     inc.add_edge("b", "c")
     assert inc.version == 5
-    assert calls == 0  # lazy: nothing computed yet
+    assert len(calls) == 0  # lazy: nothing computed yet
 
     order1 = inc.update_order()
     assert order1 == [["a"], ["b"], ["c"]]
     assert inc.is_cached
-    assert calls == 1
+    assert len(calls) == 1
 
     # Repeated call hits cache without recomputing.
     order2 = inc.update_order()
     assert order2 is order1
-    assert calls == 1
+    assert len(calls) == 1
 
     # Failed mutation must NOT invalidate cache or bump version.
     with pytest.raises(KeyError):
@@ -512,22 +510,22 @@ def test_incremental_caching_and_remove_node_invalidation(
     inc.remove_node("b")
     assert inc.version == 6
     assert not inc.is_cached
-    assert calls == 1  # still lazy until queried
+    assert len(calls) == 1  # still lazy until queried
 
     order3 = inc.update_order()
     assert order3 == [["a", "c"]]
     assert inc.is_cached
-    assert calls == 2
+    assert len(calls) == 2
 
     # remove_edge and invalidate also bump version and clear cache.
     inc.add_edge("a", "c")
     assert inc.update_order() == [["a"], ["c"]]
-    assert calls == 3
+    assert len(calls) == 3
 
     inc.remove_edge("a", "c")
     assert not inc.is_cached
     assert inc.update_order() == [["a", "c"]]
-    assert calls == 4
+    assert len(calls) == 4
 
     v_before = inc.version
     inc.invalidate()

@@ -29,22 +29,27 @@ SCRATCH = Path(SCRATCH_ROOT) / "fbot-scale" / "pytest-game"
 pytestmark = pytest.mark.game
 
 
+def _udp_bindable(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        try:
+            sock.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
 def free_port() -> int:
-    for port in range(35800, 35900):
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            try:
-                sock.bind(("127.0.0.1", port))
-            except OSError:
-                continue
-            return port
-    pytest.skip("no free UDP port in 35800-35899")
+    port = next((p for p in range(35800, 35900) if _udp_bindable(p)), None)
+    if port is None:
+        pytest.skip("no free UDP port in 35800-35899")
+    return port
 
 
 def free_display() -> str:
-    for n in range(290, 300):
-        if not Path(f"/tmp/.X11-unix/X{n}").exists():
-            return f":{n}"
-    pytest.skip("no free X display in :290-:299")
+    n = next((n for n in range(290, 300) if not Path(f"/tmp/.X11-unix/X{n}").exists()), None)
+    if n is None:
+        pytest.skip("no free X display in :290-:299")
+    return f":{n}"
 
 
 def gone(pid: int) -> bool:

@@ -323,11 +323,11 @@ def test_launch_is_reported_from_the_observed_count_only(tmp_path):
 
 
 class FakeSuite:
-    def __init__(self):
+    def __init__(self, tick=None):
         self.ensured = 0
         self.released = 0
         self.relocks = 3
-        self.tick = self
+        self.tick = self if tick is None else tick
         self.now = 1000
 
     def read(self):
@@ -535,8 +535,7 @@ class TickSuite(FakeSuite):
             return self.now
 
     def __init__(self):
-        super().__init__()
-        self.tick = self.Tick()
+        super().__init__(tick=self.Tick())
 
 
 def test_the_observer_sees_every_step_start_result_and_milestone(tmp_path):

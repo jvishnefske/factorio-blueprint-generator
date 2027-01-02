@@ -65,11 +65,20 @@ class ProcRef:
 class ProcOps(Protocol):
     """Everything the orchestrator asks of the operating system."""
 
-    def starttime(self, pid: int) -> int | None: ...
-    def sample(self, pid: int) -> procstat.ProcSample | None: ...
-    def descendants(self, pid: int) -> list[int]: ...
-    def send(self, pid: int, sig: int) -> None: ...
-    def read_sys(self) -> procstat.SysSample: ...
+    def starttime(self, pid: int) -> int | None:
+        """The process start time of `pid` (clock ticks since boot), None when it is gone."""
+
+    def sample(self, pid: int) -> procstat.ProcSample | None:
+        """CPU and memory of `pid` now, None when it is gone."""
+
+    def descendants(self, pid: int) -> list[int]:
+        """The pids below `pid` in the process tree."""
+
+    def send(self, pid: int, sig: int) -> None:
+        """Send signal `sig` to `pid`."""
+
+    def read_sys(self) -> procstat.SysSample:
+        """The whole system's CPU and memory now."""
 
 
 class RealOps:
@@ -112,18 +121,23 @@ class Handle(Protocol):
 
     def poll(self) -> int | None:
         """The leader's exit code, None while it runs."""
-        ...
 
-    def ready(self) -> bool: ...
-    def reported_pids(self) -> dict[str, int]: ...
-    def ups(self) -> float | None: ...
+    def ready(self) -> bool:
+        """True once the leader reports that the instance is up."""
+
+    def reported_pids(self) -> dict[str, int]:
+        """The pids the leader reports, by role."""
+
+    def ups(self) -> float | None:
+        """The instance's updates per second, None before the first report."""
+
     def hint(self) -> str:
         """A line or two of why it failed (log tail), for the event log."""
-        ...
 
 
 class Launcher(Protocol):
-    def start(self, inst_id: str, index: int) -> Handle: ...
+    def start(self, inst_id: str, index: int) -> Handle:
+        """Launch instance `inst_id` (the `index`-th) and return its handle."""
 
 
 @dataclass

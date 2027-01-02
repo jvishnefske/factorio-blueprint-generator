@@ -177,8 +177,10 @@ def test_x_listening_sees_a_real_listening_socket(monkeypatch):
     "marker",
     [
         b"  40.225 Checksum for script __level__/control.lua: 2722821277\n",
-        b"  12.000 Info ServerMultiplayerManager.cpp: "
-        b"changing state from(CreatingGame) to(InGame)\n",
+        (
+            b"  12.000 Info ServerMultiplayerManager.cpp: "
+            b"changing state from(CreatingGame) to(InGame)\n"
+        ),
     ],
 )
 def test_wait_loaded_returns_early_when_marker_appears(tmp_path, monkeypatch, marker):

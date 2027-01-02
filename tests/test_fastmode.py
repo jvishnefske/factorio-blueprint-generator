@@ -420,6 +420,10 @@ def test_slowed_runs_the_block_at_speed_one_and_restores_the_run_speed():
     assert fast.slowdowns == 1 and fast.commands == 2
 
 
+def _fail_the_block():
+    raise RuntimeError("boom")
+
+
 def test_slowed_restores_the_speed_even_when_the_block_fails():
     console = SpeedConsole(speed=6)
     with (
@@ -434,7 +438,7 @@ def test_slowed_restores_the_speed_even_when_the_block_fails():
             sleep=quiet,
         ),
     ):
-        raise RuntimeError("boom")
+        _fail_the_block()
     assert console.speed == 6
 
 

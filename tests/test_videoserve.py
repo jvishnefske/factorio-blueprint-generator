@@ -409,3 +409,13 @@ def test_cli_defaults_and_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     assert videoserve.main(["--root", str(tmp_path), "--bind", "127.0.0.1", "--port", "0"]) == 0
     assert seen[-1] == (tmp_path, "127.0.0.1", 0)
+
+
+def test_listed_run_comes_from_the_roots_own_listing(tmp_path: Path) -> None:
+    assert videoserve._listed_run(tmp_path / "missing", "run-1") is None  # no root at all
+    (tmp_path / "run-1").mkdir()
+    (tmp_path / "run-2").write_text("not a directory")
+    assert videoserve._listed_run(tmp_path, "run-1") == tmp_path / "run-1"
+    assert videoserve._listed_run(tmp_path, "run-2") is None
+    assert videoserve._listed_run(tmp_path, "run-3") is None
+    assert videoserve._listed_run(tmp_path, "../run-1") is None

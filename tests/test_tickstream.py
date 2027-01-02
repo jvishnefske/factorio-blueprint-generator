@@ -210,12 +210,11 @@ class TestWorldStream:
     def test_multicast_observes_once_per_tick_and_stops_after_unsubscribe(self) -> None:
         clock = FakeClock(0)
         sched = TickScheduler(clock.read)
-        observe_calls = 0
+        observe_calls: list[int] = []  # one entry per observe()
 
         def observe() -> int:
-            nonlocal observe_calls
-            observe_calls += 1
-            return observe_calls
+            observe_calls.append(len(observe_calls) + 1)
+            return len(observe_calls)
 
         stream = world_stream(clock.read, observe, sched)
         a: list[tuple[int, int]] = []
@@ -225,7 +224,7 @@ class TestWorldStream:
 
         clock.step(1)
         sched.advance()
-        assert observe_calls == 1
+        assert len(observe_calls) == 1
         assert a == [(1, 1)]
         assert b == [(1, 1)]
 
@@ -233,7 +232,7 @@ class TestWorldStream:
         sub_b.dispose()
         clock.step(3)
         sched.advance()
-        assert observe_calls == 1
+        assert len(observe_calls) == 1
         assert stream.dropped == 0
 
     def test_observe_exception_propagates_to_on_error(self) -> None:

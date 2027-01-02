@@ -222,8 +222,8 @@ class FakeMemory(SM.ServerMemory):
     """ServerMemory over the Image file: same read/position/characters API."""
 
     def __init__(self, path):
-        self.pid = os.getpid()
-        self.character_vptr = vptr(CHAR_REL)
+        super().__init__(os.getpid(), vptr=vptr(CHAR_REL))
+        os.close(self.fd)  # this process's own memory: swapped for the image file
         self.fd = os.open(path, os.O_RDONLY)
         self.path = path
 

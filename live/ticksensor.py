@@ -252,13 +252,41 @@ class TickSensor:
         must be showing when called. `speed` is the game speed (fast mode,
         live/fastmode.py): the scan accepts up to that many times the rate.
         """
+        mem_fd = os.open(f"/proc/{session.pid}/mem", os.O_RDONLY)
+        try:
+            return cls._find_on(
+                mem_fd,
+                session=session,
+                refine_passes=refine_passes,
+                region_max=region_max,
+                verbose=verbose,
+                pause=pause,
+                unpause=unpause,
+                speed=speed,
+            )
+        except BaseException:
+            os.close(mem_fd)  # the result owns the descriptor once this returns
+            raise
+
+    @classmethod
+    def _find_on(
+        cls,
+        mem_fd: int,
+        session: GameSession,
+        refine_passes: int = 3,
+        region_max: int = 1 << 30,
+        verbose: bool = True,
+        pause=None,
+        unpause=None,
+        speed: float = 1.0,
+    ) -> TickSensor:
+        """find() over an open ``/proc/<pid>/mem`` descriptor, which the result then owns."""
         hi_hz = SCAN_HI_HZ * max(1.0, float(speed))
         t0 = time.monotonic()
         log = print if verbose else (lambda *a, **k: None)
         pid = session.pid
         pause = pause or (lambda: session.key("Escape"))
         unpause = unpause or (lambda: session.key("Escape"))
-        mem_fd = os.open(f"/proc/{pid}/mem", os.O_RDONLY)
 
         regions = parse_maps(Path(f"/proc/{pid}/maps").read_text(), max_size=region_max)
         log(f"[tick] {len(regions)} regions, {sum(r.size for r in regions) / 1e6:.0f} MB")

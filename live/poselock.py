@@ -200,10 +200,35 @@ def find(
     walk_ticks: int = 30,
 ) -> PoseSensor:
     """Differential int32 scan + tick-exact refinement (no prior knowledge)."""
+    mem_fd = os.open(f"/proc/{session.pid}/mem", os.O_RDONLY)
+    try:
+        return _find_on(
+            mem_fd,
+            session=session,
+            xi=xi,
+            tick=tick,
+            region_max=region_max,
+            verbose=verbose,
+            walk_ticks=walk_ticks,
+        )
+    except BaseException:
+        os.close(mem_fd)  # the result owns the descriptor once this returns
+        raise
+
+
+def _find_on(
+    mem_fd: int,
+    session,
+    xi: XInput,
+    tick: TickSensor,
+    region_max: int = 1 << 30,
+    verbose: bool = True,
+    walk_ticks: int = 30,
+) -> PoseSensor:
+    """find() over an open ``/proc/<pid>/mem`` descriptor, which the result then owns."""
     t0 = time.monotonic()
     pid = session.pid
     log = print if verbose else (lambda *a, **k: None)
-    mem_fd = os.open(f"/proc/{pid}/mem", os.O_RDONLY)
 
     regions = parse_maps(Path(f"/proc/{pid}/maps").read_text(), max_size=region_max)
     with stopped(pid):
@@ -236,10 +261,37 @@ def find_by_value(
 ) -> PoseSensor:
     """Value-prior scan: keep int32 (x,y) pairs inside the expected box, then
     tick-exact refinement. Fast path when the oracle knows the position."""
+    mem_fd = os.open(f"/proc/{session.pid}/mem", os.O_RDONLY)
+    try:
+        return _find_by_value_on(
+            mem_fd,
+            session=session,
+            xi=xi,
+            tick=tick,
+            expect=expect,
+            tol_tiles=tol_tiles,
+            region_max=region_max,
+            verbose=verbose,
+        )
+    except BaseException:
+        os.close(mem_fd)  # the result owns the descriptor once this returns
+        raise
+
+
+def _find_by_value_on(
+    mem_fd: int,
+    session,
+    xi: XInput,
+    tick: TickSensor,
+    expect: tuple[float, float],
+    tol_tiles: float = 40.0,
+    region_max: int = 1 << 30,
+    verbose: bool = True,
+) -> PoseSensor:
+    """find_by_value() over an open ``/proc/<pid>/mem`` descriptor, which the result then owns."""
     t0 = time.monotonic()
     pid = session.pid
     log = print if verbose else (lambda *a, **k: None)
-    mem_fd = os.open(f"/proc/{pid}/mem", os.O_RDONLY)
     lo_x, hi_x = (expect[0] - tol_tiles) * 256, (expect[0] + tol_tiles) * 256
     lo_y, hi_y = (expect[1] - tol_tiles) * 256, (expect[1] + tol_tiles) * 256
 

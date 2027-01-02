@@ -281,7 +281,8 @@ def test_close_twice_and_context_manager(tmp_path):
     with fmt.TraceWriter(tmp_path / "c", header()) as w:
         w.add_snapshot({"tick": 1})
     w.close()  # the second close is a no-op
-    assert fmt.Trace.open(tmp_path / "c").closed
+    trace = fmt.Trace.open(tmp_path / "c")
+    assert trace.closed
 
 
 def test_empty_streams_leave_no_stray_files(tmp_path):

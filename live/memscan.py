@@ -362,9 +362,41 @@ class PoseSensor:
         sits right after x by walking south; finally live-verify (no SIGSTOP)
         that the winner tracks a commanded walk.
         """
+        mem_fd = os.open(f"/proc/{session.pid}/mem", os.O_RDONLY)
+        try:
+            return cls._find_on(
+                mem_fd,
+                session=session,
+                max_passes=max_passes,
+                hold=hold,
+                settle=settle,
+                converge_at=converge_at,
+                region_max=region_max,
+                verbose=verbose,
+                expect=expect,
+                expect_tol=expect_tol,
+            )
+        except BaseException:
+            os.close(mem_fd)  # the result owns the descriptor once this returns
+            raise
+
+    @classmethod
+    def _find_on(
+        cls,
+        mem_fd: int,
+        session: GameSession,
+        max_passes: int = 14,
+        hold: float = 0.8,
+        settle: float = 0.4,
+        converge_at: int = 40,
+        region_max: int = 1 << 30,
+        verbose: bool = True,
+        expect: tuple[float, float] | None = None,
+        expect_tol: float = 120.0,
+    ) -> PoseSensor:
+        """find() over an open ``/proc/<pid>/mem`` descriptor, which the result then owns."""
         t0 = time.monotonic()
         pid = session.pid
-        mem_fd = os.open(f"/proc/{pid}/mem", os.O_RDONLY)
         log = print if verbose else (lambda *a, **k: None)
 
         maps_text = Path(f"/proc/{pid}/maps").read_text()
@@ -681,9 +713,45 @@ class CountSensor:
         `converge_at` candidates remain; the winner is the first candidate
         holding a plausible small total (< 10000), preferring int32 over int16.
         """
+        mem_fd = os.open(f"/proc/{session.pid}/mem", os.O_RDONLY)
+        try:
+            return cls._find_on(
+                mem_fd,
+                session=session,
+                sensor=sensor,
+                mine_burst=mine_burst,
+                rounds=rounds,
+                settle=settle,
+                idle_time=idle_time,
+                converge_at=converge_at,
+                max_extra=max_extra,
+                region_max=region_max,
+                verbose=verbose,
+                expect_range=expect_range,
+            )
+        except BaseException:
+            os.close(mem_fd)  # the result owns the descriptor once this returns
+            raise
+
+    @classmethod
+    def _find_on(
+        cls,
+        mem_fd: int,
+        session: GameSession,
+        sensor: PoseSensor,
+        mine_burst,
+        rounds: int = 6,
+        settle: float = 0.6,
+        idle_time: float = 1.5,
+        converge_at: int = 50,
+        max_extra: int = 8,
+        region_max: int = 1 << 30,
+        verbose: bool = True,
+        expect_range: tuple[int, int] = (2, 40),
+    ) -> CountSensor:
+        """find() over an open ``/proc/<pid>/mem`` descriptor, which the result then owns."""
         t0 = time.monotonic()
         pid = session.pid
-        mem_fd = os.open(f"/proc/{pid}/mem", os.O_RDONLY)
         log = print if verbose else (lambda *a, **k: None)
         pose_start = sensor.read()
 
