@@ -15,13 +15,21 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from live import stream, video  # noqa: E402
-from tests.test_video import FakeProc, needs_ffmpeg, recorder, xwd_file  # noqa: E402
+from tests.test_video import (  # noqa: E402
+    LIMIT,
+    FakeProc,
+    StopWhen,
+    needs_ffmpeg,
+    recorder,
+    xwd_file,
+)
 
 # -- the ffmpeg command ---------------------------------------------------------------
 
@@ -80,7 +88,7 @@ class Pipe:
         self.closed = False
 
     def write(self, data):
-        self.gate.wait(5)
+        self.gate.wait(LIMIT)
         if self.broken:
             raise BrokenPipeError
         self.writes.append(data)
@@ -109,7 +117,7 @@ def make_tap(tmp_path, proc):
     return stream.StreamTap(["ffmpeg"], tmp_path / "s.log", {}, popen=lambda *a, **kw: proc)
 
 
-def wait_for(cond, seconds=5.0):
+def wait_for(cond, seconds=LIMIT):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline and not cond():
         time.sleep(0.01)
@@ -129,10 +137,11 @@ def test_a_stalled_encoder_never_makes_the_caller_wait_and_the_newest_frame_wins
     pipe = Pipe()
     pipe.gate.clear()  # ffmpeg is not reading
     tap = make_tap(tmp_path, TapProc(pipe))
-    started = time.monotonic()
     for n in range(500):
         tap.offer(b"frame%d" % n)
-    assert time.monotonic() - started < 1.0  # offer() is a mailbox drop, not a pipe write
+    # offer() is a mailbox drop, not a pipe write: all 500 came back while the
+    # one write the pump thread could start is still stuck in the pipe
+    assert pipe.writes == []
     pipe.gate.set()
     assert wait_for(lambda: pipe.writes and pipe.writes[-1] == b"frame499")
     assert len(pipe.writes) < 500  # the frames nobody had time for were dropped
@@ -318,7 +327,8 @@ def test_serve_in_this_process_answers_then_stops_cleanly_on_sigterm(tmp_path, c
     answers = []
 
     def client_then_term():
-        for _ in range(100):
+        deadline = time.monotonic() + LIMIT
+        while time.monotonic() < deadline:
             try:
                 answers.append(fetch(f"http://127.0.0.1:{port}/stream.m3u8")[0])
                 break
@@ -365,7 +375,8 @@ def test_the_server_runs_as_its_own_process_and_stops_on_sigterm(tmp_path):
     try:
         base = f"http://127.0.0.1:{port}"
         ok = False
-        for _ in range(100):
+        deadline = time.monotonic() + LIMIT  # an interpreter start is slow on a busy host
+        while time.monotonic() < deadline and proc.poll() is None:
             try:
                 ok = fetch(base + "/stream.m3u8")[0] == 200
                 break
@@ -374,7 +385,7 @@ def test_the_server_runs_as_its_own_process_and_stops_on_sigterm(tmp_path):
         assert ok
     finally:
         proc.send_signal(signal.SIGTERM)
-        assert proc.wait(timeout=20) == 0
+        assert proc.wait(timeout=LIMIT) == 0
         assert b"serving" in proc.stderr.read()
         proc.stderr.close()
 
@@ -484,25 +495,40 @@ def test_finish_reports_a_stream_that_had_a_problem_without_failing_the_recordin
 # -- the capture loop, with a real ffmpeg -------------------------------------------------------
 
 
-def record_with_stream(tmp_path, seconds=5.0, size=(64, 48)):
+def record_with_stream(tmp_path, until, after=0, size=(64, 48)):
+    """Record with a live stream until `until(hls_dir, taps)` holds, and `after`
+    frames more (see StopWhen).
+
+    `taps` is what `video.start_tap` returned, so a test can wait on the tap's state.
+    """
     fb = tmp_path / "Xvfb_screen0"
     xwd_file(fb, width=size[0], height=size[1])
     out, hls = tmp_path / "run.mp4", tmp_path / "stream"
-    stop = threading.Event()
-    timer = threading.Timer(seconds, stop.set)
-    timer.start()
-    try:
+    taps = []
+    start_tap = video.start_tap
+
+    def spy(*args, **kwargs):
+        taps.append(start_tap(*args, **kwargs))
+        return taps[-1]
+
+    with (
+        mock.patch.object(video, "start_tap", spy),
+        StopWhen(until=lambda: until(hls, taps), after=after) as watch,
+    ):
         code = video.capture(
-            fb, out, None, fps=10, stats=tmp_path / "stats.json", stop=stop, hls_dir=hls
+            fb, out, None, fps=10, stats=tmp_path / "stats.json", stop=watch.stop, hls_dir=hls
         )
-    finally:
-        timer.cancel()
+    assert not watch.timed_out
     return code, out, hls, json.loads((tmp_path / "stats.json").read_text())
 
 
 @needs_ffmpeg
 def test_the_capture_leaves_a_valid_hls_playlist_and_segments_beside_the_run_video(tmp_path):
-    code, out, hls, stats = record_with_stream(tmp_path)
+    # ffmpeg writes the playlist when the first whole segment is done; half a
+    # second more puts frames in the second one
+    code, out, hls, stats = record_with_stream(
+        tmp_path, until=lambda hls, taps: (hls / stream.PLAYLIST).exists(), after=5
+    )
     assert code == 0 and stats["stream"]["error"] is None and stats["stream"]["exit"] == 0
     assert stats["stream"]["frames"] > 0
     playlist = (hls / "stream.m3u8").read_text()
@@ -516,14 +542,16 @@ def test_the_capture_leaves_a_valid_hls_playlist_and_segments_beside_the_run_vid
     # the run video is the same run, at its own size, unaffected
     info = video.probe(out)
     assert info["ok"] and (info["width"], info["height"]) == (64, 48)
-    assert info["frames"] >= stats["stream"]["frames"] - 3  # the tap saw what the recorder saw
+    # the tap is offered the recorder's frames and nothing else; it may skip some
+    assert 0 < stats["stream"]["frames"] <= stats["frames"] and info["frames"] > 0
 
 
 @needs_ffmpeg
 def test_a_stream_encoder_that_dies_does_not_touch_the_run_video(tmp_path, monkeypatch):
     # an encoder that exits at once: the stream is dead from the first frame
     monkeypatch.setattr(stream, "hls_cmd", lambda *a, **kw: [sys.executable, "-c", "pass"])
-    code, out, hls, stats = record_with_stream(tmp_path, seconds=1.5)
+    # ...once it has exited, which takes an interpreter start: wait for the tap to notice
+    code, out, hls, stats = record_with_stream(tmp_path, until=lambda hls, taps: taps[0].dead)
     assert code == 0 and stats["exit"] == 0
     assert stats["stream"]["error"]
     info = video.probe(out)
@@ -536,14 +564,11 @@ def test_an_unwritable_stream_directory_costs_the_run_nothing(tmp_path):
     blocked.write_text("a file where the directory should be")
     fb = tmp_path / "Xvfb_screen0"
     xwd_file(fb, width=64, height=48)
-    stop = threading.Event()
-    timer = threading.Timer(1.0, stop.set)
-    timer.start()
-    try:
-        code = video.capture(fb, tmp_path / "run.mp4", None, fps=10, stop=stop, hls_dir=blocked)
-    finally:
-        timer.cancel()
-    assert code == 0 and video.probe(tmp_path / "run.mp4")["ok"]
+    with StopWhen(frames=10) as watch:
+        code = video.capture(
+            fb, tmp_path / "run.mp4", None, fps=10, stop=watch.stop, hls_dir=blocked
+        )
+    assert code == 0 and not watch.timed_out and video.probe(tmp_path / "run.mp4")["ok"]
 
 
 def test_start_tap_is_off_without_a_directory_and_logs_when_it_cannot_start(

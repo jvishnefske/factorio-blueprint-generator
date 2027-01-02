@@ -44,10 +44,20 @@ SPEED_TRIES = 3  # the first /c only asks for confirmation; one spare
 MAX_SPEED = 64
 SWITCH_MEASURE_S = 0.5  # a speed change inside a run is checked on a shorter sample
 SWITCH_SETTLE_S = 0.3  # ... and measured sooner (the measurement is the check)
+CONSOLE_TRIES = 3  # presses of the console key / Return / Escape before giving up
+CONSOLE_POLL_S = 1.0  # how long a press may take to show on the screen
+CONSOLE_POLL_STEP_S = 0.1
+SAVE_WAIT_S = 30.0  # how long a blocking autosave may hold the Return back
+TICK_POLL_S = 0.05
+TICK_RUNS_S = 0.1  # the tick must be seen advancing across this much wall time
 
 
 class FastModeError(RuntimeError):
     """The game did not speed up."""
+
+
+class ConsoleError(FastModeError):
+    """The console did not open, or could not be closed again."""
 
 
 def validate_speed(speed) -> int | None:
@@ -67,8 +77,14 @@ def speed_command(speed: int) -> str:
 
 
 def reached(ups: float, speed: int) -> bool:
-    """Did the game speed up? Halfway from 60 to 60·N counts (the host may cap it)."""
-    return ups >= TICKS_PER_SECOND * (1 + (speed - 1) / 2)
+    """Did the game speed up? Anything a speed-1 game cannot do counts.
+
+    A game at speed 1 never runs above 60 UPS, so 1.5x is proof the command
+    ran; how close to 60·N it gets is the host's business. (Halfway to 60·N
+    was the bar until a host at load 50 on 20 cores ran a speed-10 save at
+    131-208 UPS and the boot refused it: "game speed 10 not reached".)
+    """
+    return ups >= TICKS_PER_SECOND * 1.5
 
 
 def measure_ups(tick, seconds: float = MEASURE_S, wall=time.monotonic, sleep=time.sleep) -> float:
@@ -81,14 +97,129 @@ def measure_ups(tick, seconds: float = MEASURE_S, wall=time.monotonic, sleep=tim
     return (k1 - k0) / (w1 - w0)
 
 
-def console_command(session, text: str, sleep=time.sleep, settle: float = COMMAND_SETTLE_S) -> None:
-    """Type one console command: open the console, type, Return."""
-    session.key(CONSOLE_KEY)
-    timed_sleep("fastmode.console.open", CONSOLE_OPEN_S, sleep=sleep)
+def console_state(session) -> bool | None:
+    """Is the console's input line open? None when the session cannot tell.
+
+    The console is not a GUI to the game (memory reads the world view with it
+    open), so the session looks at the screen (live/driver.GameSession.console_open).
+    """
+    probe = getattr(session, "console_open", None)
+    if probe is None:
+        return None
+    seen = probe()
+    return None if seen is None else bool(seen)
+
+
+def _console_reaches(session, want: bool, sleep, timeout: float = CONSOLE_POLL_S) -> bool | None:
+    """Poll until the console is `want` (open/closed); the last reading."""
+    seen = console_state(session)
+    waited = 0.0
+    while seen is not None and seen is not want and waited < timeout:
+        timed_sleep("fastmode.console.poll", CONSOLE_POLL_STEP_S, sleep=sleep)
+        waited += CONSOLE_POLL_STEP_S
+        seen = console_state(session)
+    return seen
+
+
+def close_console(session, sleep=time.sleep, log=print, tries: int = CONSOLE_TRIES) -> None:
+    """Escape out of an open console (its text is dropped); raise if it stays."""
+    for _ in range(tries):
+        if not console_state(session):  # closed, or a session that cannot tell
+            return
+        session.key("Escape")
+        _console_reaches(session, False, sleep)
+    if console_state(session):
+        raise ConsoleError(f"the console is still open after {tries} Escapes")
+
+
+def open_console(session, sleep=time.sleep, log=print, tries: int = CONSOLE_TRIES) -> bool:
+    """Open an *empty* console line and see it open; False if it never opened.
+
+    The console key toggles (live spike, run-20270101-103430's autosave): on
+    a line a lost Return left open it closes the line, and the command is
+    then typed into the world as key presses - E opens the character screen,
+    the letters walk. So a line that is already open is closed first (Escape
+    drops its text), and nothing is typed until the line is seen open.
+    """
+    if console_state(session):
+        log("[fast] the console was left open; closing it before the command")
+        close_console(session, sleep=sleep, log=log)
+    for attempt in range(1, tries + 1):
+        session.key(CONSOLE_KEY)
+        timed_sleep("fastmode.console.open", CONSOLE_OPEN_S, sleep=sleep)
+        seen = _console_reaches(session, True, sleep)
+        if seen is None or seen:
+            return True
+        log(f"[fast] the console did not open (try {attempt}/{tries})")
+    return False
+
+
+def game_runs(tick, sleep=time.sleep, timeout: float = SAVE_WAIT_S) -> bool | None:
+    """Wait until the simulation is seen running. False: it stood still for
+    `timeout`. None: this tick cannot be read, so there is nothing to wait on.
+
+    "Running" is the tick advancing on two looks at least TICK_RUNS_S apart:
+    the game has then read its input and updated since the first look.
+    """
+    try:
+        last = tick.read()
+        waited, moved_at = 0.0, None
+        while waited < timeout:
+            timed_sleep("fastmode.console.tick", TICK_POLL_S, sleep=sleep)
+            waited += TICK_POLL_S
+            now = tick.read()
+            if now != last:
+                if moved_at is not None and waited - moved_at >= TICK_RUNS_S:
+                    return True
+                moved_at = waited if moved_at is None else moved_at
+                last = now
+    except (OSError, RuntimeError, AttributeError):
+        return None
+    return False
+
+
+def console_command(
+    session,
+    text: str,
+    sleep=time.sleep,
+    settle: float = COMMAND_SETTLE_S,
+    log=print,
+    tick=None,
+) -> bool:
+    """Type one console command: open the console, type, Return - each seen.
+
+    A session that can see the console (``console_open``) is asked before the
+    text is typed and after the Return. A Return that did not register is
+    pressed again (the text is still in the line). True when the line took
+    the command; False when it never opened or never took the Return - it is
+    then closed with Escape, so the keys are the game's again. A line that
+    cannot be closed is a :class:`ConsoleError`: every later key would be
+    typed into it (run-20261214-181058, m5-0456).
+
+    With a `tick`, the Return waits until the simulation is seen running
+    after the text was typed. While an autosave blocks the game the line
+    still takes text and Return, but the key presses are kept for the next
+    update - and if the line is closed by then, that update reads them as
+    controls: "game.speed" opened the map (M) and the ghost-cursor picker (E)
+    and the run stood still in remote view (run-20270101-190121, m5-0779;
+    run.mp4 at 1:48:35). An update with the line still open drops them.
+    """
+    if not open_console(session, sleep=sleep, log=log):
+        log(f"[fast] the console never opened; {text!r} not sent")
+        return False
     session.type_text(text)
     timed_sleep("fastmode.console.type", TYPE_SETTLE_S, sleep=sleep)
-    session.key("Return")
-    timed_sleep("fastmode.console.settle", settle, sleep=sleep)
+    if tick is not None and game_runs(tick, sleep=sleep) is False:
+        log(f"[fast] the tick stood still for {SAVE_WAIT_S:.0f} s with {text!r} typed: Return now")
+    for attempt in range(1, CONSOLE_TRIES + 1):
+        session.key("Return")
+        if not _console_reaches(session, False, sleep):
+            timed_sleep("fastmode.console.settle", settle, sleep=sleep)
+            return True
+        log(f"[fast] Return did not close the console (try {attempt}/{CONSOLE_TRIES})")
+    close_console(session, sleep=sleep, log=log)
+    log(f"[fast] the console never took Return; closed it with Escape, {text!r} not sent")
+    return False
 
 
 @dataclass
@@ -140,7 +271,7 @@ def set_game_speed(
     sent = 0
     after = before
     for _ in range(tries):
-        console_command(session, speed_command(speed), sleep=sleep)
+        console_command(session, speed_command(speed), sleep=sleep, log=log, tick=tick)
         sent += 1
         after = measure(tick)
         log(f"[fast] sent {speed_command(speed)!r} ({sent}): {before:.0f} -> {after:.0f} UPS")
@@ -185,7 +316,9 @@ def switch_speed(
     """
     ups = 0.0
     for sent in range(1, tries + 1):
-        console_command(session, speed_command(speed), sleep=sleep, settle=SWITCH_SETTLE_S)
+        console_command(
+            session, speed_command(speed), sleep=sleep, settle=SWITCH_SETTLE_S, log=log, tick=tick
+        )
         for window in (SWITCH_MEASURE_S, 2 * SWITCH_MEASURE_S):
             ups = measure(tick, window)
             if at_speed(ups, speed):

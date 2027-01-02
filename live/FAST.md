@@ -14,7 +14,27 @@ What fast mode does and does not change:
   proceed." **That disables achievements for this game.** The save is a fresh one in the run
   directory, and `~/.factorio` is not touched. The report says `fast: N`, `pristine: false` and
   `fast_mode` (commands sent, UPS before and after, slow-downs).
-- The speed is verified on the measured tick rate, never assumed (`live/fastmode.py`).
+- The speed is verified on the measured tick rate, never assumed (`live/fastmode.py`). More than
+  1.5x of 60 UPS counts as "the command ran": a speed-1 game cannot do that, and how near 60·N the
+  game gets is the host's business (at load 50 on 20 cores a speed-10 save ran at 131-208 UPS).
+- The console is *seen* open before the command is typed and *seen* closed after the Return
+  (`GameSession.console_open`: the white icon at the end of the input line, read from Xvfb's
+  screen file; memory shows the world view either way). The console key toggles, so a line a lost
+  Return left open is closed with Escape first: without that the key closed it and the command
+  went to the world as key presses (live A/B on run-20270101-103430's autosave: the old code
+  needed two commands and the character walked 0.74 tiles; the new one sends one and it stays
+  put). A lost Return is pressed again; a line that never opens or never takes Return gets no
+  text or an Escape and the command counts as not sent; a line that cannot be closed raises
+  `ConsoleError`.
+- Return waits until the tick is seen running after the text was typed (`fastmode.game_runs`).
+  While an autosave blocks the game the line still takes text and Return, but the key presses are
+  kept for the next update, and if the line is closed by then that update reads them as controls:
+  "game.speed" opened the map (M) and the ghost-cursor picker (E), the walk keys panned the map and
+  run-20270101-190121 stood still from m5-0779 on (run.mp4 at 1:48:35). Forced live (text and
+  Return inside an autosave, 8 tries each): main opened the map 8 of 8 times, this code 0 of 8.
+- The map ("Remote view") is not the world view: memory shows no GUI and the tick runs on, so
+  `MemoryGui.state()` asks the screen (`GameSession.remote_view`, the full-screen frame) and says
+  `remote`; `close_all` Escapes out of it (two Escapes with the picker up, measured).
 - Input stays XTEST only. Memory reads stay read-only. Xvfb stays private.
 - The log audit (`assert_pristine`) **cannot see console commands typed into a GUI game.**
   run-20261212-202530 typed 80 of them and the audit was clean, because a GUI game logs no `/c`.

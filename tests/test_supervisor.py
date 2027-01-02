@@ -130,6 +130,22 @@ def test_satisfied_never_trusts_a_step_that_only_has_deltas():
     assert sv.satisfied(step, m.WorldView()) is False
 
 
+def test_an_insert_is_not_done_because_the_machine_holds_old_stock():
+    """run-20270101-190121, m5-0781: the furnace at (66, 28) still held plates
+    of the ore before; the insert that never happened was accepted."""
+    step = m.Step(
+        id="m5-0781-insert",
+        kind="insert",
+        params={"x": 66.0, "y": 28.0, "item": "copper-ore", "count": 6},
+        expect=[
+            m.entity_contains(66.0, 28.0, "copper-ore", 1, product="copper-plate"),
+            m.item_delta("copper-ore", at_most=-6),
+        ],
+    )
+    furnace = m.EntitySpec("stone-furnace", 66.0, 28.0, contents={"copper-plate": 3})
+    assert sv.satisfied(step, m.WorldView(entities=[furnace])) is False
+
+
 def test_satisfied_refuses_kinds_whose_absolute_check_can_pass_on_old_stock():
     step = m.Step(
         id="s",

@@ -162,6 +162,11 @@ class RealEnv:
             self.rig.start()
             self.backend = LanGame(self.rig)
         game = self.backend
+        served = getattr(self.rig, "terrain", None)  # the map of the game just started
+        wrong = sites.plan_mismatch(self.plan, served) if served is not None else None
+        if wrong:
+            self.close()
+            raise RuntimeError(f"the site plan is for another map than this game's: {wrong}")
         c = macro.consts()
         n_labs = 1.0
         self.world = RealWorld(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -57,6 +58,26 @@ def wait_for(pred, timeout=15.0):
     raise AssertionError("timed out")
 
 
+def wait_started(run_dir) -> None:
+    """Block until the worker of `run_dir` has written its whole 'started' line.
+
+    Until then nothing about the child is settled: Popen returns once the first
+    exec is done, but the script's interpreter may be a wrapper that execs the
+    real one, and /proc/<pid>/cmdline reads empty while an exec is in flight, so
+    `owned` says no and a signal is (rightly) not sent. The line is written after
+    the signal handlers are installed, by the final process image.
+    """
+    events = Path(run_dir) / P.EVENTS
+
+    def written():
+        try:
+            return events.read_bytes().endswith(b"\n")
+        except OSError:
+            return False
+
+    wait_for(written)
+
+
 @pytest.fixture
 def runner(tmp_path):
     script = tmp_path / "fake_worker.py"
@@ -97,7 +118,7 @@ def test_signal_and_adopt(runner, tmp_path):
     rj = run_json(tmp_path, "wait")
     h = runner.start(rj)
     try:
-        wait_for(lambda: (Path(rj["run_dir"]) / P.EVENTS).exists())
+        wait_started(rj["run_dir"])
         assert h.exit_record() is None
         assert R.owned(h.pid, rj["run_dir"])
         assert rj["run_dir"] in R.proc_cmdline(h.pid)
@@ -132,19 +153,38 @@ def test_crashed_child_is_lost(runner, tmp_path):
     assert wait_for(h.exit_record) == R.LOST
 
 
+#: Says it is running, then waits for a stdin that never comes (EOF if the test dies).
+_STAND_IN = "import sys; sys.stdout.write('r'); sys.stdout.flush(); sys.stdin.read()"
+
+
 def test_kill_owned_refuses_a_pid_without_the_marker(tmp_path):
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    # The child blocks on stdin, so it never exits on its own and cannot outlive the test.
+    child = subprocess.Popen(
+        [sys.executable, "-c", _STAND_IN, "the-marker"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    assert child.stdin is not None and child.stdout is not None
     try:
+        # Popen returns once the first exec is done, but sys.executable may be a
+        # wrapper that execs the interpreter, and /proc/<pid>/cmdline reads empty
+        # while an exec is in flight: kill_owned would then (rightly) refuse a
+        # process it cannot prove is its own. The byte comes from the final
+        # process image, so its command line is settled once it arrives.
+        assert child.stdout.read(1) == b"r"
         assert R.pid_alive(child.pid)
         assert not R.owned(child.pid, str(tmp_path / "some-run"))
         assert not R.kill_owned(child.pid, str(tmp_path / "some-run"))
         assert child.poll() is None  # untouched
-        assert R.kill_owned(child.pid, "time.sleep(30)")
-        child.wait(timeout=10)
+        assert R.kill_owned(child.pid, "the-marker")
+        # a bound on a failing run only: the signal is already sent
+        assert child.wait(timeout=60) == -signal.SIGKILL
     finally:
         if child.poll() is None:
             child.kill()
             child.wait()
+        child.stdin.close()
+        child.stdout.close()
     assert not R.kill_owned(None, "x")
     assert not R.pid_alive(None)
     assert not R.pid_alive(child.pid)
@@ -214,10 +254,10 @@ def test_daemon_drives_real_processes(runner, tmp_path):
     root = tmp_path / "orch"
     cfg = Config(slots=2, poll_seconds=0.02)
     db = D.open_db(root)
+    daemon = Daemon(root, cfg, runner, db=db, log=lambda m: None)
     try:
         wait_job = db.submit("w", "rollout", {"mode": "wait"}, 5, 10, root / "jobs")
         done_job = db.submit("d", "rollout", {"mode": "done"}, 5, 10, root / "jobs")
-        daemon = Daemon(root, cfg, runner, db=db, log=lambda m: None)
         daemon.recover()
         daemon.step()
         assert {j.state for j in db.jobs()} == {D.RUNNING}
@@ -231,6 +271,9 @@ def test_daemon_drives_real_processes(runner, tmp_path):
         assert db.job(wait_job).preemptions == 0
         assert daemon.active_count() == 0
     finally:
+        for handle in daemon.handles.values():
+            handle.proc.kill()  # never leave a worker behind, whatever failed above
+            handle.proc.wait()
         db.close()
 
 
@@ -239,15 +282,18 @@ def test_find_worker_pid_by_its_pidfile_or_by_its_command_line(runner, tmp_path)
     h = runner.start(rj)
     run_dir = Path(rj["run_dir"])
     try:
+        wait_started(run_dir)
         # no PID file yet: found by a /proc search for the run directory
-        assert wait_for(lambda: R.find_worker_pid(run_dir)) == h.pid
+        assert R.find_worker_pid(run_dir) == h.pid
         (run_dir / R.PIDFILE).write_text(str(h.pid))
         assert R.find_worker_pid(run_dir) == h.pid
         (run_dir / R.PIDFILE).write_text("1")  # stale: not ours, search again
         assert R.find_worker_pid(run_dir) == h.pid
-    finally:
         h.signal(R.SIG_CANCEL)
-        wait_for(h.exit_record)
+        assert wait_for(h.exit_record)["outcome"] == "cancelled"
+    finally:
+        h.proc.kill()  # never leave a worker behind, whatever failed above
+        h.proc.wait()
     (run_dir / R.PIDFILE).write_text("garbage")
     assert R.find_worker_pid(run_dir) is None
 
@@ -270,6 +316,7 @@ def test_a_restarted_daemon_adopts_a_worker_whose_pid_was_never_recorded(runner,
         daemon.step()
         run = db.runs(job_id=job)[0]
         first = daemon.handles[run.id]
+        wait_started(run.run_dir)  # findable by its command line from here on
         db.set_run(run.id, pid=None)  # the PID never made it into the state file
         again = Daemon(root, cfg, runner, db=db, log=lambda m: None)
         again.recover()
@@ -281,6 +328,7 @@ def test_a_restarted_daemon_adopts_a_worker_whose_pid_was_never_recorded(runner,
         again.request_drain()
         wait_for(lambda: again.step() or db.job(job).state == D.PREEMPTED)
     finally:
-        if first is not None and first.exit_record() is None:
-            first.signal(R.SIG_CANCEL)
+        if first is not None:
+            first.proc.kill()  # never leave a worker behind, whatever failed above
+            first.proc.wait()
         db.close()
