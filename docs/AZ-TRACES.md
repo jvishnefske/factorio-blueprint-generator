@@ -22,6 +22,10 @@ What this adds (package `az/traces/`, tests `tests/test_az_traces_*.py`):
 One directory per episode. The streams are RAW; features and labels are derived offline, so a
 signal nobody thought of can be tried on old traces without playing again.
 
+A directory holds one attempt. A collect job that is run again (interrupted, preempted, retried)
+starts the game over, so it removes the earlier attempt's trace files and `result.json` first and
+records from step 0; nothing is appended to or resumed from a partial trace.
+
 | file | content |
 |---|---|
 | `header.json` | `format_version`, `trace_id`, `seed`, `map_gen`, `game` (version/build), `pristine`, `speed`, `plan` (`id`, `kind` = compiler / scripted / perturbed, `through`, `n_steps`, `perturbation` edits, `macro_actions`), `code` (git sha, dirty, base note), `host` (load average, `MemAvailable`, concurrent Factorio processes at start), `recorder` (sampling periods, `capabilities`, `unavailable`), `role` (train / heldout / feasibility), `epoch` |
