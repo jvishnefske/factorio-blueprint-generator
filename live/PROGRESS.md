@@ -6,13 +6,57 @@ milestone counts only when a real run's `report.json` lists it in `milestones_re
 and the checks behind it read game state. Companion docs: `live/ROADMAP.md` (what each
 milestone needs), `live/SPEEDRUN.md` (the engine), `live/DESIGN.md` (lessons).
 
-Last updated: 2026-12-14 (campaign C4 iter 13: the hands' plates come from belted columns of their own, sim M5 passes on the real map, live run from the 222-step checkpoint; iter 12: live M5 2818/5941 from a mid-M5 checkpoint at x10,
+Last updated: 2027-01-01 (GUI run resumed from M3: death and nests, the console during an autosave; stops at m5-0895-walk, 873/8058; see "GUI run resumed, 2027-01-01"). Earlier: 2026-12-14 (campaign C4 iter 13: the hands' plates come from belted columns of their own, sim M5 passes on the real map, live run from the 222-step checkpoint; iter 12: live M5 2818/5941 from a mid-M5 checkpoint at x10,
 stopped at m5-2819-wait, the bus chest nothing feeds live; see "Campaign C4 iter 12"). Earlier: 2026-12-14 (campaign C4 iter 11: live M5 1550/5941 from the M3 checkpoint at x10,
 stopped at m5-1551-recipe; see "Campaign C4 iter 11"). Earlier: 2026-12-14 (branch `agy/reactive`: added `live/awaiting.py` wait primitives + `WaitLog`, `timed_sleep` timing seam + report `waits` summary + `[boot]` phase timings, and reactive boot readiness with exact-constant fallbacks for Xvfb, `wait_loaded`, and post-boot tick settle; offline-tested with fakes, live verification pending — see `live/REACTIVE.md`). Prior: 2026-12-13 (session 8, branch `sim-calibration`: the simulator's clock calibrated
 against 9 live runs, held-out M1-M3 within -11..+7.7 %, gated in the fast suite; one fresh
 live `--through M3` run, M3 at tick 165830; `live/CALIBRATION.md`. Session 7: a rocket launched **in the simulator** on the model map,
 default compiler, game time 61412 s; an LP build-order planner behind `--planner lp`. Sim only:
 the furthest milestone reached live is unchanged, M5 still stops at m5-0381-wait).
+
+## GUI run resumed, 2027-01-01: biters, the console during an autosave, and where it stands
+
+Furthest milestone reached live is still **M3**. The GUI run (`live/speedrun.py run --through M6
+--fast 10 --from-checkpoint M3-run-20261231-142220`) now stops at **m5-0895-walk**, 873 of 8058
+steps verified (M5 + M6 plan), game tick 1806393.
+
+| run | from | result | why it stopped |
+|---|---|---|---|
+| run-20270101-103430 | M3 checkpoint | 710 steps, crash at m5-0718 | a small biter killed the character at (-164, 137); `pose read failed: [Errno 5]` |
+| run-20270101-190121 part 1 | M3 checkpoint, nests of the run above (`--enemies-from`) | 753 steps, stopped at m5-0782-wait | a speed command typed during an autosave opened the map; nothing moved after m5-0779 |
+| run-20270101-190121 part 2 | its own autosave (same run directory) | 873 steps, stopped at m5-0895-walk | walk target 1.7-1.9 tiles from the nearest cell the navigator calls free, tolerance 1.0 |
+
+What was found and fixed (each with a live A/B from an autosave):
+
+- **Death** (m5-0718): the controller's `Character*` reads `0xbadc0de` or null once the character
+  is dead. That is now `CharacterDead`, a fatal stop with the place in `stop_reason`, not a crash.
+- **Nests**: an enemy expansion had settled 32-38 tiles from the plan's south-west coal patch
+  after the map was read (the fresh map's nearest nest was 160 tiles away). The autosave dump now
+  lists nests, the compiler keeps 64 tiles clear of them (the power row's coal comes from the
+  east patch), and a walk within 48 tiles of one is refused.
+- **Console during an autosave** (m5-0779): text and Return typed while a save blocks the game are
+  kept and read as controls after the line has closed: M opened the map, E the ghost-cursor
+  picker. Return now waits for a running tick, and the map is seen (`remote`) and Escaped.
+- **False accept** (m5-0781): an insert that never happened was accepted because the furnace held
+  old plates. Inserts are never accepted on a re-observation now.
+- **Oracle port**: every save-copy server used UDP 34997; next to other runs the research reads
+  failed (`factorio exited early (code 1)`). Each server gets a free port.
+
+**Current blocker, m5-0895-walk** (not fixed): the plan walks to (107.6, -15.64) to chop the tree
+at (107.19, -17.19). That spot is inside the collision box of another tree (107.31, -15.38), which
+the compiler allows ("trees do not count"). The navigator blocks a whole cell for any sliver of a
+tree's box and never stops on a belt, and the plan had just laid belts at (108..114, -16.5): the
+nearest cell it calls free is (108, -18), 1.7-1.9 tiles from the target, and the walk's tolerance
+is 1.0. From there the tree to chop is 1.1 tiles away, in reach: the walk fails on a proxy.
+Evidence: run.log from 21:46:37, autosaves in the run directory. Next step: either a sub-cell
+stand point in the navigator (free if the character's own box clears every obstacle box) or a
+walk whose check is "the next action's target is in reach"; A/B on `_autosave3.zip` of the run.
+
+Not handled at all: biters attacking the base (pollution), and a nest that settles beside a site
+that is already built (the guard stops the run cleanly, it does not replan).
+
+The host ran at load 50-150 on 20 cores during these runs (other jobs): part 1 made 2-5 steps a
+minute, part 2 about 10.
 
 ## LAN bot (branch `lan-bot`, 2026-12-15): the same mission over the network, no window
 
