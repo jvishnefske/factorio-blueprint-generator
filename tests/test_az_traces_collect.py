@@ -260,6 +260,77 @@ def test_main_writes_result_and_exit_codes(fake_game, monkeypatch):
     assert "ValueError" in (fake_game / "j" / "error.json").read_text()
 
 
+def _collect_argv(tmp, port: int = 1) -> list[str]:
+    return [
+        "--kind",
+        "scripted",
+        "--seed",
+        "424242",
+        "--root",
+        str(tmp / "lan"),
+        "--workdir",
+        str(tmp / "j"),
+        "--trace-dir",
+        str(tmp / "t"),
+        "--trace-id",
+        "x",
+        "--port",
+        str(port),
+        "--oracle-port",
+        "2",
+    ]
+
+
+def test_a_job_run_again_after_an_interruption_records_a_fresh_trace(fake_game, monkeypatch):
+    """The pool replays a job that was interrupted: the same command, the same directories."""
+    tmp = fake_game
+
+    class KilledTap(hook.Tap):
+        """The process dies with the episode played and the trace never closed."""
+
+        def finish(self, final):
+            if self.sampler is not None:
+                self.sampler.stop()
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(collect, "Tap", KilledTap)
+    assert collect.main(_collect_argv(tmp)) == 130
+    left = fmt.Trace.open(tmp / "t")
+    n_first = len(left.steps)
+    assert n_first > 0
+    assert not left.closed
+    (tmp / "j" / "result.json").write_text(json.dumps({"ok": True, "stale": True}))
+    (tmp / "j" / "error.json").write_text("{}")
+
+    monkeypatch.setattr(collect, "Tap", hook.Tap)
+    assert collect.main(_collect_argv(tmp)) == 0
+    t = fmt.Trace.open(tmp / "t")
+    assert [s["i"] for s in t.steps] == list(range(len(t.steps)))
+    assert len(t.steps) == n_first  # the same plan once, not the old attempt and then this one
+    assert [k["k"] for k in t.snapshots] == list(range(len(t.snapshots)))
+    assert t.closed
+    assert fmt.validate(tmp / "t") == []
+    res = json.loads((tmp / "j" / "result.json").read_text())
+    assert res["validation"] == []
+    assert "stale" not in res
+    assert not (tmp / "j" / "error.json").exists()
+    assert "removed an earlier attempt's trace" in (tmp / "j" / "collect.log").read_text()
+
+
+def test_a_second_attempt_that_records_nothing_does_not_pass_off_the_old_trace(
+    fake_game, monkeypatch
+):
+    tmp = fake_game
+    assert collect.main(_collect_argv(tmp)) == 0
+    assert (tmp / "t" / fmt.HEADER).exists()
+    monkeypatch.setattr(collect, "run_macro", lambda a, log: {"ok": False, "recorded": False})
+    assert collect.main(_collect_argv(tmp)) == 1
+    res = json.loads((tmp / "j" / "result.json").read_text())
+    assert res["validation"] == ["no trace"]
+    assert res["bytes"] == 0
+    assert not (tmp / "t" / fmt.STEPS).exists()
+
+
 def test_main_dispatches_compiler(fake_game, monkeypatch):
     called = []
     monkeypatch.setattr(
