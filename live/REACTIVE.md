@@ -129,7 +129,7 @@ F. **TEST/TOOLS/RECORDERS**: `tools/netcap_session`, `tools/netbot_spike`, `reco
 | **B (UI)** | `live/gui.py` `MemoryGui` polls & `selftest` 1.0 s | **instrumented-only** | `gui.wait.poll`, `gui.stall.poll`, `gui.escape.settle`, `gui.selftest.close`: already reactive memory polls; instrumented only. |
 | **B (UI)** | `live/actions.py` crafting/GUI settle blocks | **untouched** | Out of scope (Phase 4 `Ui` facade). |
 | **C (World)** | `live/actions.py` `POLL`, `live/engine.py` `_wait_for`, `live/checkpoint.py` | **untouched** | Out of scope (Phase 5). |
-| **E (Window)** | `live/fastmode.py` `measure_ups()` | **instrumented-only** | `fastmode.measure_ups`: legitimate time-based UPS measurement window. |
+| **E (Window)** | `live/fastmode.py` `measure_ups()`, `measure_pace()` | **reactive** | `fastmode.measure_ups` (benches): fixed window. `fastmode.pace`: 0.1 s looks at the tick, ended by the first verdict (`fast` in 0.1-0.2 s at 600 UPS, `normal` after 1 s), with 5 s (3 s inside a run) as the bound. |
 | **E (Window)** | `live/sensors.py`, `live/ticksensor.py`, `live/hwwatch.py`, `live/walkmem.py` | **untouched** | Legitimate measurement windows / hardware watch spin; out of scope (Phase 5). |
 | **F (Tools)** | `live/mission_first_plates.py`, `live/oracle.py`, `live/video.py`, `live/vncview.py`, `live/record_demo.py`, `live/bench_*`, `tools/*` | **untouched** | Out of scope. |
 

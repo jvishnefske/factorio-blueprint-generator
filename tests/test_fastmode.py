@@ -62,8 +62,8 @@ class Console:
             return self.fast_ups
         return self.base_ups
 
-    def measure(self, tick):
-        return self.ups
+    def pace(self, tick, want_slow=False, max_s=None):
+        return fastmode.pace_of(self.ups)
 
 
 class Tick:
@@ -190,7 +190,7 @@ def test_a_save_that_already_runs_fast_gets_no_command():
     console = Console(base_ups=480.0)
     said = []
     got = fastmode.set_game_speed(
-        console, Tick(), 8, measure=console.measure, sleep=quiet, log=said.append
+        console, Tick(), 8, pace=console.pace, sleep=quiet, log=said.append
     )
     assert got == (480.0, 480.0, 0)
     assert console.calls == []
@@ -201,26 +201,25 @@ def test_the_first_command_only_asks_for_confirmation_so_a_second_is_sent():
     console = Console(confirm_after=2)
     said = []
     got = fastmode.set_game_speed(
-        console, Tick(), 8, measure=console.measure, sleep=quiet, log=said.append
+        console, Tick(), 8, pace=console.pace, sleep=quiet, log=said.append
     )
     assert got == (60.0, 480.0, 2)
     assert console.typed == ["/c game.speed=8", "/c game.speed=8"]
     assert console.calls.count(("key", "grave")) == 2
-    assert len(said) == 2 and "60 -> 60 UPS" in said[0] and "60 -> 480 UPS" in said[1]
+    assert len(said) == 2
+    assert "60 -> 60 UPS (normal)" in said[0] and "60 -> 480 UPS (fast)" in said[1]
 
 
 def test_a_host_that_caps_far_below_the_target_is_accepted():
     console = Console(fast_ups=131.0, confirm_after=1)
-    got = fastmode.set_game_speed(
-        console, Tick(), 8, measure=console.measure, sleep=quiet, log=quiet
-    )
+    got = fastmode.set_game_speed(console, Tick(), 8, pace=console.pace, sleep=quiet, log=quiet)
     assert got == (60.0, 131.0, 1)
 
 
 def test_a_game_that_never_speeds_up_is_a_fast_mode_error():
     console = Console(confirm_after=None)
     with pytest.raises(FastModeError, match=r"game speed 8 not reached after 3 commands"):
-        fastmode.set_game_speed(console, Tick(), 8, measure=console.measure, sleep=quiet, log=quiet)
+        fastmode.set_game_speed(console, Tick(), 8, pace=console.pace, sleep=quiet, log=quiet)
     assert len(console.typed) == fastmode.SPEED_TRIES
 
 
@@ -228,7 +227,7 @@ def test_the_number_of_tries_is_bounded_by_the_caller():
     console = Console(confirm_after=None)
     with pytest.raises(FastModeError, match="after 5 commands"):
         fastmode.set_game_speed(
-            console, Tick(), 4, tries=5, measure=console.measure, sleep=quiet, log=quiet
+            console, Tick(), 4, tries=5, pace=console.pace, sleep=quiet, log=quiet
         )
     assert len(console.typed) == 5
 
@@ -262,11 +261,11 @@ def test_the_default_run_sends_no_console_command_at_all():
 
 def test_apply_puts_the_game_at_speed_and_records_it():
     console, tick, fast = Console(), Tick(), FastMode(8)
-    got = fastmode.apply(fast, console, tick, log=quiet, measure=console.measure, sleep=quiet)
+    got = fastmode.apply(fast, console, tick, log=quiet, pace=console.pace, sleep=quiet)
     assert got == 480.0
     assert tick.ups == 480.0  # TickSensor.wait sleeps by it
     assert fast.commands == 2 and fast.ups_before == 60.0 and fast.achieved_ups == 480.0
-    assert fast.history == [{"ups_before": 60.0, "ups": 480.0, "sent": 2}]
+    assert fast.history == [{"ups_before": 60.0, "ups": 480.0, "sent": 2, "pace": "fast"}]
     report = fast.report()["fast_mode"]
     assert report["commands_sent"] == 2 and report["achieved_ups"] == 480.0
     assert report["boots"] == fast.history
@@ -275,12 +274,12 @@ def test_apply_puts_the_game_at_speed_and_records_it():
 def test_apply_after_a_restart_measures_and_keeps_the_first_boots_baseline():
     fast = FastMode(8)
     first = Console()
-    fastmode.apply(fast, first, Tick(), log=quiet, measure=first.measure, sleep=quiet)
+    fastmode.apply(fast, first, Tick(), log=quiet, pace=first.pace, sleep=quiet)
     restarted = Console(base_ups=470.0)  # the autosave keeps the speed
-    got = fastmode.apply(fast, restarted, Tick(), log=quiet, measure=restarted.measure, sleep=quiet)
+    got = fastmode.apply(fast, restarted, Tick(), log=quiet, pace=restarted.pace, sleep=quiet)
     assert got == 470.0 and restarted.calls == []
     assert fast.commands == 2 and fast.ups_before == 60.0 and fast.achieved_ups == 470.0
-    assert fast.history[-1] == {"ups_before": 470.0, "ups": 470.0, "sent": 0}
+    assert fast.history[-1] == {"ups_before": 470.0, "ups": 470.0, "sent": 0, "pace": "fast"}
     assert len(fast.history) == 2
 
 
@@ -288,7 +287,7 @@ def test_apply_leaves_a_tick_without_a_rate_alone():
     console = Console()
     bare = object()  # no `ups` attribute (and none can be set)
     assert (
-        fastmode.apply(FastMode(2), console, bare, log=quiet, measure=console.measure, sleep=quiet)
+        fastmode.apply(FastMode(2), console, bare, log=quiet, pace=console.pace, sleep=quiet)
         == 480.0
     )
 
@@ -297,7 +296,7 @@ def test_apply_passes_the_failure_on():
     console = Console(confirm_after=None)
     fast = FastMode(8)
     with pytest.raises(FastModeError):
-        fastmode.apply(fast, console, Tick(), log=quiet, measure=console.measure, sleep=quiet)
+        fastmode.apply(fast, console, Tick(), log=quiet, pace=console.pace, sleep=quiet)
     assert fast.history == [] and fast.commands == 0
 
 
@@ -322,7 +321,7 @@ def test_the_default_rig_runs_at_speed_one_and_apply_speed_sends_nothing(tmp_pat
 def test_a_fast_rig_sends_the_command_until_the_game_speeds_up(tmp_path, monkeypatch):
     console = Console(base_ups=60.0, fast_ups=240.0, confirm_after=2)
     monkeypatch.setattr(
-        fastmode, "apply", functools.partial(fastmode.apply, measure=console.measure, sleep=quiet)
+        fastmode, "apply", functools.partial(fastmode.apply, pace=console.pace, sleep=quiet)
     )
     fast = FastMode(4)
     rig = make_rig(tmp_path, fast=fast)
@@ -365,44 +364,22 @@ class SpeedConsole:
             return
         self.speed = int(text.rsplit("=", 1)[1])
 
-    def measure(self, tick, seconds=None):
-        return 60.0 * self.speed
-
-
-@pytest.mark.parametrize(
-    ("ups", "speed", "want"),
-    [
-        (60, 1, True),
-        (75, 1, True),
-        (0, 1, False),
-        (480, 1, False),
-        (480, 8, True),
-        (60, 8, False),
-        (150, 10, True),  # a starved host: the command ran, the game cannot keep up
-        (95, 2, True),
-        (85, 2, False),
-    ],
-)
-def test_at_speed_reads_a_speed_change_either_way(ups, speed, want):
-    assert fastmode.at_speed(ups, speed) is want
+    def pace(self, tick, want_slow=False, max_s=None):
+        return fastmode.pace_of(60.0 * self.speed)
 
 
 def test_switch_speed_goes_down_and_up_and_retries_a_lost_command():
     console = SpeedConsole(speed=8, ignore=1)
-    ups, sent = fastmode.switch_speed(
-        console, Tick(), 1, measure=console.measure, sleep=quiet, log=quiet
-    )
+    ups, sent = fastmode.switch_speed(console, Tick(), 1, pace=console.pace, sleep=quiet, log=quiet)
     assert (ups, sent) == (60.0, 2) and console.speed == 1
-    ups, sent = fastmode.switch_speed(
-        console, Tick(), 8, measure=console.measure, sleep=quiet, log=quiet
-    )
+    ups, sent = fastmode.switch_speed(console, Tick(), 8, pace=console.pace, sleep=quiet, log=quiet)
     assert (ups, sent) == (480.0, 1)
 
 
 def test_switch_speed_gives_up_loudly():
     console = SpeedConsole(speed=8, ignore=99)
     with pytest.raises(FastModeError, match="speed 1 not reached after 3"):
-        fastmode.switch_speed(console, Tick(), 1, measure=console.measure, sleep=quiet, log=quiet)
+        fastmode.switch_speed(console, Tick(), 1, pace=console.pace, sleep=quiet, log=quiet)
 
 
 def test_slowed_runs_the_block_at_speed_one_and_restores_the_run_speed():
@@ -415,7 +392,7 @@ def test_slowed_runs_the_block_at_speed_one_and_restores_the_run_speed():
         Tick(),
         lambda speed, ups: seen.append((speed, ups)),
         log=quiet,
-        measure=console.measure,
+        pace=console.pace,
         sleep=quiet,
     ):
         assert console.speed == 1
@@ -435,7 +412,7 @@ def test_slowed_restores_the_speed_even_when_the_block_fails():
             Tick(),
             lambda *_: None,
             log=quiet,
-            measure=console.measure,
+            pace=console.pace,
             sleep=quiet,
         ),
     ):
@@ -457,7 +434,7 @@ def test_the_rig_follows_a_speed_change_and_its_precise_context(tmp_path, monkey
     monkeypatch.setattr(
         fastmode,
         "switch_speed",
-        functools.partial(fastmode.switch_speed, measure=console.measure, sleep=quiet),
+        functools.partial(fastmode.switch_speed, pace=console.pace, sleep=quiet),
     )
     rig = make_rig(tmp_path, fast=FastMode(4))
 
@@ -484,9 +461,7 @@ def test_the_default_rig_precise_context_sends_nothing(tmp_path):
 
 def test_a_speed_switch_inside_a_run_settles_briefly_and_lets_the_measurement_check_it():
     console, slept = SpeedConsole(speed=8), []
-    fastmode.switch_speed(
-        console, Tick(), 1, measure=console.measure, sleep=slept.append, log=quiet
-    )
+    fastmode.switch_speed(console, Tick(), 1, pace=console.pace, sleep=slept.append, log=quiet)
     assert slept == [
         fastmode.CONSOLE_OPEN_S,
         fastmode.TYPE_SETTLE_S,
@@ -496,20 +471,230 @@ def test_a_speed_switch_inside_a_run_settles_briefly_and_lets_the_measurement_ch
     assert fastmode.SWITCH_SETTLE_S < fastmode.COMMAND_SETTLE_S
 
 
-def test_a_stalled_first_window_is_measured_again_before_the_command_is_resent():
-    console = SpeedConsole(speed=1)
-    readings = iter([30.0, 600.0])  # an autosave stalls the first window
-    ups, sent = fastmode.switch_speed(
-        console, Tick(), 10, measure=lambda tick, s: next(readings), sleep=quiet, log=quiet
+def test_a_speed_switch_asks_for_the_pace_it_wants_and_bounds_the_look():
+    console, asked = SpeedConsole(speed=8), []
+
+    def pace(tick, **kw):
+        asked.append(kw)
+        return console.pace(tick)
+
+    fastmode.switch_speed(console, Tick(), 1, pace=pace, sleep=quiet, log=quiet)
+    fastmode.switch_speed(console, Tick(), 8, pace=pace, sleep=quiet, log=quiet)
+    assert asked == [
+        {"want_slow": True, "max_s": fastmode.SWITCH_PACE_MAX_S},
+        {"max_s": fastmode.SWITCH_PACE_MAX_S},
+    ]
+    assert fastmode.SWITCH_PACE_MAX_S < fastmode.PACE_MAX_S
+
+
+# -- the pace against speed 1 (card t_73f802fa) ---------------------------------------
+
+
+class TraceTick:
+    """A tick that follows (wall second, ticks per second from then on) segments."""
+
+    def __init__(self, wall, segments):
+        self.wall = wall
+        self.segments = segments
+
+    def read(self):
+        total, spans = 0.0, [*self.segments, (float("inf"), 0.0)]
+        for (start, ups), (end, _) in zip(spans, spans[1:], strict=False):
+            total += max(0.0, min(self.wall.now, end) - start) * ups
+        return 5000 + int(total)
+
+
+def pace_on(segments, **kw):
+    wall = Wall()
+    got = fastmode.measure_pace(TraceTick(wall, segments), wall=wall, sleep=wall.sleep, **kw)
+    return got, wall
+
+
+def test_a_game_far_above_speed_one_is_known_on_the_first_looks():
+    got, wall = pace_on([(0.0, 600.0)])
+    assert got.verdict == fastmode.FAST and got.ups == pytest.approx(600.0, rel=0.02)
+    assert wall.now <= 0.3
+
+
+@pytest.mark.parametrize("ups", [108.0, 131.0, 163.0, 239.0])
+def test_a_fast_game_a_loaded_host_holds_down_is_still_fast(ups):
+    """The rates this host showed for speed-10 saves at load 50-190."""
+    got, wall = pace_on([(0.0, ups)])
+    assert got.verdict == fastmode.FAST
+    assert wall.now < fastmode.PACE_MAX_S
+
+
+def test_82_ups_is_not_a_speed_one_game_given_the_time_to_show_it():
+    """run-20270101-190121 read 82 UPS over one second and sent the command again."""
+    got, wall = pace_on([(0.0, 82.0)])
+    assert got.verdict == fastmode.FAST and wall.now > 4.0
+    short, _ = pace_on([(0.0, 82.0)], max_s=fastmode.SWITCH_PACE_MAX_S)
+    assert short.verdict == fastmode.UNCLEAR  # and never "normal"
+
+
+def test_a_steady_speed_one_game_is_normal_after_a_second():
+    got, wall = pace_on([(0.0, 60.0)])
+    assert got.verdict == fastmode.NORMAL and got.ups == pytest.approx(60.0, rel=0.02)
+    assert wall.now == pytest.approx(fastmode.PACE_MIN_S, abs=0.11)
+
+
+def test_a_speed_one_game_catching_up_is_not_taken_for_a_fast_one():
+    """Pinned to one CPU beside 32 busy loops, speed 1 read 165 UPS over half a
+    second and 104 over one - above the old 90 UPS bar - and 60 over twenty."""
+    got, _ = pace_on([(0.0, 0.0), (0.6, 165.0), (1.1, 60.0)])
+    assert got.verdict == fastmode.NORMAL
+    burst, _ = pace_on([(0.0, 104.0), (1.0, 20.0), (2.0, 75.0)])
+    assert burst.verdict == fastmode.UNCLEAR
+
+
+@pytest.mark.parametrize("ups", [18.0, 33.0, 45.0, 59.0 * 0.85, 70.0])
+def test_a_game_the_host_holds_off_sixty_is_unclear_whatever_its_speed(ups):
+    """Speed 10 starved to 18-55 UPS, speed 1 beside it at 57-62 in windows of
+    0-165: the rate does not say which, so neither "fast" nor "normal"."""
+    got, wall = pace_on([(0.0, ups)])
+    assert got.verdict == fastmode.UNCLEAR
+    assert wall.now == pytest.approx(fastmode.PACE_MAX_S, abs=0.11)
+
+
+def test_an_uneven_sixty_is_the_host_not_a_speed_one_game():
+    stutter = [(i * 0.5, 100.0 if i % 2 else 20.0) for i in range(12)]
+    got, _ = pace_on(stutter)
+    assert got.ups == pytest.approx(60.0, rel=0.05) and got.verdict == fastmode.UNCLEAR
+
+
+def test_a_game_that_stands_still_is_stalled_and_a_stall_is_waited_out():
+    got, wall = pace_on([(0.0, 0.0)])
+    assert got.verdict == fastmode.STALLED and got.ups == 0.0
+    assert wall.now == pytest.approx(fastmode.PACE_MAX_S, abs=0.11)
+    autosave, _ = pace_on([(0.0, 0.0), (1.5, 600.0)])  # an autosave, then speed 10
+    assert autosave.verdict == fastmode.FAST
+
+
+def test_a_counter_that_went_back_or_a_clock_that_stands_still_ends_the_look():
+    reads = iter([9000, *[100] * 200])  # a reloaded save
+
+    class Back:
+        def read(self):
+            return next(reads)
+
+    wall = Wall()
+    assert fastmode.measure_pace(Back(), wall=wall, sleep=wall.sleep).verdict == fastmode.STALLED
+    stopped = Wall()
+    got = fastmode.measure_pace(RunningTick(Wall(), 60), wall=stopped, sleep=lambda s: None)
+    assert got.verdict == fastmode.STALLED and got.ups == 0.0
+
+
+def test_after_slowing_down_the_answer_comes_as_soon_as_the_game_is_not_fast():
+    slow, wall = pace_on([(0.0, 50.0)], want_slow=True, max_s=fastmode.SWITCH_PACE_MAX_S)
+    assert slow.verdict == fastmode.UNCLEAR
+    assert wall.now == pytest.approx(fastmode.PACE_MIN_S, abs=0.11)
+    # ... but a starved fast game (108 UPS at load 190) is not taken for a slowed one:
+    # the old check (at most 90 UPS over half a second) was, one time in five
+    fast, _ = pace_on([(0.0, 40.0), (0.5, 140.0)], want_slow=True, max_s=3.0)
+    assert fast.verdict == fastmode.FAST
+    # a stall at the start is looked past, and a burst is looked at to the end
+    stall, wall = pace_on([(0.0, 0.0), (1.3, 60.0)], want_slow=True, max_s=3.0)
+    assert stall.verdict in (fastmode.NORMAL, fastmode.UNCLEAR) and wall.now < 2.5
+    burst, wall = pace_on([(0.0, 80.0)], want_slow=True, max_s=3.0)
+    assert burst.verdict == fastmode.UNCLEAR and wall.now == pytest.approx(3.0, abs=0.11)
+
+
+def test_pace_of_is_the_verdict_on_an_even_rate():
+    assert fastmode.pace_of(60.0).verdict == fastmode.NORMAL
+    assert fastmode.pace_of(600.0).verdict == fastmode.FAST
+    assert fastmode.pace_of(40.0).verdict == fastmode.UNCLEAR
+    assert fastmode.pace_of(0.0).verdict == fastmode.STALLED
+    # a wrong counter the boot scan locked read 1-6 UPS: not a loaded host
+    assert fastmode.pace_of(4.0).verdict == fastmode.STALLED
+    assert fastmode.pace_of(18.0).verdict == fastmode.UNCLEAR  # the most starved game seen
+    assert fastmode.pace_of(480.0).ups == 480.0
+    assert fastmode.Pace(-5, 1.0, fastmode.STALLED).ups == 0.0
+
+
+def test_judge_pace_says_nothing_before_it_has_seen_enough():
+    assert fastmode.judge_pace([(0.0, 0), (0.5, 30)]) is None
+    assert fastmode.judge_pace([(0.0, 0), (0.5, 30)], final=True) == fastmode.UNCLEAR
+    assert fastmode.judge_pace([(0.0, 0), (1.5, 70)]) is None  # one span only, and slow
+
+
+class LoadedHost(SpeedConsole):
+    """A game on a host that shows no speed: the same uneven pace at any setting."""
+
+    def __init__(self, ups=45.0, **kw):
+        super().__init__(**kw)
+        self.host_ups = ups
+
+    def pace(self, tick, want_slow=False, max_s=None):
+        return fastmode.pace_of(self.host_ups)
+
+
+def loaded_pace(tick, **kw):
+    return fastmode.pace_of(45.0)
+
+
+def test_a_boot_on_a_host_too_loaded_to_show_the_speed_goes_on_unconfirmed():
+    """The card: "speed not reached" raised at boot although the command ran."""
+    console, said = LoadedHost(speed=1), []
+    got = fastmode.set_game_speed(
+        console, Tick(), 10, pace=console.pace, sleep=quiet, log=said.append
     )
-    assert (ups, sent) == (600.0, 1) and console.typed == ["/c game.speed=10"]
+    assert got == (45.0, 45.0, fastmode.SPEED_TRIES)
+    assert console.speed == 10  # the command did run
+    assert "unconfirmed" in said[-1] and "too loaded" in said[-1]
+
+
+def test_a_loaded_host_is_no_excuse_when_the_console_never_took_the_command():
+    game = ScreenConsole(speed=1, lose_open=99)
+    with pytest.raises(FastModeError, match=r"speed 10 not reached after 3 commands .*unclear"):
+        fastmode.set_game_speed(game, Tick(), 10, pace=loaded_pace, sleep=quiet, log=quiet)
+    assert game.ran == []
+
+
+def test_a_game_that_stands_still_at_boot_is_still_an_error():
+    console = LoadedHost(ups=0.0, speed=1)
+    with pytest.raises(FastModeError, match="stalled"):
+        fastmode.set_game_speed(console, Tick(), 10, pace=console.pace, sleep=quiet, log=quiet)
+
+
+def test_apply_records_what_the_pace_said():
+    console, fast, tick = LoadedHost(speed=1), FastMode(10), Tick()
+    assert fastmode.apply(fast, console, tick, log=quiet, pace=console.pace, sleep=quiet) == 45.0
+    assert fast.history == [{"ups_before": 45.0, "ups": 45.0, "sent": 3, "pace": "unclear"}]
+    assert tick.ups == 45.0
+
+
+def test_restoring_the_speed_on_a_loaded_host_sends_one_command_and_goes_on():
+    """run-20270101-190121: 59 and 82 UPS right after game.speed=10."""
+    console, said = LoadedHost(ups=59.0 * 0.8, speed=1), []
+    ups, sent = fastmode.switch_speed(
+        console, Tick(), 10, pace=console.pace, sleep=quiet, log=said.append
+    )
+    assert sent == 1 and console.speed == 10 and ups == pytest.approx(47.2, abs=0.2)
+    assert "too loaded to show the speed" in said[-1]
+
+
+def test_a_loaded_host_does_not_excuse_a_speed_up_the_console_did_not_take():
+    game = ScreenConsole(speed=1, lose_open=99)
+    with pytest.raises(FastModeError, match="unclear"):
+        fastmode.switch_speed(game, Tick(), 10, pace=loaded_pace, sleep=quiet, log=quiet)
+    assert game.ran == []
+
+
+def test_a_loaded_host_does_not_pass_for_a_slow_down_the_console_did_not_take():
+    """Below 63 UPS a starved fast game and a slowed one read alike."""
+    game = ScreenConsole(speed=10, lose_open=99)
+    with pytest.raises(FastModeError, match="speed 1 not reached"):
+        fastmode.switch_speed(game, Tick(), 1, pace=loaded_pace, sleep=quiet, log=quiet)
+    taken = ScreenConsole(speed=10)
+    ups, sent = fastmode.switch_speed(taken, Tick(), 1, pace=loaded_pace, sleep=quiet, log=quiet)
+    assert (ups, sent) == (45.0, 1) and taken.speed == 1
 
 
 def test_a_lenient_switch_that_never_confirms_logs_and_goes_on():
     console = SpeedConsole(speed=1, ignore=99)
     logs = []
     ups, sent = fastmode.switch_speed(
-        console, Tick(), 10, measure=console.measure, sleep=quiet, log=logs.append, strict=False
+        console, Tick(), 10, pace=console.pace, sleep=quiet, log=logs.append, strict=False
     )
     assert (ups, sent) == (60.0, fastmode.SPEED_TRIES)
     assert "not confirmed" in logs[-1] and "going on" in logs[-1]
@@ -533,7 +718,7 @@ def test_slowed_never_raises_after_the_block_has_acted():
         Tick(),
         lambda speed, ups: seen.append((speed, ups)),
         log=quiet,
-        measure=console.measure,
+        pace=console.pace,
         sleep=quiet,
     ):
         ran.append("drop")
@@ -552,7 +737,7 @@ def test_slowed_raises_before_the_block_when_it_cannot_slow_down():
             Tick(),
             lambda *_: None,
             log=quiet,
-            measure=console.measure,
+            pace=console.pace,
             sleep=quiet,
         ),
     ):
@@ -608,8 +793,8 @@ class ScreenConsole:
         else:
             self.world_keys.append(text)
 
-    def measure(self, tick, seconds=None):
-        return 60.0 * self.speed
+    def pace(self, tick, want_slow=False, max_s=None):
+        return fastmode.pace_of(60.0 * self.speed)
 
 
 def test_console_state_is_unknown_for_a_session_that_cannot_see_the_console():
@@ -675,13 +860,13 @@ def test_close_console_leaves_a_closed_console_alone():
 
 def test_switch_speed_survives_a_lost_return_with_one_command():
     game = ScreenConsole(speed=8, lose_return=1)
-    ups, sent = fastmode.switch_speed(game, Tick(), 1, measure=game.measure, sleep=quiet, log=quiet)
+    ups, sent = fastmode.switch_speed(game, Tick(), 1, pace=game.pace, sleep=quiet, log=quiet)
     assert (ups, sent) == (60.0, 1) and game.speed == 1 and not game.open
 
 
 def test_switch_speed_sends_again_after_a_console_that_did_not_open():
     game = ScreenConsole(speed=8, lose_open=3)
-    ups, sent = fastmode.switch_speed(game, Tick(), 1, measure=game.measure, sleep=quiet, log=quiet)
+    ups, sent = fastmode.switch_speed(game, Tick(), 1, pace=game.pace, sleep=quiet, log=quiet)
     assert (ups, sent) == (60.0, 2) and game.world_keys == []
 
 
@@ -690,7 +875,7 @@ def test_slowed_leaves_the_console_closed_when_the_speed_up_is_lost():
     # run must not go on with the console holding the keyboard.
     game, fast, said = ScreenConsole(speed=8), FastMode(8), []
     with fastmode.slowed(
-        fast, game, Tick(), lambda *_: None, log=said.append, measure=game.measure, sleep=quiet
+        fast, game, Tick(), lambda *_: None, log=said.append, pace=game.pace, sleep=quiet
     ):
         game.lose_return = 99
     assert game.speed == 1 and not game.open and game.world_keys == []
@@ -702,7 +887,7 @@ def test_slowed_raises_when_the_console_stays_open_on_the_way_up():
     with (
         pytest.raises(fastmode.ConsoleError),
         fastmode.slowed(
-            fast, game, Tick(), lambda *_: None, log=quiet, measure=game.measure, sleep=quiet
+            fast, game, Tick(), lambda *_: None, log=quiet, pace=game.pace, sleep=quiet
         ),
     ):
         game.lose_return = game.lose_escape = 99
