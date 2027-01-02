@@ -150,6 +150,11 @@ source = [
     "az.traces.epochs",
     "az.traces.run",
     "az.traces.check",
+    # Live GUI runs as traces, and pretraining data from them (docs/AZ-TRACES.md section 13).
+    "az.traces.gui",
+    "az.traces.backfill",
+    "az.traces.macromap",
+    "az.traces.pretrain",
     # Not listed: az.model, az.train, az.loop, az.traces.train (they import torch, which the default CI
     # job does not install). The az-torch job in ci.yml runs them with their own floor.
     "live.scale.policy",

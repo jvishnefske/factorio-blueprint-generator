@@ -538,10 +538,11 @@ def signal_table(
     shuffle: str = "traces",
 ) -> list[Result]:
     """One Result per (family, extractor) pair, families outermost. `families` / `extractors`
-    are names (default: all registered). Raises ValueError if the seed sets overlap."""
+    are names (default: all registered); a family may also be a labels.Family object that is
+    not registered. Raises ValueError if the seed sets overlap."""
     train_traces, heldout_traces = list(train_traces), list(heldout_traces)
     check_split(train_traces, heldout_traces)
-    fams = [L.FAMILIES[f] for f in (families or L.FAMILIES)]
+    fams = [L.FAMILIES[f] if isinstance(f, str) else f for f in (families or L.FAMILIES)]
     exts = [F.EXTRACTORS[e] for e in (extractors or F.EXTRACTORS)]
     if shuffle not in ("traces", "within"):
         raise ValueError(f"shuffle must be 'traces' or 'within', not {shuffle!r}")

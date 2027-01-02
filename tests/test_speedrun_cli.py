@@ -1,5 +1,6 @@
 """Unit tests for the speedrun driver's own logic (live/speedrun.py), no game."""
 
+import json
 import sys
 from pathlib import Path
 
@@ -400,3 +401,148 @@ def test_audit_verdict_a_fast_run_is_never_pristine_even_with_a_clean_audit():
     assert "cannot see commands typed into a GUI game" in line
     pristine, line = speedrun.audit_verdict(fast, "marker in game.log")
     assert pristine is False and "the log audit found: marker in game.log" in line
+
+
+# -- the training trace is part of the entry point ---------------------------------------
+
+
+def test_the_training_trace_is_on_by_default_and_has_its_own_switches(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(speedrun, "cmd_run", lambda args: seen.setdefault("args", args) and 0)
+    speedrun.main([])
+    a = seen["args"]
+    assert a.no_trace is False and a.trace_dir is None and a.trace_seed is None
+    seen.clear()
+    speedrun.main(["--no-trace", "--trace-dir", "/tmp/t", "--trace-seed", "7"])
+    a = seen["args"]
+    assert a.no_trace is True and a.trace_dir == "/tmp/t" and a.trace_seed == 7
+
+
+def test_the_trace_seed_is_the_fresh_maps_unless_told_and_unknown_on_a_callers_save():
+    from live.lab import SEED
+
+    assert speedrun.trace_seed(Args()) == SEED
+    assert speedrun.trace_seed(Args(save="x.zip")) is None
+    assert speedrun.trace_seed(Args(save="x.zip", trace_seed=11)) == 11
+
+
+class _Fast:
+    speed = 10
+
+
+class _Video:
+    video = Path("/v/run-x/run.mp4")
+    started = 50.0
+    fps = 10
+
+
+def _mission():
+    from live.mission import Mission, Step, has_item
+
+    return Mission(
+        "speedrun-m1", [Step("m1-0001-walk", "walk", {"x": 1, "y": 2}, expect=[has_item("a", 0)])]
+    )
+
+
+def test_start_trace_records_a_run_and_finish_trace_closes_it_with_the_report(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    from az.traces import format as fmt
+    from live.engine import Engine
+    from live.mission import WorldView
+
+    class Backend:
+        radius = 24.0
+
+        def observe(self):
+            return WorldView(tick=60)
+
+        def do_walk(self, step):
+            return "walked"
+
+    said = []
+    run = tmp_path / "run-x"
+    args = Args(trace_dir=str(tmp_path / "traces"), through="M1", save=None)
+    resumed = {"dir": "/somewhere/ck", "pristine": False}
+    tracer = speedrun.start_trace(
+        args, run, _mission(), _Fast(), _Video(), 24.0, resumed, said.append
+    )
+    assert tracer is not None and "training trace:" in said[-1]
+    Engine(Backend(), log=lambda m: None, observer=tracer).run(_mission())
+    report = tmp_path / "report.json"
+    report.write_text(json.dumps({"complete": True, "milestone_ticks": {"M1": 60}, "fast": 10}))
+    speedrun.finish_trace(tracer, report, said.append)
+    assert "training trace closed: 1 steps, 2 snapshots" in said[-1]
+    t = fmt.Trace.open(tmp_path / "traces" / "run-x")
+    assert fmt.validate(t.dir) == []
+    h = t.header
+    assert h["backend"] == "gui" and h["speed"] == 10.0 and h["pristine"] is False
+    assert h["seed"] == 424242 and h["plan"]["through"] == "M1"
+    assert h["resumed_from"] == resumed and h["code"]["git_sha"]
+    assert t.steps[0]["video"]["file"] == "run-x/run.mp4"
+    assert t.final["complete"] is True and t.milestones == {"M1": 60}
+    # a second process of the same run gets its own part; the default run is pristine at x1
+    again = speedrun.start_trace(args, run, _mission(), None, None, 24.0, None, said.append)
+    assert again.writer.dir.name == "run-x-part2"
+    assert again.writer.header["pristine"] is True and again.writer.header["speed"] == 1.0
+    speedrun.finish_trace(again, tmp_path / "no-report.json", said.append)
+    assert fmt.Trace.open(again.writer.dir).final["complete"] is False
+
+
+def test_no_trace_and_a_trace_that_fails_both_leave_the_run_alone(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    said = []
+    off = speedrun.start_trace(
+        Args(no_trace=True), tmp_path / "r", _mission(), None, None, 24.0, None, said.append
+    )
+    assert off is None and "--no-trace" in said[-1]
+    speedrun.finish_trace(None, tmp_path / "r.json", said.append)  # nothing to close
+
+    from az.traces import gui
+
+    def boom(*a, **kw):
+        raise OSError("read-only disk")
+
+    monkeypatch.setattr(gui, "open_trace", boom)
+    args = Args(trace_dir=str(tmp_path / "t"), through="M1", save=None)
+    assert (
+        speedrun.start_trace(args, tmp_path / "r", _mission(), None, None, 24.0, None, said.append)
+        is None
+    )
+    assert "no training trace for this run" in said[-1]
+
+    class Broken:
+        def close(self, final):
+            raise OSError("disk full")
+
+    speedrun.finish_trace(Broken(), tmp_path / "r.json", said.append)
+    assert "did not close cleanly" in said[-1]
+
+
+def test_start_trace_refuses_trace_dir_outside_the_allowed_roots(tmp_path, monkeypatch):
+    from factorio_bot.safepath import UnsafePathError
+
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(UnsafePathError):
+        speedrun.start_trace(
+            Args(trace_dir="/etc/evil", through="M1", save=None),
+            tmp_path / "r",
+            _mission(),
+            None,
+            None,
+            24.0,
+            None,
+            lambda m: None,
+        )
+
+
+def test_the_default_trace_root_is_the_cache_tree(monkeypatch, tmp_path):
+    monkeypatch.setenv("FBOT_TRACES", str(tmp_path / "env-traces"))
+    said = []
+    args = Args(trace_dir=None, through="M1", save=None)
+    tracer = speedrun.start_trace(
+        args, tmp_path / "run-y", _mission(), None, None, 24.0, None, said.append
+    )
+    assert tracer.writer.dir == tmp_path / "env-traces" / "run-y"
+    tracer.close()

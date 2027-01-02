@@ -222,6 +222,13 @@ class Engine:
         except Exception as exc:
             self.log(f"[observer] {method} raised {type(exc).__name__}: {exc}")
 
+    def _observe(self) -> WorldView:
+        """One look at the world; an observer with ``on_observe(view)`` is shown the very view
+        the engine acts on (so a recorder needs no read of its own: az/traces/gui.py)."""
+        view = self.backend.observe()
+        self._notify_observer("on_observe", view)
+        return view
+
     # -- plumbing ----------------------------------------------------------
 
     def _record(self, result: StepResult) -> None:
@@ -261,14 +268,14 @@ class Engine:
         if hook is not None:
             hook(step)
         hooked = self.clock()
-        after = self.backend.observe()
+        after = self._observe()
         verdict, checks = evaluate_all(step.expect, after, before)
         while verdict is not Verdict.PASS and self.clock() < deadline:
             self.sleep(poll)
             if hook is not None and self.clock() - hooked >= WAIT_HOOK_EVERY:
                 hook(step)
                 hooked = self.clock()
-            after = self.backend.observe()
+            after = self._observe()
             verdict, checks = evaluate_all(step.expect, after, before)
         detail = "" if verdict is Verdict.PASS else f"timed out after {step.timeout}s"
         return verdict, checks, after, detail
@@ -287,7 +294,7 @@ class Engine:
             step_id=step.id, kind=step.kind, status=FAILED, milestone=step.milestone
         )
         t0 = self.clock()
-        before = self.backend.observe()
+        before = self._observe()
         result.tick0 = before.tick
         result.tick1 = before.tick
 
@@ -316,7 +323,7 @@ class Engine:
                         recover(step, attempt)
                     except Exception as exc:  # a failed recovery is not fatal
                         self.log(f"[engine] {step.id}: recover raised {exc!r}")
-                before = self.backend.observe()
+                before = self._observe()
 
             if step.kind == "wait":
                 verdict, checks, after, detail = self._wait_for(step, before)
@@ -335,10 +342,10 @@ class Engine:
                 except Exception as exc:
                     detail = f"{type(exc).__name__}: {exc}"
                     self.log(f"[engine] {step.id} attempt {attempt} raised {detail}")
-                    after = self.backend.observe()
+                    after = self._observe()
                     verdict, checks = Verdict.FAIL, []
                 else:
-                    after = self.backend.observe()
+                    after = self._observe()
                     verdict, checks = evaluate_all(step.expect, after, before)
 
             result.tick1 = after.tick
