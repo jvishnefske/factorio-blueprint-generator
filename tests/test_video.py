@@ -9,6 +9,7 @@ import os
 import struct
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -348,6 +349,12 @@ def test_the_prune_command_dry_run_and_real(tmp_path, monkeypatch, capsys):
 # -- the recorder object ------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def videos_under_tmp(monkeypatch, tmp_path):
+    """The video root is the test's own directory, so the recorder's paths are allowed."""
+    monkeypatch.setenv("FBOT_VIDEOS", str(tmp_path))
+
+
 class FakeProc:
     def __init__(self, returncode=None):
         self.returncode = returncode
@@ -409,6 +416,140 @@ def test_a_recorder_that_cannot_start_logs_it_and_the_run_goes_on(tmp_path):
     rec.follow_tick(lambda: 1)
     rec.stop()
     assert rec.finish(None)["error"]
+
+
+# -- a recording that cannot start, or stops, is said out loud -----------------------
+
+
+def outside(tmp_path, monkeypatch) -> Path:
+    """A directory no capture root covers: cwd and the video root are elsewhere."""
+    inside = tmp_path / "allowed"
+    inside.mkdir()
+    monkeypatch.chdir(inside)
+    monkeypatch.setenv("FBOT_VIDEOS", str(inside / "videos"))
+    return tmp_path / "elsewhere"
+
+
+def test_a_video_directory_the_capture_would_refuse_is_refused_before_anything_starts(
+    tmp_path, monkeypatch
+):
+    elsewhere = outside(tmp_path, monkeypatch)
+    logs, made = [], []
+    rec = video.RunRecorder(
+        tmp_path / "allowed" / "run" / "fb" / "Xvfb_screen0",
+        "run-20270101-000000",
+        root=elsewhere,
+        log=logs.append,
+        popen=lambda cmd, **kw: made.append(cmd) or FakeProc(),
+    )
+    assert "would refuse" in rec.refusal() and str(elsewhere) in rec.refusal()
+    assert rec.start() is False
+    assert made == [] and not elsewhere.exists()  # nothing spawned, nothing created
+    assert "not started" in rec.failed
+    assert any("NO RECORDING" in line and str(elsewhere) in line for line in logs)
+    assert not rec.alive()
+    rec.stop()
+    assert "not started" in rec.finish(None)["error"]  # and it reaches the report
+
+
+def test_refusal_covers_the_screen_file_and_the_stream_directory(tmp_path, monkeypatch):
+    elsewhere = outside(tmp_path, monkeypatch)
+    allowed = tmp_path / "allowed"
+
+    def rec(fb, stream_dir=None):
+        return video.RunRecorder(fb, "r", root=allowed / "videos", stream_dir=stream_dir)
+
+    assert rec(allowed / "fb" / "Xvfb_screen0", allowed / "stream").refusal() is None
+    assert str(elsewhere) in rec(elsewhere / "fb" / "Xvfb_screen0").refusal()
+    assert str(elsewhere) in rec(allowed / "fb" / "s", elsewhere / "stream").refusal()
+
+
+def test_refusal_agrees_with_the_real_capture_process(tmp_path, monkeypatch):
+    """The regression itself: the paths `refusal` rejects are the ones that kill the capture."""
+    elsewhere = outside(tmp_path, monkeypatch)
+    allowed = tmp_path / "allowed"
+    fb = allowed / "fb" / "Xvfb_screen0"
+    rec = video.RunRecorder(fb, "r", root=elsewhere)
+    assert rec.refusal()
+    done = subprocess.run(
+        [sys.executable, "-P", "-m", "live.video", "capture", "--fb", str(fb), "--out"]
+        + [str(rec.dir / "run.mp4")],
+        cwd=allowed,
+        env=video.capture_env(),
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert done.returncode == 2
+    assert "refusing to capture" in done.stderr and "Traceback" not in done.stderr
+    assert str(elsewhere) in done.stderr
+
+
+class DyingProc(FakeProc):
+    """A capture that runs until `die` is set, then exits with `code`."""
+
+    def __init__(self, code):
+        super().__init__()
+        self.code = code
+        self.die = threading.Event()
+
+    def wait(self, timeout=None):
+        if self.returncode is None:
+            assert self.die.wait(timeout if timeout is not None else 180)
+            self.returncode = self.code
+        return self.returncode
+
+    def send_signal(self, sig):
+        self.signals.append(sig)
+        self.code = 0
+        self.die.set()
+
+
+def test_a_capture_that_dies_under_a_live_run_is_reported_when_it_dies(tmp_path):
+    proc = DyingProc(code=1)
+    said = threading.Event()
+    logs: list[str] = []
+
+    def log(line):
+        logs.append(line)
+        if "RECORDING STOPPED" in line:
+            said.set()
+
+    rec = video.RunRecorder(
+        tmp_path / "fb" / "Xvfb_screen0",
+        "run-20270101-000001",
+        root=tmp_path / "videos",
+        log=log,
+        popen=lambda cmd, **kw: proc,
+    )
+    assert rec.start()
+    assert not said.is_set() and rec.failed is None  # alive: nothing to report
+    rec.video.with_suffix(".capture.log").write_text("[video] no ffmpeg on this host\n")
+    proc.die.set()
+    assert said.wait(180), logs
+    line = next(line for line in logs if "RECORDING STOPPED" in line)
+    assert "died (1)" in line and "NOT recorded" in line and "no ffmpeg on this host" in line
+    assert "died (1)" in rec.failed and not rec.alive()
+
+
+def test_a_capture_stopped_by_the_run_is_not_reported_as_dead(tmp_path, monkeypatch):
+    monkeypatch.setattr(video, "ffmpeg_path", lambda: None)  # no remux in this test
+    proc = DyingProc(code=1)
+    logs: list[str] = []
+    rec = video.RunRecorder(
+        tmp_path / "fb" / "Xvfb_screen0",
+        "run-20270101-000002",
+        root=tmp_path / "videos",
+        log=logs.append,
+        popen=lambda cmd, **kw: proc,
+    )
+    assert rec.start()
+    rec.stop()
+    for thread in threading.enumerate():
+        if thread.name == "video-watch":
+            thread.join(180)
+    assert proc.signals and rec.failed is None
+    assert not any("RECORDING STOPPED" in line for line in logs)
 
 
 def test_status_updates_the_burned_in_line_atomically_and_the_subtitles(tmp_path):

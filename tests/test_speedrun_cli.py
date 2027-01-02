@@ -206,6 +206,47 @@ def test_no_video_and_a_recorder_that_fails_both_leave_the_run_alone(monkeypatch
     assert any("no video for this run" in line for line in said)
 
 
+def unrecordable_run(tmp_path, monkeypatch):
+    """A cwd holding the run, and a video directory no capture root covers."""
+    here = tmp_path / "here"
+    here.mkdir()
+    monkeypatch.chdir(here)
+    monkeypatch.setenv("FBOT_VIDEOS", str(here / "videos"))
+    return here, tmp_path / "elsewhere"
+
+
+def test_video_refusal_names_a_video_dir_the_capture_would_refuse(monkeypatch, tmp_path):
+    here, elsewhere = unrecordable_run(tmp_path, monkeypatch)
+    run = here / "run-x"
+    assert speedrun.video_refusal(Args(), run) is None  # the default root is allowed
+    assert speedrun.video_refusal(Args(video_dir=str(here / "v")), run) is None
+    assert str(elsewhere) in speedrun.video_refusal(Args(video_dir=str(elsewhere)), run)
+    assert speedrun.video_refusal(Args(video_dir=str(elsewhere), no_video=True), run) is None
+    assert not elsewhere.exists()  # asking creates nothing
+
+
+def test_a_run_whose_video_cannot_be_recorded_refuses_to_start(monkeypatch, tmp_path, capsys):
+    """Was: the capture process died on the path and the run played on, unrecorded."""
+    from live import lab, rig
+
+    here, elsewhere = unrecordable_run(tmp_path, monkeypatch)
+
+    def booted(*a, **kw):
+        raise AssertionError("the run went on without a video")
+
+    monkeypatch.setattr(lab, "create_save", booted)
+    monkeypatch.setattr(rig, "LiveRig", booted)
+    room = type("Usage", (), {"free": 50e9})()  # a full test disk is another refusal
+    monkeypatch.setattr(speedrun.shutil, "disk_usage", lambda _p: room)
+    code = speedrun.main(["--workdir", "run-x", "--video-dir", str(elsewhere)])
+    assert code == 2
+    log = (here / "run-x" / "run.log").read_text()
+    assert "cannot be recorded" in log and "refusing to start" in log and str(elsewhere) in log
+    assert "--no-video" in log  # the way out is named
+    assert "refusing to start" in capsys.readouterr().out
+    assert not elsewhere.exists() and not (here / "run-x" / "game-save.zip").exists()
+
+
 def test_recorder_observer_puts_step_and_milestone_on_the_status_line():
     class Rec:
         def __init__(self):

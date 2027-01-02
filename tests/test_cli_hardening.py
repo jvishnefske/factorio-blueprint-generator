@@ -177,12 +177,14 @@ def test_perf_main_refuses_paths_outside_the_roots(tmp_path, monkeypatch):
 # -- video capture: every file it is handed is confined -----------------------
 
 
-def test_video_capture_refuses_files_outside_the_roots(tmp_path, monkeypatch):
+def test_video_capture_refuses_files_outside_the_roots(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FBOT_VIDEOS", str(tmp_path / "videos"))
     monkeypatch.setattr(video, "capture", lambda *a, **k: pytest.fail("captured"))
-    with pytest.raises(UnsafePathError):
-        video.main(["capture", "--fb", "fb", "--out", "o.mp4", "--stats", "/etc/x.json"])
+    # a refusal the run's log can quote (exit 2, one line), not a traceback
+    assert video.main(["capture", "--fb", "fb", "--out", "o.mp4", "--stats", "/etc/x.json"]) == 2
+    err = capsys.readouterr().err
+    assert "refusing to capture" in err and "/etc/x.json" in err
 
 
 def test_video_capture_accepts_the_video_root(tmp_path, monkeypatch):
