@@ -335,6 +335,11 @@ def _tally_addrs(found: dict[str, np.ndarray]) -> str:
     return ", ".join(f"{n}={len(a)}" for n, a in found.items())
 
 
+def _sub_tile(vals: np.ndarray) -> np.ndarray:
+    """Mask of the values that sit between whole tiles (finer than 1/512 tile)."""
+    return np.isfinite(vals) & (np.abs(vals - np.round(vals)) > 1.0 / 512.0)
+
+
 def _quiet(*_args, **_kwargs) -> None:
     """The log of a scan that was asked not to print."""
 
@@ -495,9 +500,7 @@ class _PoseScan:
                 & stable_mask(s0, s1, tol=0.5)
                 & stable_mask(s0, sm, tol=0.5)
             )
-            frac = self.frac[name]
-            for v in (mm, m1, sm):
-                frac |= np.isfinite(v) & (np.abs(v - np.round(v)) > 1.0 / 512.0)
+            self.frac[name] = self.frac[name] | _sub_tile(mm) | _sub_tile(m1) | _sub_tile(sm)
             self._keep(name, ok)
         self.log(f"[scan] pass {self.passes} ({key}, strict): " + _tally_addrs(self.finalists))
 
