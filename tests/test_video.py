@@ -9,8 +9,10 @@ import os
 import struct
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -471,7 +473,7 @@ def test_follow_tick_survives_a_sensor_that_raises(tmp_path):
         return 4242
 
     rec.follow_tick(read_tick, every=0.001)
-    rec._ticker.join(timeout=5)
+    rec._ticker.join(timeout=LIMIT)
     assert "tick 4242" in rec.overlay.read_text()
 
 
@@ -505,13 +507,16 @@ def test_capture_encodes_a_real_playable_video_from_a_screen_file(tmp_path):
         env=video.capture_env(),
     )  # fmt: skip
     try:
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline and not out.exists():
+        # ffmpeg opens its output once it has the first frame; how long the two
+        # processes take to get there is the host's business, not the recorder's
+        deadline = time.monotonic() + LIMIT
+        while time.monotonic() < deadline and not out.exists() and proc.poll() is None:
             time.sleep(0.1)
+        assert out.exists(), f"no video after {LIMIT:.0f} s (capture exit: {proc.poll()})"
         time.sleep(1.5)  # a second and a half of "screen"
     finally:
         proc.terminate()
-        assert proc.wait(timeout=60) == 0
+        assert proc.wait(timeout=LIMIT) == 0
     stats = json.loads((tmp_path / "stats.json").read_text())
     assert stats["frames"] > 0 and stats["exit"] == 0
     info = video.probe(out)
@@ -523,32 +528,113 @@ def test_capture_encodes_a_real_playable_video_from_a_screen_file(tmp_path):
 needs_ffmpeg = pytest.mark.skipif(video.ffmpeg_path() is None, reason="no ffmpeg on this host")
 
 
-def record_seconds(tmp_path, seconds=1.2, name="run.mp4", size=(64, 48)) -> Path:
-    """Run the capture loop in this process on a fake screen file."""
-    import threading
+LIMIT = 180.0  # seconds a loaded host gets before a wait in these tests gives up
 
+
+class StopWhen:
+    """Ends an in-process `video.capture` on what it has done, not on a wall timer.
+
+    A timer is a guess at how long ffmpeg takes to start and the loop to get
+    scheduled; on a busy host it fires before the first frame (no video, no
+    stats file) or before the stream has a whole segment. This counts the
+    frames the loop grabs instead: `stop` is set on the grab that reaches
+    `frames` once `until()` (if given) also holds, or `after` grabs later.
+    That frame is still written, so a clean capture records exactly `frames`
+    of them when there is no `until`. `LIMIT` seconds is the give-up, and
+    `timed_out` says so.
+    """
+
+    def __init__(self, frames=1, until=None, after=0, limit=LIMIT):
+        self.stop = threading.Event()
+        self.frames, self.until, self.after, self.limit = frames, until, after, limit
+        self.grabbed = 0
+        self.first: float | None = None  # when the first frame was grabbed
+        self.held: int | None = None  # the grab on which the condition first held
+        self.timed_out = False
+
+    def __enter__(self):
+        real, watch = video.FrameSource.frame, self
+
+        def frame(source):
+            now = time.monotonic()
+            watch.first = now if watch.first is None else watch.first
+            watch.grabbed += 1
+            due = watch.held is None and watch.grabbed >= watch.frames
+            if due and (watch.until is None or watch.until()):
+                watch.held = watch.grabbed
+            if now - watch.first > watch.limit:
+                watch.timed_out = True
+                watch.stop.set()
+            elif watch.held is not None and watch.grabbed >= watch.held + watch.after:
+                watch.stop.set()
+            return real(source)
+
+        self._patch = mock.patch.object(video.FrameSource, "frame", frame)
+        self._patch.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._patch.stop()
+
+
+def record_frames(tmp_path, frames=12, name="run.mp4", size=(64, 48)) -> Path:
+    """Run the capture loop in this process on a fake screen file, for `frames` frames."""
     fb = tmp_path / "Xvfb_screen0"
     xwd_file(fb, width=size[0], height=size[1])
     out = tmp_path / name
-    stop = threading.Event()
-    timer = threading.Timer(seconds, stop.set)
-    timer.start()
-    try:
-        code = video.capture(fb, out, None, fps=10, stats=tmp_path / "stats.json", stop=stop)
-    finally:
-        timer.cancel()
-    assert code == 0
+    with StopWhen(frames) as watch:
+        code = video.capture(fb, out, None, fps=10, stats=tmp_path / "stats.json", stop=watch.stop)
+    assert code == 0 and not watch.timed_out
     return out
+
+
+def test_stop_when_ends_on_the_frame_count_the_condition_or_the_limit(tmp_path):
+    fb = tmp_path / "Xvfb_screen0"
+    xwd_file(fb)
+    source = video.FrameSource(fb)
+    assert source.open()
+    original = video.FrameSource.frame
+    ready = []
+    with StopWhen(frames=2, until=lambda: ready) as watch:
+        for _ in range(3):
+            assert len(source.frame()) == 4 * 2 * 4  # the real frame still comes back
+        assert not watch.stop.is_set()  # three frames, but the condition does not hold yet
+        ready.append(1)
+        source.frame()
+        assert watch.stop.is_set() and watch.grabbed == 4 and not watch.timed_out
+    assert video.FrameSource.frame is original
+    with StopWhen(frames=2) as watch:
+        source.frame()
+        assert not watch.stop.is_set()
+        source.frame()
+        assert watch.stop.is_set() and not watch.timed_out
+    with StopWhen(until=lambda: True, after=2) as watch:  # two more frames, then stop
+        source.frame()
+        source.frame()
+        assert not watch.stop.is_set()
+        source.frame()
+        assert watch.stop.is_set() and watch.held == 1
+    with StopWhen(frames=99, limit=-1.0) as watch:  # the give-up: never a hang
+        source.frame()
+        assert watch.stop.is_set() and watch.timed_out
+    source.close()
 
 
 @needs_ffmpeg
 def test_capture_loop_counts_frames_and_finalises(tmp_path):
-    out = record_seconds(tmp_path)
+    started = time.monotonic()
+    out = record_frames(tmp_path, frames=20)
+    wall = time.monotonic() - started
     stats = json.loads((tmp_path / "stats.json").read_text())
-    assert stats["exit"] == 0 and 5 <= stats["frames"] <= 20
+    assert stats["exit"] == 0 and stats["frames"] == 20
     info = video.probe(out)
     assert info["ok"] and info["codec"] == "h264" and info["frames"] > 0
-    assert 0.5 <= info["duration_s"] <= 3.0  # real time, not sped up or stretched
+    # Real time, not sped up or stretched. The video cannot be longer than the
+    # capture took. It can be shorter by what ffmpeg took to start: the frames
+    # that waited in the pipe meanwhile (64 kB of it, five of these frames, and
+    # one more in the blocked write) all get the time of its first read, and
+    # the 14 after them are paced a tenth of a second apart.
+    assert 1.0 <= info["duration_s"] <= wall + 1.0, (info, wall)
 
 
 def test_capture_waits_for_the_display_and_stops_cleanly_without_one(tmp_path, monkeypatch):
@@ -557,7 +643,6 @@ def test_capture_waits_for_the_display_and_stops_cleanly_without_one(tmp_path, m
 
     The wait comes before any encoder is started, so this holds whether or not
     the host has an ffmpeg: one is named here and must never be launched."""
-    import threading
 
     def no_encoder(*args, **kwargs):
         raise AssertionError("the encoder started without a display")
@@ -571,8 +656,6 @@ def test_capture_waits_for_the_display_and_stops_cleanly_without_one(tmp_path, m
 
 
 def test_capture_without_ffmpeg_fails_with_a_message_not_a_traceback(tmp_path, monkeypatch, capsys):
-    import threading
-
     monkeypatch.setattr(video, "ffmpeg_path", lambda: None)
     assert video.capture(tmp_path / "fb", tmp_path / "o.mp4", None, stop=threading.Event()) == 2
     assert "no ffmpeg" in capsys.readouterr().err
@@ -595,7 +678,7 @@ def test_stop_and_finish_leave_one_seekable_video_and_the_report(tmp_path):
     """The whole after-run path on a real (tiny) recording."""
     rec, logs, clock, _ = recorder(tmp_path)
     rec.start()  # a fake process; the video itself is recorded in-process below
-    record_seconds(tmp_path / "videos" / rec.run_id, seconds=1.5, size=(128, 96))
+    record_frames(tmp_path / "videos" / rec.run_id, frames=15, size=(128, 96))
     (tmp_path / "videos" / rec.run_id / "stats.json").rename(rec.video.with_suffix(".stats.json"))
     clock.t = 1.5
     rec.status(step="m1-0001-walk", milestone="M1")

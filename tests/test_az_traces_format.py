@@ -104,6 +104,47 @@ def test_round_trip(tmp_path):
     assert fmt.validate(tmp_path / "t") == []
 
 
+def test_a_second_writer_on_an_interrupted_trace_starts_over(tmp_path):
+    d = tmp_path / "t"
+    write_trace(d, close=False)  # the first attempt died: two steps, no final.json
+    assert [s["i"] for s in fmt.Trace.open(d).steps] == [0, 1]
+    w = fmt.TraceWriter(d, header(trace_id="again"))
+    assert fmt.STEPS in w.replaced
+    w.add_snapshot({"tick": 5, "inventory": {}, "entities": []})
+    w.add_step(step("only", snap_before=0, snap_after=0, tick0=5, tick1=5))
+    w.close({"outcome": "complete"})
+    t = fmt.Trace.open(d)
+    assert t.id == "again"
+    assert [(s["i"], s["step"]) for s in t.steps] == [(0, "only")]
+    assert [k["k"] for k in t.snapshots] == [0]
+    assert t.events == []
+    assert t.echo == []
+    assert t.ticks["crc_tick"].size == 0
+    assert fmt.validate(d) == []
+
+
+def test_a_second_writer_on_a_closed_trace_keeps_nothing_of_it(tmp_path):
+    d = tmp_path / "t"
+    write_trace(d, macro=True)  # closed: snapshots.jsonl.xz, echo.jsonl.xz, macro.npz, final.json
+    (d / "notes.txt").write_text("not a trace file")
+    (d / "ticks.tmp.npz").write_bytes(b"torn")
+    w = fmt.TraceWriter(d, header())
+    assert {fmt.SNAPSHOTS_XZ, fmt.ECHO_XZ, fmt.MACRO, fmt.FINAL, fmt.TICKS} <= set(w.replaced)
+    assert sorted(p.name for p in d.iterdir()) == sorted(
+        [fmt.HEADER, fmt.STEPS, fmt.SNAPSHOTS, fmt.EVENTS, fmt.ECHO, "notes.txt"]
+    )
+    t = fmt.Trace.open(d)  # the new recording, still open: nothing of the old one is read
+    assert t.steps == [] and t.snapshots == [] and t.macro is None and not t.closed
+    w.close({"outcome": "incomplete"})
+    assert fmt.validate(d) == []
+
+
+def test_clear_trace_on_a_directory_without_one(tmp_path):
+    assert fmt.clear_trace(tmp_path / "missing") == []
+    (tmp_path / fmt.STEPS).mkdir()  # not a file: left alone
+    assert fmt.clear_trace(tmp_path) == []
+
+
 def test_snapshots_are_xz_after_close_and_plain_before(tmp_path):
     write_trace(tmp_path / "closed")
     assert (tmp_path / "closed" / fmt.SNAPSHOTS_XZ).exists()

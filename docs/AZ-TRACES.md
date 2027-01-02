@@ -24,6 +24,10 @@ What this adds (package `az/traces/`, tests `tests/test_az_traces_*.py`):
 One directory per episode. The streams are RAW; features and labels are derived offline, so a
 signal nobody thought of can be tried on old traces without playing again.
 
+A directory holds one attempt. A collect job that is run again (interrupted, preempted, retried)
+starts the game over, so it removes the earlier attempt's trace files and `result.json` first and
+records from step 0; nothing is appended to or resumed from a partial trace.
+
 | file | content |
 |---|---|
 | `header.json` | `format_version`, `trace_id`, `seed`, `map_gen`, `game` (version/build), `pristine`, `speed`, `plan` (`id`, `kind` = compiler / scripted / perturbed, `through`, `n_steps`, `perturbation` edits, `macro_actions`), `code` (git sha, dirty, base note), `host` (load average, `MemAvailable`, concurrent Factorio processes at start), `recorder` (sampling periods, `capabilities`, `unavailable`), `role` (train / heldout / feasibility), `epoch` |
@@ -184,6 +188,20 @@ Failures are in the corpus on purpose: the failed scripted/perturbed plans stop 
 ends 1-2 tiles short of its tolerance (`m0-0086-walk ... 1.53 > 1.5`), and epoch 7's seed
 (9812002) blocked the compiler's walk at step 100 (four recoveries) and every macro plan at its
 first long walk: a real, seed-dependent bot failure, not an infrastructure one.
+
+**Correction (2027-01-01): the macro plans of this corpus were compiled on the wrong map.**
+`az/executor.py` gave its compiler the seed-424242 fixture map whatever seed was played; only
+the site plan (where the drills, furnaces and the plant go) came from the seed's own map. So
+every step the compiler derives from terrain (which trees and rocks to clear, the standing
+spots of walks) was seed 424242's. A later collection made it plain: on five of five
+other seeds the first `clear` aimed at a tree that stands on 424242 only and the game answered
+"nothing to mine at (58.5, 79.5)" (seed 2688415; the map has no tree or rock within 3 tiles of
+any of the five aim points). The failed and short walks above may have the same cause; that
+was not re-measured. Fixed: a `SitePlan` carries the map it was planned on, the executor
+compiles on a copy of it, `az.real.episode --seed N` plans on seed N's map, and the env
+refuses a plan whose drills and mining tiles are not on the game's own ore
+(`sites.plan_mismatch`). Macro traces recorded before this fix, on seeds other than 424242,
+hold steps aimed by another map: their failures are this bug's, not the bot's.
 
 ## 10. The epochs (`docs/az-traces/epochs.jsonl`, one line per event, every line has the seed)
 

@@ -314,6 +314,14 @@ def main(argv: list[str] | None = None) -> int:
         with logfile.open("a") as fh:
             fh.write(line + "\n")
 
+    # This job may be a second attempt (interrupted, preempted, retried). The game starts over,
+    # so the trace does too: nothing of the attempt before may be read as this one's.
+    trace_dir = confined(args.trace_dir, SCRATCH_ROOT)
+    stale = fmt.clear_trace(trace_dir)
+    for name in ("result.json", "error.json"):
+        (workdir / name).unlink(missing_ok=True)
+    if stale:
+        log(f"[collect] removed an earlier attempt's trace ({len(stale)} files)")
     wall0 = time.time()
     try:
         result = run_compiler(args, log) if args.kind == "compiler" else run_macro(args, log)
@@ -324,7 +332,6 @@ def main(argv: list[str] | None = None) -> int:
         log(f"[collect] failed: {type(exc).__name__}: {exc}")
         (workdir / "error.json").write_text(json.dumps({"error": f"{type(exc).__name__}: {exc}"}))
         return 1
-    trace_dir = confined(args.trace_dir, SCRATCH_ROOT)
     has_trace = (trace_dir / fmt.HEADER).exists()
     problems = fmt.validate(trace_dir) if has_trace else ["no trace"]
     result.update(

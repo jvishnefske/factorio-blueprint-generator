@@ -135,8 +135,44 @@ def _default(o):
 # writing
 
 
+#: Every file a recording writes into its directory, the temporary ones included.
+TRACE_FILES = (
+    HEADER,
+    STEPS,
+    SNAPSHOTS,
+    SNAPSHOTS_XZ,
+    SNAPSHOTS_XZ + ".tmp",
+    TICKS,
+    "ticks.tmp.npz",
+    EVENTS,
+    MACRO,
+    FINAL,
+    ECHO,
+    ECHO_XZ,
+    ECHO_XZ + ".tmp",
+)
+
+
+def clear_trace(directory: Path | str) -> list[str]:
+    """Remove what an earlier recording left in `directory`; the names removed.
+
+    A recording is one episode from its first step, so a job that is run again (interrupted,
+    preempted, retried) must not add to the files of the attempt before it: the old steps would
+    sit in front of the new ones. Only the trace's own files go; anything else stays."""
+    d = Path(directory)
+    gone = []
+    for name in TRACE_FILES:
+        p = d / name
+        if p.is_file() or p.is_symlink():
+            p.unlink()
+            gone.append(name)
+    return gone
+
+
 class TraceWriter:
     """Writes one trace directory incrementally (a crash leaves a readable partial trace).
+
+    Always a fresh trace: what an earlier recording left in the directory is removed first.
 
     Thread-safe: the recorder's sampler thread writes ticks while the engine's thread writes
     steps and snapshots."""
@@ -149,12 +185,13 @@ class TraceWriter:
         if missing:
             raise TraceError(f"header lacks {missing}")
         self.header = scrub_obj(header)
+        self.replaced = clear_trace(self.dir)
         (self.dir / HEADER).write_text(json.dumps(self.header, indent=1, sort_keys=True))
         self._lock = threading.Lock()
-        self._steps = (self.dir / STEPS).open("a")
-        self._snaps = (self.dir / SNAPSHOTS).open("a")
-        self._events = (self.dir / EVENTS).open("a")
-        self._echo = (self.dir / ECHO).open("a")
+        self._steps = (self.dir / STEPS).open("w")
+        self._snaps = (self.dir / SNAPSHOTS).open("w")
+        self._events = (self.dir / EVENTS).open("w")
+        self._echo = (self.dir / ECHO).open("w")
         self.n_steps = 0
         self.n_snapshots = 0
         self._crc_tick: list[int] = []
