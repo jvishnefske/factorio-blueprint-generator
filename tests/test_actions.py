@@ -2213,3 +2213,41 @@ def test_set_recipe_types_the_hyphen_in_long_handed():
     detail = live.do_set_recipe(step("set_recipe", x=2.5, y=0.5, recipe="long-handed-inserter"))
     assert ("type", "long-handed inserter") in session.calls
     assert "set long-handed inserter" in detail
+
+
+# -- enemy nests: a walk into biter range is refused (card t_d60a8ff2) ----------------
+
+
+def test_a_walk_into_reach_of_a_nest_is_refused_before_a_key_is_pressed():
+    """run-20270101-103430, m5-0718: the walk to (-163.85, 137.15) ended 38
+    tiles from a spawner and 32 from a worm, and a small biter killed the
+    character there."""
+    from live.engine import FatalError
+
+    state = FakeState(pose=(-25.0, -44.0))
+    mover = TeleportMover(state)
+    live, session, _ = backend(state=state, mover=mover, nests=[(-181.05, 164.48)])
+    with pytest.raises(
+        actions.HazardError, match=r"32 tiles from an enemy nest at \(-181.1, 164.5\)"
+    ):
+        live.do_walk(step("walk", x=-163.85, y=137.15))
+    assert mover.trips == [] and state.pose.xy == (-25.0, -44.0)
+    assert issubclass(actions.HazardError, FatalError)
+    assert issubclass(actions.HazardError, actions.BackendError)
+    # outside the guard the same backend walks
+    live.do_walk(step("walk", x=-120.0, y=120.0))
+    assert mover.trips == [(-120.0, 120.0)]
+
+
+def test_nests_that_settled_since_the_map_come_from_the_newest_autosave():
+    state = FakeState(pose=(0.0, 0.0))
+    research = FakeResearch([])
+    live, _, _ = backend(state=state, mover=TeleportMover(state), research=research)
+    live.do_walk(step("walk", x=30.0, y=0.0))  # no nests known: nothing to guard
+    assert live.known_nests() == []
+    research.progress = {"nests": [{"name": "biter-spawner", "x": 40.0, "y": 0.0}]}
+    assert live.known_nests() == [(40.0, 0.0)]
+    with pytest.raises(actions.HazardError, match="--enemies-from"):
+        live.do_walk(step("walk", x=10.0, y=0.0))
+    live.guard_nests(-8.0, 0.0)  # exactly at the guard distance is outside it
+    assert actions.NEST_GUARD == 48.0

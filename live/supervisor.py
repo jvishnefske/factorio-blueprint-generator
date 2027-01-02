@@ -202,6 +202,9 @@ class Outcome:
     rockets_launched: int | None = None
     sensor_relocks: int = 0
     restarts: int = 0
+    #: The run hit a fatal error (the character died, a nest in the way):
+    #: `stop_reason` says which, and no recovery was tried.
+    fatal: bool = False
 
     @property
     def counts(self) -> dict[str, int]:
@@ -241,6 +244,7 @@ class Outcome:
             "milestone_ticks": dict(self.milestone_ticks),
             "stopped_at": self.stopped_at,
             "stop_reason": self.stop_reason,
+            "fatal": self.fatal,
             "recoveries": [r.as_dict() for r in self.recoveries],
             "sensor_relocks": self.sensor_relocks,
             "game_restarts": self.restarts,
@@ -612,6 +616,14 @@ class Supervisor:
                 break
             step = self.mission.steps[self._index[report.aborted_at]]
             result = self.outcome.results[step.id]
+            if report.fatal is not None:
+                # Nothing to recover: the character is dead, or the plan
+                # leads into a nest. Say so and leave the autosaves alone.
+                self.outcome.stopped_at = step.id
+                self.outcome.stop_reason = report.fatal
+                self.outcome.fatal = True
+                self.log(f"[supervisor] stopping at {step.id}: {report.fatal}")
+                break
             if not self.recover(step, result):
                 self.outcome.stopped_at = step.id
                 self.log(f"[supervisor] giving up at {step.id}: {self.outcome.stop_reason}")

@@ -81,6 +81,10 @@ source = [
     "live.bpimport",
     "live.sensors",
     "live.supervisor",
+    # The run driver: its compile, checkpoint-seeding, nest and report logic has tests
+    # against fakes (tests/test_speedrun_cli.py, tests/test_checkpoint.py); cmd_run itself
+    # needs the game.
+    "live.speedrun",
     "live.livenav",
     "live.gui",
     "live.driver",

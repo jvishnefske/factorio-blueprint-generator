@@ -49,6 +49,16 @@ class BackendError(RuntimeError):
     """The backend could not perform a step at all (vs. performed it wrongly)."""
 
 
+class FatalError(RuntimeError):
+    """The run cannot go on, and no retry or recovery can change that.
+
+    The character died (live/sensors.CharacterDead), or the next step would
+    walk it into an enemy nest (live/actions.HazardError). The engine fails
+    the step once, marks the result `fatal` and stops the mission there; the
+    supervisor reports it as the stop reason instead of spending recoveries.
+    """
+
+
 def inventory_delta(before: WorldView, after: WorldView) -> dict[str, int]:
     """Signed per-item change between two views (absent items count as 0)."""
     names = set(before.inventory) | set(after.inventory)
@@ -98,6 +108,8 @@ class StepResult:
     # with its wall `duration` (live/calibrate.py).
     tick0: int | None = None
     tick1: int | None = None
+    #: The step hit a :class:`FatalError`: the run stops here, unrecovered.
+    fatal: bool = False
 
     @property
     def ok(self) -> bool:
@@ -116,6 +128,7 @@ class StepResult:
             "detail": self.detail,
             "milestone": self.milestone,
             **{k: v for k, v in (("tick0", self.tick0), ("tick1", self.tick1)) if v is not None},
+            **({"fatal": True} if self.fatal else {}),
         }
 
 
@@ -126,6 +139,8 @@ class RunReport:
     started: float = 0.0
     finished: float = 0.0
     aborted_at: str | None = None
+    #: Why the run cannot go on (a :class:`FatalError` at `aborted_at`), or None.
+    fatal: str | None = None
 
     @property
     def counts(self) -> dict[str, int]:
@@ -151,6 +166,7 @@ class RunReport:
             "ok": self.ok,
             "counts": self.counts,
             "aborted_at": self.aborted_at,
+            "fatal": self.fatal,
             "wall_seconds": round(self.finished - self.started, 3),
             "steps": [r.as_dict() for r in self.results],
         }
@@ -278,7 +294,25 @@ class Engine:
     def run_step(self, step: Step) -> StepResult:
         """Perform and verify one step, retrying a failed read-back."""
         self._notify_observer("on_step_start", step)
-        result = self._execute_step(step)
+        t0 = self.clock()
+        try:
+            result = self._execute_step(step)
+        except FatalError as exc:
+            # Wherever it was raised - the first look, the action, the look
+            # after it - the world can no longer be played.
+            result = StepResult(
+                step_id=step.id,
+                kind=step.kind,
+                status=FAILED,
+                attempts=1,
+                verdict=Verdict.FAIL.value,
+                detail=str(exc),
+                milestone=step.milestone,
+                duration=self.clock() - t0,
+                fatal=True,
+            )
+            self.log(f"[engine] {step.id}: fatal: {exc}")
+            self._record(result)
         self._notify_observer("on_step_end", step, result)
         return result
 
@@ -314,6 +348,8 @@ class Engine:
                 if recover is not None:
                     try:
                         recover(step, attempt)
+                    except FatalError:
+                        raise
                     except Exception as exc:  # a failed recovery is not fatal
                         self.log(f"[engine] {step.id}: recover raised {exc!r}")
                 before = self.backend.observe()
@@ -323,6 +359,8 @@ class Engine:
             else:
                 try:
                     detail = self._perform(step)
+                except FatalError:
+                    raise
                 except BackendError as exc:
                     # The backend cannot do this kind of step at all; retrying
                     # is pointless, and the run report must say so plainly.
@@ -460,6 +498,11 @@ class Engine:
                 if result.status == VERIFIED:
                     continue
                 self.log(f"[engine] {current.id}: {result.status} ({result.detail})")
+                if result.fatal:
+                    report.aborted_at = current.id
+                    report.fatal = result.detail
+                    stop = True
+                    break
                 if current.on_fail == "abort":
                     report.aborted_at = current.id
                     stop = True

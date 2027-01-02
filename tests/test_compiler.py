@@ -1094,3 +1094,41 @@ def test_a_tree_whose_box_reaches_into_a_tile_is_cleared_before_building_there()
     assert "mined" in world.do_mine(Step(id="m", kind="mine", params=dict(clear.params)))
     world.x, world.y = 104.9, -18.6
     assert "placed transport-belt" in world.do_place(belt)
+
+
+# -- enemy nests: no site within reach of one (card t_d60a8ff2) -----------------------
+
+
+def test_ore_within_reach_of_a_nest_is_not_ore_the_plan_may_use():
+    from live.simworld import NEST_CLEARANCE
+
+    near = {(x, y): "coal" for x in range(0, 6) for y in range(0, 6)}
+    far = {(x, y): "coal" for x in range(200, 206) for y in range(0, 6)}
+    terrain = SimMap(resources={**near, **far}, amounts=dict.fromkeys([*near, *far], 100))
+    assert len(terrain.patch("coal")) == 72 and terrain.nest_distance(0, 0) == math.inf
+    assert not terrain.in_nest_range((0, 0))
+    terrain.nests.append((-30.0, 3.0))
+    assert NEST_CLEARANCE == 64.0 and terrain.in_nest_range((0, 0))
+    assert terrain.patch("coal") == sorted(far)
+    assert terrain.patch_amount("coal") == 3600
+    assert terrain.nearest("coal", 0.0, 0.0) == (200, 0)
+    assert terrain.nest_distance(-30.0, 43.0) == 40.0
+    # the resource itself is still on the map (a drill already there still mines it)
+    assert terrain.resource_at((0, 0)) == "coal" and terrain.amount((0, 0)) == 100.0
+    # a drill site is never handed out beside the nest, however near the asker stands
+    book = co.SiteBook(terrain)
+    sites = book.drill_sites(GD, "coal", "electric-mining-drill", 1, near=(0.0, 0.0))
+    assert sites[0][0] >= 200
+
+
+def test_the_maps_nests_come_from_the_oracle_dump_and_reach_the_compilers_copy():
+    db = {
+        "resources": [{"name": "coal", "x": 0.5, "y": 0.5, "amount": 10}],
+        "nests": [{"name": "biter-spawner", "x": 10.5, "y": -3.5}],
+    }
+    terrain = SimMap.from_oracle(db)
+    assert terrain.nests == [(10.5, -3.5)] and terrain.patch("coal") == []
+    assert SimMap.from_oracle({"resources": db["resources"]}).patch("coal") == [(0, 0)]
+    comp = co.Compiler(terrain, GD)
+    assert comp.terrain.nests == [(10.5, -3.5)] and comp.terrain.nests is not terrain.nests
+    assert comp.terrain.nest_clearance == terrain.nest_clearance

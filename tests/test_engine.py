@@ -571,3 +571,76 @@ def test_an_exact_resume_point_must_be_a_step():
         eng.Engine(FakeBackend(), log=lambda *_: None).run(
             m.Mission(name="t", steps=[craft_step("a")]), start_at="zz"
         )
+
+
+# -- fatal errors: the run stops, nothing is retried (card t_d60a8ff2) ----------------
+
+
+class DyingBackend(FakeBackend):
+    """The character dies during the `die_on`-th action: every look after it fails."""
+
+    def __init__(self, die_on=1, where="action", **kw):
+        super().__init__(**kw)
+        self.die_on, self.where, self.dead = die_on, where, False
+
+    def observe(self):
+        if self.dead:
+            raise eng.FatalError("the character is dead near (-164.1, 137.0)")
+        return super().observe()
+
+    def do_craft(self, step):
+        self.calls.append(step.id)
+        if len(self.calls) >= self.die_on:
+            self.dead = True
+            if self.where == "action":
+                raise eng.FatalError("the character is dead near (-164.1, 137.0)")
+        return self._apply()
+
+
+@pytest.mark.parametrize("where", ["action", "look-after"])
+def test_a_fatal_error_fails_the_step_once_and_stops_the_mission(tmp_path, where):
+    backend = DyingBackend(die_on=2, where=where, script=[{"stone-furnace": 1}])
+    logs = []
+    engine = eng.Engine(backend, journal=tmp_path / "j.jsonl", log=logs.append)
+    steps = [
+        craft_step("s1"),
+        craft_step("s2", retries=3, on_fail="continue"),
+        craft_step("s3"),
+    ]
+    report = engine.run(m.Mission(name="t", steps=steps))
+    assert [r.status for r in report.results] == [eng.VERIFIED, eng.FAILED]
+    dead = report.results[1]
+    assert dead.fatal and dead.attempts == 1 and "character is dead" in dead.detail
+    assert report.aborted_at == "s2" and report.fatal == dead.detail  # on_fail does not apply
+    assert backend.calls == ["s1", "s2"] and backend.recovered == []
+    assert report.as_dict()["fatal"] == dead.detail and not report.ok
+    entry = json.loads((tmp_path / "j.jsonl").read_text().splitlines()[-1])
+    assert entry["step"] == "s2" and entry["fatal"] is True and entry["status"] == eng.FAILED
+    assert any("s2: fatal: the character is dead" in line for line in logs)
+
+
+def test_a_fatal_error_at_the_first_look_is_reported_not_raised():
+    backend = DyingBackend()
+    backend.dead = True
+    report = eng.Engine(backend, log=lambda *_: None).run(
+        m.Mission(name="t", steps=[craft_step("s1")])
+    )
+    assert report.aborted_at == "s1" and report.results[0].fatal and backend.calls == []
+
+
+def test_a_fatal_error_in_a_recovery_is_not_swallowed():
+    class Backend(FakeBackend):
+        def recover(self, step, attempt):
+            raise eng.FatalError("walked into a nest")
+
+    backend = Backend()  # the craft changes nothing: attempt 2 asks for a recovery
+    report = eng.Engine(backend, log=lambda *_: None).run(
+        m.Mission(name="t", steps=[craft_step("s1", retries=2)])
+    )
+    assert report.fatal == "walked into a nest" and backend.calls == ["s1"]
+
+
+def test_an_ordinary_result_is_not_fatal():
+    res = eng.StepResult(step_id="s", kind="craft", status=eng.FAILED)
+    assert res.fatal is False and "fatal" not in res.as_dict()
+    assert eng.RunReport(mission="t").as_dict()["fatal"] is None

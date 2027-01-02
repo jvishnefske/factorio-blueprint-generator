@@ -487,8 +487,27 @@ local data = {
 }
 """
 
+# Every enemy spawner and worm on the charted surface. Enemies expand: a nest
+# the first map dump never saw stood beside the plan's coal patch seven game
+# hours later (run-20270101-103430, m5-0718), so a run reads them again from
+# each autosave. Not part of _PROGRESS_FIELDS_LUA: the headless backend runs
+# that on every observe, and this is a whole-surface search.
+_NESTS_LUA = """
+local nests = {}
+pcall(function()
+  local found = game.surfaces["nauvis"].find_entities_filtered{
+    force = "enemy", type = {"unit-spawner", "turret"}}
+  for _, e in pairs(found) do
+    table.insert(nests, {name = e.name, x = e.position.x, y = e.position.y})
+  end
+end)
+data.nests = nests
+"""
+
 _PROGRESS_LUA = (
-    _PROGRESS_FIELDS_LUA + 'helpers.write_file("progress.json", helpers.table_to_json(data))\n'
+    _PROGRESS_FIELDS_LUA
+    + _NESTS_LUA
+    + 'helpers.write_file("progress.json", helpers.table_to_json(data))\n'
 )
 
 
@@ -512,6 +531,10 @@ def normalize_progress(raw: dict) -> dict:
         "rockets_launched": int(raw.get("rockets_launched") or 0),
         "finished": bool(raw.get("finished")),
         "ticks": int(raw.get("ticks") or 0),
+        "nests": [
+            {"name": str(n.get("name", "")), "x": float(n["x"]), "y": float(n["y"])}
+            for n in _as_list(raw.get("nests"))
+        ],
     }
 
 

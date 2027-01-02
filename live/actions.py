@@ -52,7 +52,7 @@ from pathlib import Path
 from live import cheapinsert as ci
 from live import craftsearch
 from live.bpimport import PX_PER_TILE, world_to_screen
-from live.engine import BackendError
+from live.engine import BackendError, FatalError
 from live.gui import WINDOW, WORLD, GuiTimeout, PixelGui
 from live.mission import EntitySpec, Step, WorldView
 
@@ -244,6 +244,18 @@ class AutosaveResearch:
         return self._state
 
 
+class HazardError(BackendError, FatalError):
+    """The step would walk the character into reach of an enemy nest."""
+
+
+#: A walk whose target is nearer than this to a known spawner or worm is
+#: refused (tiles). Live the character died 38 tiles from a spawner and 32
+#: from a worm (run-20270101-103430, m5-0718: biters stand ~15 tiles out and
+#: see 30). Below the compiler's clearance (live/simworld.NEST_CLEARANCE), so
+#: a plan made with the same nests never trips it.
+NEST_GUARD = 48.0
+
+
 class LiveBackend:
     """Verified action primitives against a real game session.
 
@@ -274,7 +286,11 @@ class LiveBackend:
         precise=None,
         cheap_inserts: bool = False,
         half_transfer: bool = False,
+        nests=(),
     ):
+        # Enemy spawners and worms the map knew when the run was planned,
+        # (x, y) each; the autosave dumps add the ones that settled since.
+        self.nests = [(float(x), float(y)) for x, y in nests]
         # Which GUI is up: live/gui.MemoryGui in a real run (the rig builds
         # it once the sensors are locked), the pixel classifier otherwise.
         self.gui = gui or PixelGui(session)
@@ -672,10 +688,37 @@ class LiveBackend:
 
     # -- primitives --------------------------------------------------------
 
+    def known_nests(self) -> list[tuple[float, float]]:
+        """Every nest the run knows of: the map's, and the newest autosave's."""
+        progress = getattr(self.research, "progress", None) or {}
+        fresh = [(float(n["x"]), float(n["y"])) for n in progress.get("nests") or ()]
+        return [*self.nests, *fresh]
+
+    def guard_nests(self, x: float, y: float) -> None:
+        """Refuse to walk to a place enemies defend: :class:`HazardError`.
+
+        Fatal on purpose. The character has no way to win that fight, a
+        retry walks in again, and a death ends the run with its inventory on
+        the ground; stopping here leaves a game that can be resumed once the
+        plan keeps clear of the nest.
+        """
+        near = min(self.known_nests(), key=lambda n: math.hypot(n[0] - x, n[1] - y), default=None)
+        if near is None:
+            return
+        dist = math.hypot(near[0] - x, near[1] - y)
+        if dist < NEST_GUARD:
+            raise HazardError(
+                f"({x:.1f}, {y:.1f}) is {dist:.0f} tiles from an enemy nest at "
+                f"({near[0]:.1f}, {near[1]:.1f}), inside the {NEST_GUARD:.0f}-tile guard: "
+                "not walking the character into biter range; replan with the nests of "
+                "this run's newest autosave (speedrun.py --enemies-from SAVE)"
+            )
+
     def do_walk(self, step: Step) -> str:
         x, y = float(step.params["x"]), float(step.params["y"])
         if self.mover is None:
             raise BackendError("no mover attached")
+        self.guard_nests(x, y)
         start, before = self.pose(), self._frame()
         self.mover.goto(x, y, tol=float(step.params.get("tol", 1.0)))
         here = self.pose()

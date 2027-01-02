@@ -155,6 +155,8 @@ class LiveRig:
         self.suite = None
         self.research = None
         self.gui = None
+        #: Enemy nests (x, y) the map knows; the backend refuses walks into them.
+        self.nests: list[tuple[float, float]] = []
         self.boots = 0
         self.boot_timings: dict[str, float] = {}
         self.clock = GameClock(self._read_tick, speed=self.speed)
@@ -323,6 +325,7 @@ class LiveRig:
             game_clock=self.clock.game,
             game_sleep=self.clock.sleep_game,
             precise=self.precise,
+            nests=self.nests,
         )
 
     def _gui_sensor(self):
