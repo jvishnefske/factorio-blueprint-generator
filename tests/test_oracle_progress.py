@@ -35,6 +35,7 @@ def test_normalize_progress_regularizes_empty_lua_tables():
         "rockets_launched": 0,
         "finished": False,
         "ticks": 7,
+        "nests": [],
     }
 
 
@@ -71,3 +72,21 @@ def test_dump_progress_runs_the_command_on_a_copy(monkeypatch, tmp_path):
     assert seen["result"] == "progress.json"
     assert seen["command"] == oracle._progress_command()
     assert out["rockets_launched"] == 2 and out["researched"] == ["automation"]
+
+
+def test_the_progress_dump_lists_the_enemy_nests():
+    """Enemies expand: the nest that killed the character at m5-0718 was not
+    on the fresh map's dump. Every autosave dump reads them again."""
+    cmd = oracle._progress_command()
+    assert 'force = "enemy"' in cmd and "unit-spawner" in cmd and "data.nests = nests" in cmd
+    # ... but not in the fields the headless backend runs on every observe
+    assert "nests" not in oracle._PROGRESS_FIELDS_LUA
+    out = oracle.normalize_progress(
+        {"nests": [{"name": "spitter-spawner", "x": -174.5, "y": 173.5}, {"x": 1, "y": 2}]}
+    )
+    assert out["nests"] == [
+        {"name": "spitter-spawner", "x": -174.5, "y": 173.5},
+        {"name": "", "x": 1.0, "y": 2.0},
+    ]
+    assert oracle.normalize_progress({"nests": {}})["nests"] == []
+    assert oracle.normalize_progress({})["nests"] == []

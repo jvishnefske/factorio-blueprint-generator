@@ -523,6 +523,37 @@ def chain_observers(*observers):
     return observe
 
 
+def fatal_advice(outcome, workdir: Path) -> str | None:
+    """What to do after a run that stopped on a fatal error, or None."""
+    if not getattr(outcome, "fatal", False):
+        return None
+    return (
+        f"[speedrun] the run cannot go on: {outcome.stop_reason}. Its autosaves are kept in "
+        f"{Path(workdir) / 'game' / 'saves'}; start again from a checkpoint with "
+        "--enemies-from <the newest of them>, so the plan keeps clear of the nests"
+    )
+
+
+def read_nests(save: Path, workdir: Path, known: list | None, say) -> list[dict]:
+    """Enemy nests in `save` (the oracle, on a copy) merged with the `known` ones.
+
+    A nest that is gone stays listed (keeping clear of a cleared site costs
+    nothing); a failed read keeps what the map had and says so.
+    """
+    from live.oracle import dump_progress
+
+    merged = {(round(float(n["x"]), 2), round(float(n["y"]), 2)): dict(n) for n in known or []}
+    try:
+        fresh = dump_progress(save, workdir)["nests"]
+    except Exception as exc:  # a map without fresh nests still compiles
+        say(f"[speedrun] could not read the enemy nests from {save}: {exc}")
+        return list(merged.values())
+    for nest in fresh:
+        merged.setdefault((round(nest["x"], 2), round(nest["y"], 2)), nest)
+    say(f"[speedrun] enemy nests: {len(fresh)} in {save.name}, {len(merged)} known in all")
+    return list(merged.values())
+
+
 def seed_from_checkpoint(args, workdir: Path, fast, say) -> dict:
     """`--from-checkpoint DIR`: recompile with today's compiler, seed `workdir`.
 
@@ -548,7 +579,11 @@ def seed_from_checkpoint(args, workdir: Path, fast, say) -> dict:
         start_inventory=dict(cfg["start_inventory"]),
         hand_craft_limit=cfg["hand_craft_limit"],
     )
-    terrain = SimMap.from_oracle(json.loads((src / ck.MAP).read_text()))
+    map_db = json.loads((src / ck.MAP).read_text())
+    # The checkpoint's map is the fresh map's; enemies have expanded since.
+    nests_from = Path(getattr(args, "enemies_from", None) or src / ck.SAVE)
+    map_db["nests"] = read_nests(nests_from, workdir / "oracle-nests", map_db.get("nests"), say)
+    terrain = SimMap.from_oracle(map_db)
     say(f"[speedrun] recompiling through {args.through} for checkpoint {src.name}")
     mission, reached, shortfall = compile_furthest(terrain, config, args.through, say)
     mission.meta["plan"] = {
@@ -560,6 +595,7 @@ def seed_from_checkpoint(args, workdir: Path, fast, say) -> dict:
     mission.meta["config"] = compile_config(config)
     plan = ck.prepare_resume(src, mission)
     ck.seed_workdir(src, workdir, plan)
+    (workdir / ck.MAP).write_text(json.dumps(map_db))  # with the nests read above
     say(
         f"[speedrun] starting at checkpoint {src.name}: {meta['milestone']} of run "
         f"{meta['run_id']}; {len(plan.keep)} steps already verified "
@@ -644,6 +680,7 @@ def cmd_run(args) -> int:
     rig = LiveRig(
         workdir, display=args.display, log=say, fast=fast, alt_mode=getattr(args, "alt_mode", False)
     )
+    rig.nests = list(terrain.nests)
     checker = vision_checker(args, rig.grab, workdir / "vision", say)
     rig.vision = checker if checker.summary().get("enabled") else None
     outcome = None
@@ -762,6 +799,9 @@ def cmd_run(args) -> int:
             log=say,
         )
         outcome = supervisor.run(resume=True)
+        advice = fatal_advice(outcome, workdir)
+        if advice:
+            say(advice)
         # The run stops right after its last milestone; its checkpoint needs
         # the game's next autosave (every 2 game minutes).
         checkpointer.flush(timeout=CHECKPOINT_WAIT_GAME_S, sleep=rig.clock.sleep_game)
@@ -880,6 +920,13 @@ def main(argv: list[str] | None = None) -> int:
         metavar="DIR",
         help="start at a milestone checkpoint (live/checkpoint.py) in a new run directory, "
         "playing today's compiled mission from there",
+    )
+    ap.add_argument(
+        "--enemies-from",
+        metavar="SAVE",
+        help="with --from-checkpoint: read the enemy nests from this save (the oracle, on a "
+        "copy) instead of the checkpoint's own, e.g. the newest autosave of a run that died "
+        "to biters; the plan keeps its sites clear of every nest it knows",
     )
     ap.add_argument(
         "--checkpoints",

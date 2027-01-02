@@ -280,6 +280,14 @@ def selection_box(name: str) -> tuple[float, float, float, float]:
 COVER_INSET = 0.1
 
 
+#: How far from an enemy spawner or worm the plan keeps its sites (tiles).
+#: Biters stand up to ~15 tiles from their spawner and see the character at 30;
+#: a small worm shoots 25. Live (run-20270101-103430, m5-0718) the character
+#: died 38 tiles from a spawner and 32 from a worm, on a coal patch an enemy
+#: expansion had settled beside. Two chunks keeps the whole site clear of that.
+NEST_CLEARANCE = 64.0
+
+
 @dataclass
 class SimMap:
     """The terrain facts the bot's actions depend on."""
@@ -296,6 +304,25 @@ class SimMap:
     # Where a tree or rock really stands, and its box (x, y, x0, y0, x1, y1),
     # from the oracle. The tiles above are the floor of that position.
     boxes: dict[tuple[int, int], tuple[float, ...]] = field(default_factory=dict)
+    # Enemy spawners and worms (x, y), from the oracle. Ore within
+    # `nest_clearance` tiles of one is not ore the plan may use: `patch` leaves
+    # it out, so no drill, belt or hand-mining site is chosen there.
+    nests: list[tuple[float, float]] = field(default_factory=list)
+    nest_clearance: float = NEST_CLEARANCE
+    _nest_memo: dict[tuple[int, int], bool] = field(default_factory=dict, repr=False, compare=False)
+
+    def nest_distance(self, x: float, y: float) -> float:
+        """Tiles from (x, y) to the nearest known nest (inf without nests)."""
+        return min((math.hypot(nx - x, ny - y) for nx, ny in self.nests), default=math.inf)
+
+    def in_nest_range(self, tile: tuple[int, int]) -> bool:
+        if not self.nests:
+            return False
+        near = self._nest_memo.get(tile)
+        if near is None:
+            near = self.nest_distance(tile[0] + 0.5, tile[1] + 0.5) < self.nest_clearance
+            self._nest_memo[tile] = near
+        return near
 
     def position(self, tile: tuple[int, int]) -> tuple[float, float]:
         """Where the tree or rock on `tile` stands (the tile centre if unknown)."""
@@ -458,7 +485,10 @@ class SimMap:
         return sum(self.amount(t) for t in pool)
 
     def patch(self, name: str) -> list[tuple[int, int]]:
-        return sorted(t for t, res in self.resources.items() if res == name)
+        """The tiles of `name` the plan may use: none within reach of a nest."""
+        return sorted(
+            t for t, res in self.resources.items() if res == name and not self.in_nest_range(t)
+        )
 
     def nearest(self, name: str, x: float, y: float, exclude=frozenset()) -> tuple[int, int] | None:
         """The `name` tile nearest (x, y), skipping the tiles in `exclude`."""
@@ -577,8 +607,15 @@ class SimMap:
                 (int(math.floor(wreck["x"])), int(math.floor(wreck["y"]))),
                 wreck.get("name", "crash-site-spaceship-wreck"),
             )
+        nests = [(float(n["x"]), float(n["y"])) for n in db.get("nests", [])]
         return cls(
-            resources=resources, water=water, trees=trees, rocks=rocks, amounts=amounts, boxes=boxes
+            resources=resources,
+            water=water,
+            trees=trees,
+            rocks=rocks,
+            amounts=amounts,
+            boxes=boxes,
+            nests=nests,
         )
 
 

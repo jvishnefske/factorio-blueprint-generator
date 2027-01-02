@@ -643,3 +643,42 @@ def test_a_progress_note_that_raises_or_is_empty_is_dropped(tmp_path):
     assert any("MILESTONE M1 REACHED" in ln for ln in lines)
     sup2, _ = _noted_run(tmp_path / "c", lambda: "")
     assert sup2._note() == ""
+
+
+# -- a fatal error ends the run with its reason (card t_d60a8ff2) ----------------------
+
+
+def test_a_dead_character_stops_the_run_with_the_reason_and_no_recovery(tmp_path):
+    from live.engine import FatalError
+
+    class Mortal(World):
+        def do_place(self, step):
+            if step.id == "m1-0002-place":
+                raise FatalError("the character is dead near (-164.1, 137.0): no character")
+            return super().do_place(step)
+
+    world = Mortal(inventory={"stone-furnace": 3})
+    steps = [
+        place_step("m1-0001-place", x=4.0),
+        place_step("m1-0002-place", x=8.0, retries=2),
+        place_step("m1-0003-place", x=12.0),
+    ]
+    logs = []
+    mission = m.Mission(name="t", steps=steps)
+    engine = Engine(world, journal=tmp_path / "journal.jsonl", log=quiet, sleep=quiet)
+    sup = sv.Supervisor(engine, mission, log=logs.append, report_path=tmp_path / "report.json")
+    outcome = sup.run()
+    assert outcome.fatal and outcome.stopped_at == "m1-0002-place"
+    assert outcome.stop_reason.startswith("the character is dead near (-164.1, 137.0)")
+    assert outcome.recoveries == [] and world.recovered == []
+    assert outcome.verified == 1 and not outcome.complete
+    report = json.loads((tmp_path / "report.json").read_text())
+    assert report["fatal"] is True and report["stopped_at"] == "m1-0002-place"
+    assert "character is dead" in report["stop_reason"]
+    assert any("stopping at m1-0002-place: the character is dead" in line for line in logs)
+
+
+def test_a_clean_run_is_not_fatal(tmp_path):
+    world = World(inventory={"stone-furnace": 1})
+    _, outcome = supervise(world, [place_step()], tmp_path)
+    assert outcome.fatal is False and outcome.as_dict()["fatal"] is False

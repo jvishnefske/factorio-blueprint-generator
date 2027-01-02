@@ -306,15 +306,86 @@ def test_from_checkpoint_recompiles_and_seeds(tmp_path, monkeypatch):
         seen["through"] = through
         return mission(), "M3", None
 
+    def fake_nests(save, workdir, known, say):
+        seen["nests_from"] = save
+        return [*(known or []), {"name": "biter-spawner", "x": -174.5, "y": 173.5}]
+
     monkeypatch.setattr(speedrun, "compile_furthest", fake_compile)
-    monkeypatch.setattr(speedrun.SimMap, "from_oracle", staticmethod(lambda db: None))
+    monkeypatch.setattr(speedrun, "read_nests", fake_nests)
+    monkeypatch.setattr(
+        speedrun.SimMap, "from_oracle", staticmethod(lambda db: seen.update(map=dict(db)))
+    )
     args = speedrun.argparse.Namespace(from_checkpoint=str(src), through="M5")
     out = speedrun.seed_from_checkpoint(args, tmp_path / "run-2", None, lambda *_: None)
+    # the nests come from the checkpoint's own save, reach the compiler's map and the run's
+    assert seen["nests_from"] == src / "save.zip"
+    assert seen["map"]["nests"] == [{"name": "biter-spawner", "x": -174.5, "y": 173.5}]
+    assert (
+        json.loads((tmp_path / "run-2" / "map.json").read_text())["nests"] == seen["map"]["nests"]
+    )
     assert out["milestone"] == "M1" and out["skipped_steps"] == 3 and out["pristine"] is True
     assert seen["through"] == "M5" and seen["config"].labs == 3
     assert seen["config"].start_inventory == {"wood": 1}
     saved = m.Mission.load(tmp_path / "run-2" / "mission.json")
     assert saved.meta["config"] == cfg and saved.meta["plan"]["planned_through"] == "M3"
+
+
+def test_enemies_from_names_the_save_the_nests_are_read_from(tmp_path, monkeypatch):
+    src = make_checkpoint(tmp_path, ["m1-a", "m1-b", "m2-a"])
+    meta = json.loads((src / "checkpoint.json").read_text())
+    cfg = {"labs": 3, "start_inventory": {}, "hand_craft_limit": 25.0}
+    (src / "checkpoint.json").write_text(json.dumps({**meta, "config": cfg}))
+    seen = {}
+    monkeypatch.setattr(speedrun, "compile_furthest", lambda *a: (mission(), "M3", None))
+    monkeypatch.setattr(speedrun, "read_nests", lambda save, *a: seen.update(save=save) or [])
+    monkeypatch.setattr(speedrun.SimMap, "from_oracle", staticmethod(lambda db: None))
+    args = speedrun.argparse.Namespace(
+        from_checkpoint=str(src), through="M5", enemies_from="/runs/dead/_autosave3.zip"
+    )
+    speedrun.seed_from_checkpoint(args, tmp_path / "run-2", None, lambda *_: None)
+    assert seen["save"] == Path("/runs/dead/_autosave3.zip")
+
+
+def test_a_fatal_stop_says_how_to_start_again(tmp_path):
+    from live.rig import LiveRig
+    from live.supervisor import Outcome
+
+    clean = Outcome(mission="t", total_steps=1)
+    assert speedrun.fatal_advice(clean, tmp_path) is None
+    dead = Outcome(mission="t", total_steps=1, fatal=True, stop_reason="the character is dead")
+    advice = speedrun.fatal_advice(dead, tmp_path)
+    assert "the character is dead" in advice and "--enemies-from" in advice
+    assert str(tmp_path / "game" / "saves") in advice
+    assert LiveRig(tmp_path, display=":199").nests == []  # a rig knows no nests until told
+
+
+def test_read_nests_merges_the_saves_nests_with_the_maps(tmp_path, monkeypatch):
+    from live import oracle
+
+    known = [{"name": "biter-spawner", "x": -163.5, "y": -137.5}]
+    fresh = [
+        {"name": "biter-spawner", "x": -163.5, "y": -137.5},
+        {"name": "small-worm-turret", "x": -181.05, "y": 164.48},
+    ]
+    monkeypatch.setattr(oracle, "dump_progress", lambda save, workdir: {"nests": fresh})
+    said = []
+    got = speedrun.read_nests(tmp_path / "a.zip", tmp_path / "w", known, said.append)
+    assert got == [known[0], fresh[1]]
+    assert "2 in a.zip, 2 known in all" in said[0]
+
+
+def test_read_nests_keeps_the_maps_nests_when_the_save_cannot_be_read(tmp_path, monkeypatch):
+    from live import oracle
+
+    def boom(save, workdir):
+        raise RuntimeError("no server")
+
+    monkeypatch.setattr(oracle, "dump_progress", boom)
+    said = []
+    known = [{"name": "biter-spawner", "x": 1.0, "y": 2.0}]
+    assert speedrun.read_nests(tmp_path / "a.zip", tmp_path / "w", known, said.append) == known
+    assert speedrun.read_nests(tmp_path / "a.zip", tmp_path / "w", None, said.append) == []
+    assert "could not read the enemy nests" in said[0] and "no server" in said[0]
 
 
 def test_from_checkpoint_is_only_for_the_run_command(capsys):

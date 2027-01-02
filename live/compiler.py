@@ -626,6 +626,8 @@ class Compiler:
             rocks=dict(source.rocks),
             amounts=dict(source.amounts),
             boxes=dict(source.boxes),
+            nests=list(source.nests),
+            nest_clearance=source.nest_clearance,
         )
         self.cfg = config or Config()
         self.sites = SiteBook(self.terrain)

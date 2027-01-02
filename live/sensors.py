@@ -32,6 +32,7 @@ import os
 import struct
 import time
 
+from live.engine import FatalError
 from live.state import CONTROLLER_CHARACTER_OFF, ENT_POS_OFF, FIXED_SCALE
 
 # Plausible simulation rates. The game targets 60 UPS; under software
@@ -56,6 +57,18 @@ class SensorError(RuntimeError):
     """A sensor cannot be read or could not be (re)acquired."""
 
 
+class CharacterDead(SensorError, FatalError):
+    """The controller has no character: it died (the respawn dialog is up)."""
+
+
+#: What the controller's ``Character*`` holds once the character is dead: the
+#: game overwrites it with this marker (read live as the "You have been
+#: defeated" dialog came up, run-20270101-103430's autosave, m5-0718). Every
+#: read through it fails with EIO, which is how the death used to show:
+#: "pose read failed: [Errno 5]" and a crashed run.
+DEAD_CHARACTER_PTR = 0xBADC0DE
+
+
 class CharacterPose:
     """The character's position, read from the character entity itself.
 
@@ -67,6 +80,8 @@ class CharacterPose:
         self._read = read_mem
         self.controller = controller
         self.info = {"method": "character-entity"}
+        #: The last position read, for saying where the character died.
+        self.last: tuple[float, float] | None = None
 
     @classmethod
     def from_state(cls, state) -> CharacterPose:
@@ -75,12 +90,21 @@ class CharacterPose:
     def read(self) -> tuple[float, float]:
         try:
             (char,) = struct.unpack("<Q", self._read(self.controller + CONTROLLER_CHARACTER_OFF, 8))
-            if not char:
-                raise SensorError("no character (controller holds a null Character*)")
+            if char in (0, DEAD_CHARACTER_PTR):
+                where = (
+                    f" near ({self.last[0]:.1f}, {self.last[1]:.1f})"
+                    if self.last is not None
+                    else ""
+                )
+                raise CharacterDead(
+                    f"the character is dead{where}: the controller holds no character "
+                    f"({char:#x}); the game shows its respawn dialog and the simulation is paused"
+                )
             rx, ry = struct.unpack("<ii", self._read(char + ENT_POS_OFF, 8))
         except (OSError, struct.error) as exc:
             raise SensorError(f"pose read failed: {exc}") from exc
-        return (rx / FIXED_SCALE, ry / FIXED_SCALE)
+        self.last = (rx / FIXED_SCALE, ry / FIXED_SCALE)
+        return self.last
 
     def close(self) -> None:  # the memory handle belongs to the state reader
         return None
@@ -308,8 +332,24 @@ class SensorSuite:
             fresh.close()
         self.relocks += 1
 
+    def dead(self) -> bool:
+        """True when the pose sensor says the character died."""
+        try:
+            self.pose.read()
+        except CharacterDead:
+            return True
+        except SensorError:
+            return False
+        return False
+
     def ensure(self) -> bool:
         """Repair what can be repaired; True when the sensors are trustworthy."""
+        if self.dead():
+            # Every sensor reads through the character, and the tick stands
+            # still behind the respawn dialog: nothing here is broken, and an
+            # Escape or a re-scan would only disturb the evidence.
+            self.log("[sensors] the character is dead; nothing to repair")
+            return False
         problems = self.health()
         if not problems:
             return True

@@ -62,6 +62,31 @@ def test_character_pose_without_a_character_is_a_sensor_error():
         pose.read()
 
 
+def test_a_dead_character_is_told_apart_from_a_bad_read():
+    """run-20270101-103430, m5-0718: a biter killed the character and the
+    controller's Character* became 0xbadc0de; the read through it failed with
+    EIO and the run crashed on "pose read failed: [Errno 5]"."""
+    from live.engine import FatalError
+
+    mem = character_memory(256 * -164, 256 * 137)
+    pose = sensors.CharacterPose(mem.read, 0x1000)
+    assert pose.read() == (-164.0, 137.0) and pose.last == (-164.0, 137.0)
+    mem.put(
+        0x1000 + sensors.CONTROLLER_CHARACTER_OFF, struct.pack("<Q", sensors.DEAD_CHARACTER_PTR)
+    )
+    with pytest.raises(sensors.CharacterDead, match=r"dead near \(-164.0, 137.0\).*0xbadc0de"):
+        pose.read()
+    assert issubclass(sensors.CharacterDead, sensors.SensorError)
+    assert issubclass(sensors.CharacterDead, FatalError)
+
+
+def test_a_character_that_was_never_read_dies_without_a_place():
+    mem = FakeMemory()
+    mem.put(0x1000 + sensors.CONTROLLER_CHARACTER_OFF, struct.pack("<Q", 0))
+    with pytest.raises(sensors.CharacterDead, match="the character is dead: the controller"):
+        sensors.CharacterPose(mem.read, 0x1000).read()
+
+
 def test_character_pose_turns_a_bad_read_into_a_sensor_error():
     pose = sensors.CharacterPose(FakeMemory().read, 0x1000)
     with pytest.raises(sensors.SensorError):
@@ -571,3 +596,20 @@ def test_one_stray_counting_cell_is_not_a_quorum():
     with pytest.raises(TimeoutError):
         tick.wait(496_863 + 30, timeout=0.2)
     assert tick.addr == 0x1000
+
+
+def test_a_dead_character_is_not_something_the_suite_repairs():
+    """No Escape, no re-scan: the respawn dialog is the evidence, and the next
+    step's look at the world ends the run with the reason."""
+    clock = FakeClock()
+    logs = []
+    suite = make_suite(clock, FakeTick(clock, ups=0.0), finds=[])
+    suite.log = logs.append
+    suite.pose = sensors.CharacterPose(character_memory(0, 0, character=0xBADC0DE).read, 0x1000)
+    assert suite.dead() is True
+    assert suite.ensure() is False
+    assert suite.session.closed_guis == 0 and suite.unpauses == 0 and suite.relocks == 0
+    assert logs == ["[sensors] the character is dead; nothing to repair"]
+    # a pose that merely cannot be read is not a death
+    assert make_suite(clock, FakeTick(clock), pose_ok=False).dead() is False
+    assert make_suite(clock, FakeTick(clock)).dead() is False
