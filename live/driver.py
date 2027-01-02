@@ -163,6 +163,20 @@ def console_line_open(pixels: list[tuple[int, int, int]]) -> bool:
     return sum(white(px) for px in frame) >= CONSOLE_ICON_QUORUM and max(middle) < 150
 
 
+#: The map ("Remote view", the M key) is a full-screen frame: its title bar,
+#: both sides and the bottom edge are frame grey where the world view shows
+#: terrain. Memory reads the world view with it up and the tick runs on, but
+#: the walk keys pan the map instead of moving the character (live,
+#: run-20270101-190121 from m5-0779 on).
+REMOTE_VIEW_FRAME = ((300, 40), (640, 40), (900, 40), (36, 300), (1243, 300), (640, 683))
+REMOTE_VIEW_QUORUM = 5
+
+
+def remote_view_open(pixels: list[tuple[int, int, int]]) -> bool:
+    """Is the map up? `pixels`: the REMOTE_VIEW_FRAME points."""
+    return sum(_is_frame_grey(px) for px in pixels) >= REMOTE_VIEW_QUORUM
+
+
 def ingame_without_dialog(hud, d1, d2) -> bool:
     """The world is rendering and the freeplay intro dialog is not over it."""
 
@@ -518,6 +532,15 @@ class GameSession:
         """
         return console_line_open(self.screen_pixels([*CONSOLE_ICON, CONSOLE_ICON_MIDDLE]))
 
+    def remote_view(self) -> bool | None:
+        """True while the map ("Remote view") covers the world; None without a screen file.
+
+        Asked on every GUI-state read, so it only ever looks at Xvfb's screen
+        file: a session without one cannot tell at that price.
+        """
+        seen = self._screen_file_pixels(list(REMOTE_VIEW_FRAME))
+        return None if seen is None else remote_view_open(seen)
+
     def screen_pixels(self, coords: list[tuple[int, int]]) -> list[tuple]:
         """RGB tuples at screen coords: Xvfb's screen file if there is one, else a screenshot.
 
@@ -525,13 +548,18 @@ class GameSession:
         costs about a millisecond, a screenshot two subprocesses - 0.5 s and
         more on a busy host, three times per console command.
         """
-        if self.fbdir is not None:
-            try:
-                frame = self._screen_file().frame_bgrx()
-                return [tuple(int(v) for v in frame[y, x, 2::-1]) for x, y in coords]
-            except (OSError, ValueError, IndexError):
-                self._fb = None  # no file (yet), or Xvfb restarted: look at the screen
-        return self.pixels(coords)
+        seen = self._screen_file_pixels(coords)
+        return self.pixels(coords) if seen is None else seen
+
+    def _screen_file_pixels(self, coords: list[tuple[int, int]]) -> list[tuple] | None:
+        if self.fbdir is None:
+            return None
+        try:
+            frame = self._screen_file().frame_bgrx()
+            return [tuple(int(v) for v in frame[y, x, 2::-1]) for x, y in coords]
+        except (OSError, ValueError, IndexError):
+            self._fb = None  # no file (yet), or Xvfb restarted
+            return None
 
     def _screen_file(self):
         from live.fastinput import FrameBuffer
