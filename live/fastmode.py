@@ -47,6 +47,9 @@ SWITCH_SETTLE_S = 0.3  # ... and measured sooner (the measurement is the check)
 CONSOLE_TRIES = 3  # presses of the console key / Return / Escape before giving up
 CONSOLE_POLL_S = 1.0  # how long a press may take to show on the screen
 CONSOLE_POLL_STEP_S = 0.1
+SAVE_WAIT_S = 30.0  # how long a blocking autosave may hold the Return back
+TICK_POLL_S = 0.05
+TICK_RUNS_S = 0.1  # the tick must be seen advancing across this much wall time
 
 
 class FastModeError(RuntimeError):
@@ -151,8 +154,37 @@ def open_console(session, sleep=time.sleep, log=print, tries: int = CONSOLE_TRIE
     return False
 
 
+def game_runs(tick, sleep=time.sleep, timeout: float = SAVE_WAIT_S) -> bool | None:
+    """Wait until the simulation is seen running. False: it stood still for
+    `timeout`. None: this tick cannot be read, so there is nothing to wait on.
+
+    "Running" is the tick advancing on two looks at least TICK_RUNS_S apart:
+    the game has then read its input and updated since the first look.
+    """
+    try:
+        last = tick.read()
+        waited, moved_at = 0.0, None
+        while waited < timeout:
+            timed_sleep("fastmode.console.tick", TICK_POLL_S, sleep=sleep)
+            waited += TICK_POLL_S
+            now = tick.read()
+            if now != last:
+                if moved_at is not None and waited - moved_at >= TICK_RUNS_S:
+                    return True
+                moved_at = waited if moved_at is None else moved_at
+                last = now
+    except (OSError, RuntimeError, AttributeError):
+        return None
+    return False
+
+
 def console_command(
-    session, text: str, sleep=time.sleep, settle: float = COMMAND_SETTLE_S, log=print
+    session,
+    text: str,
+    sleep=time.sleep,
+    settle: float = COMMAND_SETTLE_S,
+    log=print,
+    tick=None,
 ) -> bool:
     """Type one console command: open the console, type, Return - each seen.
 
@@ -163,12 +195,22 @@ def console_command(
     then closed with Escape, so the keys are the game's again. A line that
     cannot be closed is a :class:`ConsoleError`: every later key would be
     typed into it (run-20261214-181058, m5-0456).
+
+    With a `tick`, the Return waits until the simulation is seen running
+    after the text was typed. While an autosave blocks the game the line
+    still takes text and Return, but the key presses are kept for the next
+    update - and if the line is closed by then, that update reads them as
+    controls: "game.speed" opened the map (M) and the ghost-cursor picker (E)
+    and the run stood still in remote view (run-20270101-190121, m5-0779;
+    run.mp4 at 1:48:35). An update with the line still open drops them.
     """
     if not open_console(session, sleep=sleep, log=log):
         log(f"[fast] the console never opened; {text!r} not sent")
         return False
     session.type_text(text)
     timed_sleep("fastmode.console.type", TYPE_SETTLE_S, sleep=sleep)
+    if tick is not None and game_runs(tick, sleep=sleep) is False:
+        log(f"[fast] the tick stood still for {SAVE_WAIT_S:.0f} s with {text!r} typed: Return now")
     for attempt in range(1, CONSOLE_TRIES + 1):
         session.key("Return")
         if not _console_reaches(session, False, sleep):
@@ -229,7 +271,7 @@ def set_game_speed(
     sent = 0
     after = before
     for _ in range(tries):
-        console_command(session, speed_command(speed), sleep=sleep, log=log)
+        console_command(session, speed_command(speed), sleep=sleep, log=log, tick=tick)
         sent += 1
         after = measure(tick)
         log(f"[fast] sent {speed_command(speed)!r} ({sent}): {before:.0f} -> {after:.0f} UPS")
@@ -274,7 +316,9 @@ def switch_speed(
     """
     ups = 0.0
     for sent in range(1, tries + 1):
-        console_command(session, speed_command(speed), sleep=sleep, settle=SWITCH_SETTLE_S, log=log)
+        console_command(
+            session, speed_command(speed), sleep=sleep, settle=SWITCH_SETTLE_S, log=log, tick=tick
+        )
         for window in (SWITCH_MEASURE_S, 2 * SWITCH_MEASURE_S):
             ups = measure(tick, window)
             if at_speed(ups, speed):

@@ -45,6 +45,7 @@ WINDOW = "window"
 MENU = "menu"
 TECH = "tech"
 PAUSED = "paused"
+REMOTE = "remote"  # the map ("Remote view") covers the world; Escape closes it
 
 GUI_TYPE_NAMES = {
     GUI_TYPE_NONE: "none",
@@ -126,9 +127,33 @@ class MemoryGui:
         if self.gui_type() != GUI_TYPE_NONE:
             return WINDOW
         if self.tick_alive():
-            return WORLD
+            return REMOTE if self._remote_view() else WORLD
         seen = self.session.gui_state()
         return seen if seen in (MENU, TECH) else PAUSED
+
+    def _remote_view(self) -> bool:
+        """Is the map up? Memory says "no GUI" and the tick runs on with it
+        (the walk keys then pan the map and the character stands still), so
+        the session's screen is asked - where it can answer at no cost."""
+        probe = getattr(self.session, "remote_view", None)
+        return bool(probe()) if probe is not None else False
+
+    def leave_remote_view(self, tries: int = 4) -> bool:
+        """Escape out of the map if it is up; True when it was.
+
+        For the boot, before the reader is proven: a game saved with the map
+        up may load with it up, and the self-test's E would then open the
+        map's ghost-cursor picker instead of the character screen.
+        """
+        was_up = False
+        for _ in range(tries):
+            if not self._remote_view():
+                break
+            was_up = True
+            self.log("[gui] the map (remote view) is up: Escape")
+            self.session.key("Escape")
+            timed_sleep("gui.escape.settle", 0.5, sleep=self.sleep, clock=self.clock)
+        return was_up
 
     def describe(self) -> str:
         """The state with what memory knows about it, for logs and errors."""
@@ -162,6 +187,8 @@ class MemoryGui:
                 return
             if got == PAUSED and self._stall_passes():
                 continue
+            if got == REMOTE:
+                self.log("[gui] the map (remote view) is up: Escape")
             self.session.key("Escape")
             self._settle(got)
         got = self.state()

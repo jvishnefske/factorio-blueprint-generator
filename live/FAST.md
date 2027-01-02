@@ -26,6 +26,15 @@ What fast mode does and does not change:
   put). A lost Return is pressed again; a line that never opens or never takes Return gets no
   text or an Escape and the command counts as not sent; a line that cannot be closed raises
   `ConsoleError`.
+- Return waits until the tick is seen running after the text was typed (`fastmode.game_runs`).
+  While an autosave blocks the game the line still takes text and Return, but the key presses are
+  kept for the next update, and if the line is closed by then that update reads them as controls:
+  "game.speed" opened the map (M) and the ghost-cursor picker (E), the walk keys panned the map and
+  run-20270101-190121 stood still from m5-0779 on (run.mp4 at 1:48:35). Forced live (text and
+  Return inside an autosave, 8 tries each): main opened the map 8 of 8 times, this code 0 of 8.
+- The map ("Remote view") is not the world view: memory shows no GUI and the tick runs on, so
+  `MemoryGui.state()` asks the screen (`GameSession.remote_view`, the full-screen frame) and says
+  `remote`; `close_all` Escapes out of it (two Escapes with the picker up, measured).
 - Input stays XTEST only. Memory reads stay read-only. Xvfb stays private.
 - The log audit (`assert_pristine`) **cannot see console commands typed into a GUI game.**
   run-20261212-202530 typed 80 of them and the audit was clean, because a GUI game logs no `/c`.
