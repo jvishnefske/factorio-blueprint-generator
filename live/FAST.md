@@ -14,7 +14,18 @@ What fast mode does and does not change:
   proceed." **That disables achievements for this game.** The save is a fresh one in the run
   directory, and `~/.factorio` is not touched. The report says `fast: N`, `pristine: false` and
   `fast_mode` (commands sent, UPS before and after, slow-downs).
-- The speed is verified on the measured tick rate, never assumed (`live/fastmode.py`).
+- The speed is verified on the measured tick rate, never assumed (`live/fastmode.py`). More than
+  1.5x of 60 UPS counts as "the command ran": a speed-1 game cannot do that, and how near 60·N the
+  game gets is the host's business (at load 50 on 20 cores a speed-10 save ran at 131-208 UPS).
+- The console is *seen* open before the command is typed and *seen* closed after the Return
+  (`GameSession.console_open`: the white icon at the end of the input line, read from Xvfb's
+  screen file; memory shows the world view either way). The console key toggles, so a line a lost
+  Return left open is closed with Escape first: without that the key closed it and the command
+  went to the world as key presses (live A/B on run-20270101-103430's autosave: the old code
+  needed two commands and the character walked 0.74 tiles; the new one sends one and it stays
+  put). A lost Return is pressed again; a line that never opens or never takes Return gets no
+  text or an Escape and the command counts as not sent; a line that cannot be closed raises
+  `ConsoleError`.
 - Input stays XTEST only. Memory reads stay read-only. Xvfb stays private.
 - The log audit (`assert_pristine`) **cannot see console commands typed into a GUI game.**
   run-20261212-202530 typed 80 of them and the audit was clean, because a GUI game logs no `/c`.

@@ -142,6 +142,27 @@ def alt_mode_on(px: tuple[int, int, int]) -> bool | None:
     return None
 
 
+#: The chat/console input line (the console key opens it) ends in a small
+#: button whose icon is a white frame; nothing else draws there. Its frame is
+#: exactly (226, 226, 226) on all six points while the line is open, over the
+#: world view and over an open window alike, and its middle is dark (live
+#: spike on run-20270101-103430's autosave, 1280x720).
+CONSOLE_ICON = ((830, 595), (834, 595), (838, 595), (829, 600), (839, 600), (834, 605))
+CONSOLE_ICON_MIDDLE = (834, 600)
+CONSOLE_ICON_WHITE = 226
+CONSOLE_ICON_QUORUM = 5
+
+
+def console_line_open(pixels: list[tuple[int, int, int]]) -> bool:
+    """Is the console's input line open? `pixels`: CONSOLE_ICON then its middle."""
+    *frame, middle = pixels
+
+    def white(px: tuple[int, int, int]) -> bool:
+        return min(px) >= CONSOLE_ICON_WHITE - 14 and max(px) - min(px) <= 10
+
+    return sum(white(px) for px in frame) >= CONSOLE_ICON_QUORUM and max(middle) < 150
+
+
 def ingame_without_dialog(hud, d1, d2) -> bool:
     """The world is rendering and the freeplay intro dialog is not over it."""
 
@@ -488,6 +509,41 @@ class GameSession:
                 return
             timed_sleep("driver.wait_gui.poll", 0.6, sleep=time.sleep)
         raise RuntimeError(f"GUI never reached state {state!r} (now {self.gui_state()!r})")
+
+    def console_open(self) -> bool:
+        """True while the console's input line has the keyboard (pixels).
+
+        The console is not a GUI to the game: memory reads the world view
+        with it open (live/gui.py), so this is the one place it can be seen.
+        """
+        return console_line_open(self.screen_pixels([*CONSOLE_ICON, CONSOLE_ICON_MIDDLE]))
+
+    def screen_pixels(self, coords: list[tuple[int, int]]) -> list[tuple]:
+        """RGB tuples at screen coords: Xvfb's screen file if there is one, else a screenshot.
+
+        The file is the root window Xvfb keeps mapped (``-fbdir``): reading it
+        costs about a millisecond, a screenshot two subprocesses - 0.5 s and
+        more on a busy host, three times per console command.
+        """
+        if self.fbdir is not None:
+            try:
+                frame = self._screen_file().frame_bgrx()
+                return [tuple(int(v) for v in frame[y, x, 2::-1]) for x, y in coords]
+            except (OSError, ValueError, IndexError):
+                self._fb = None  # no file (yet), or Xvfb restarted: look at the screen
+        return self.pixels(coords)
+
+    def _screen_file(self):
+        from live.fastinput import FrameBuffer
+
+        path = self.fbdir / "Xvfb_screen0"
+        ino = path.stat().st_ino
+        held = getattr(self, "_fb", None)
+        if held is None or held[0] != ino:
+            if held is not None:
+                held[1].close()
+            self._fb = held = (ino, FrameBuffer(path))
+        return held[1]
 
     def slot_filled(self, x: int, y: int) -> bool:
         """True if a GUI slot at screen (x,y) holds an item icon (non-uniform)."""
