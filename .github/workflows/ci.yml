@@ -6,12 +6,25 @@ on:
   pull_request:
     # ready_for_review re-runs the checks, including the SonarCloud scan, when a draft is marked ready.
     types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    # Nightly, for the whole-mission simulator runs (slow-sim) only.
+    - cron: "43 8 * * *"
+  workflow_dispatch:
+
+# One run per branch or pull request. A newer push to a pull request cancels
+# that pull request's run in progress; on main a run in progress finishes, and
+# of the runs queued behind it only the newest is kept.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
   test:
+    # Not on the nightly schedule: that run is for slow-sim alone.
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,8 +61,21 @@ jobs:
     # and crowded GitHub's 6 h job limit). `rest` runs every other slow test, so a
     # new one is never left out. `game` tests need the headless Factorio binary
     # from the nix store, which this runner never has (as in the test job above).
+    #
+    # Not on pull requests: the four shards take about 6.75 runner-hours per
+    # commit and were half of the account's Actions load, so they run on pushes
+    # to main, nightly and on manual runs. slow-sim is not a required check.
+    #
+    # On the self-hosted runner on Equus rather than a hosted one, so these
+    # hours do not count against the account's 20 concurrent hosted jobs. Each
+    # job gets a fresh single-use container (non-root, no capabilities, no
+    # docker, 4 GiB, internet only) that is destroyed afterwards; see
+    # jvishnefske/.github self-hosted-runner/. Never route a pull_request job
+    # here: this repository is public and such a job runs a fork's code.
     name: slow-sim (${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    runs-on: [self-hosted, equus, isolated]
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
@@ -86,6 +112,7 @@ jobs:
   az-torch:
     # The offline AZ training tools import torch, which the job above never installs:
     # their tests run here on the CPU wheel (locked in uv.lock), with their own floor.
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
