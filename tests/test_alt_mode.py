@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from live import driver
@@ -32,6 +34,7 @@ class FakeSession(GameSession):
     """A GameSession whose HUD pixel is a script and whose key presses are recorded."""
 
     def __init__(self, pixels):
+        super().__init__(workdir=Path("fake-session"))  # nothing is written: the fake never boots
         self.script = list(pixels)
         self.keys: list[str] = []
         self.coords_asked: list[list[tuple[int, int]]] = []

@@ -107,7 +107,8 @@ def test_round_trip(tmp_path):
 def test_a_second_writer_on_an_interrupted_trace_starts_over(tmp_path):
     d = tmp_path / "t"
     write_trace(d, close=False)  # the first attempt died: two steps, no final.json
-    assert [s["i"] for s in fmt.Trace.open(d).steps] == [0, 1]
+    first = fmt.Trace.open(d)
+    assert [s["i"] for s in first.steps] == [0, 1]
     w = fmt.TraceWriter(d, header(trace_id="again"))
     assert fmt.STEPS in w.replaced
     w.add_snapshot({"tick": 5, "inventory": {}, "entities": []})
@@ -134,7 +135,10 @@ def test_a_second_writer_on_a_closed_trace_keeps_nothing_of_it(tmp_path):
         [fmt.HEADER, fmt.STEPS, fmt.SNAPSHOTS, fmt.EVENTS, fmt.ECHO, "notes.txt"]
     )
     t = fmt.Trace.open(d)  # the new recording, still open: nothing of the old one is read
-    assert t.steps == [] and t.snapshots == [] and t.macro is None and not t.closed
+    assert t.steps == []
+    assert t.snapshots == []
+    assert t.macro is None
+    assert not t.closed
     w.close({"outcome": "incomplete"})
     assert fmt.validate(d) == []
 
@@ -322,7 +326,8 @@ def test_close_twice_and_context_manager(tmp_path):
     with fmt.TraceWriter(tmp_path / "c", header()) as w:
         w.add_snapshot({"tick": 1})
     w.close()  # the second close is a no-op
-    assert fmt.Trace.open(tmp_path / "c").closed
+    trace = fmt.Trace.open(tmp_path / "c")
+    assert trace.closed
 
 
 def test_empty_streams_leave_no_stray_files(tmp_path):

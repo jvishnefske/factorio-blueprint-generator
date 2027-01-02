@@ -39,17 +39,16 @@ def test_vtable_ptr_without_the_binary_in_maps(tmp_path, monkeypatch):
 
 
 def test_proto_name_is_none_when_no_field_is_readable():
-    obj, addr = _buffer(0x200)
+    obj, addr = _buffer(0x200)  # obj owns the memory at addr until the test returns
     # Every candidate field is (pointer, length) with the pointer outside user space.
     for off in range(0x8, 0x80, 16):
         ctypes.memmove(addr + off, struct.pack("<qq", 1 << 47, 64), 16)
     with S.ServerMemory(os.getpid(), vptr=1) as mem:
         assert S._proto_name(mem, addr) is None
-    del obj
 
 
 def test_proto_name_rejects_an_upper_case_name():
-    name_buf, name_addr = _buffer(0x100)
+    name_buf, name_addr = _buffer(0x100)  # each buffer lives until the test returns
     ctypes.memmove(name_addr, b"IRON", 4)
     obj, addr = _buffer(0x200)
     ctypes.memmove(addr + 0x8, struct.pack("<qq", name_addr, 4), 16)
@@ -57,4 +56,3 @@ def test_proto_name_rejects_an_upper_case_name():
         assert S._proto_name(mem, addr) is None
         ctypes.memmove(name_addr, b"iron", 4)
         assert S._proto_name(mem, addr) == "iron"
-    del obj, name_buf

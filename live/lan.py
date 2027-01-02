@@ -70,10 +70,17 @@ class Observer(Protocol):
     logged so observation never perturbs the run.
     """
 
-    def on_step_start(self, step: Any) -> None: ...
-    def on_step_end(self, step: Any, result: Any) -> None: ...
-    def on_tick(self, tick: int, crc: int) -> None: ...
-    def on_session_event(self, event: str, payload: dict[str, Any]) -> None: ...
+    def on_step_start(self, step: Any) -> None:
+        """Called before the engine runs `step`."""
+
+    def on_step_end(self, step: Any, result: Any) -> None:
+        """Called after `step` with what it returned."""
+
+    def on_tick(self, tick: int, crc: int) -> None:
+        """Called for each game tick with the CRC the server sent for it."""
+
+    def on_session_event(self, event: str, payload: dict[str, Any]) -> None:
+        """Called on a session lifecycle event (connect, join, drop, ...) with its details."""
 
 
 def notify_observer(observer: object | None, method: str, *args: Any, log=None) -> None:

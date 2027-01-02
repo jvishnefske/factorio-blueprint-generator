@@ -47,15 +47,12 @@ class Game(Protocol):
 
     def legal_mask(self, state: Any) -> np.ndarray:
         """bool[n_actions]; at least one True unless the state is terminal."""
-        ...
 
     def step(self, state: Any, action: int) -> tuple[Any, float, bool]:
         """(next_state, reward, done).  Pure: never mutates ``state``."""
-        ...
 
     def features(self, state: Any) -> np.ndarray:
         """float32[F] network input for ``state``."""
-        ...
 
 
 class Evaluator(Protocol):
@@ -63,7 +60,6 @@ class Evaluator(Protocol):
 
     def __call__(self, feats: np.ndarray, masks: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Return (policy_logits float32[B,A] (unmasked is fine), values float32[B])."""
-        ...
 
 
 @dataclass(frozen=True)

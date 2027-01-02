@@ -73,6 +73,7 @@ class FakeWorld:
         for e in self.entities:
             if abs(e.x - pos[0]) < 0.6 and abs(e.y - pos[1]) < 0.6:
                 return e
+        return None
 
     def _on_Build(self, data):
         x, y, direction = data[0][0] / 256, data[0][1] / 256, data[0][2]

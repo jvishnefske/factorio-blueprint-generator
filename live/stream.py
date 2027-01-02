@@ -308,23 +308,28 @@ def make_handler(directory: Path, allow: list[ipaddress.IPv4Network | ipaddress.
 
         def _serve(self, head: bool) -> None:
             if not client_allowed(self.client_address[0], allow):
-                return self._send(403, "text/plain", b"forbidden\n", "no-store", head)
+                self._send(403, "text/plain", b"forbidden\n", "no-store", head)
+                return
             path = self.path.split("?", 1)[0]
             if path in ("/", "/index.html"):
-                return self._send(200, "text/html; charset=utf-8", page, "no-store", head)
+                self._send(200, "text/html; charset=utf-8", page, "no-store", head)
+                return
             if path == "/healthz":
-                return self._send(200, "text/plain", b"ok\n", "no-store", head)
+                self._send(200, "text/plain", b"ok\n", "no-store", head)
+                return
             name = path.lstrip("/")
             if name == PLAYLIST:
                 ctype, cache = "application/vnd.apple.mpegurl", "no-store"
             elif SEGMENT_RE.fullmatch(name):
                 ctype, cache = "video/mp2t", "public, max-age=60"
             else:
-                return self._send(404, "text/plain", b"not found\n", "no-store", head)
+                self._send(404, "text/plain", b"not found\n", "no-store", head)
+                return
             try:
                 body = (directory / name).read_bytes()
             except OSError:  # not started yet, already rolled off, or the run is over
-                return self._send(404, "text/plain", b"not found\n", "no-store", head)
+                self._send(404, "text/plain", b"not found\n", "no-store", head)
+                return
             self._send(200, ctype, body, cache, head)
 
         def do_GET(self):

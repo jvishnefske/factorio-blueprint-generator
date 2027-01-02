@@ -108,7 +108,7 @@ def headless_worker(client, mem, shutdown: L.Shutdown, state: dict) -> None:
             lambda: shutdown.requested,
         )
     except L.Stopped:
-        pass
+        pass  # a requested shutdown ends the cycle loop normally
     except Exception as e:  # keep the reason: the main loop keeps running and reports ticks
         state["worker_died"] = f"{type(e).__name__}: {e}"
         log_err(f"[bot] worker died: {state['worker_died']}")

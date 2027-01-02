@@ -15,7 +15,6 @@ Ports and X displays come from private ranges that exclude the owner's game
 
 from __future__ import annotations
 
-import socket
 import sys
 from collections.abc import Callable, Collection
 from pathlib import Path
@@ -27,13 +26,20 @@ DISPLAY_BASE = 200
 FORBIDDEN_PORTS = frozenset({34197, 34297})
 
 
-def udp_port_free(port: int) -> bool:
-    """True if nothing holds the UDP port on any interface."""
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+def udp_port_free(port: int, proc_net: Path = Path("/proc/net")) -> bool:
+    """True if no UDP socket of this network namespace holds `port` locally, on any interface.
+
+    Read from the kernel's socket tables (/proc/net/udp and udp6) rather than probed with a
+    bind, so the check itself never listens on every interface."""
+    for table in ("udp", "udp6"):
         try:
-            sock.bind(("0.0.0.0", port))
-        except OSError:
-            return False
+            rows = (proc_net / table).read_text().splitlines()[1:]
+        except FileNotFoundError:  # no IPv6 in this kernel
+            continue
+        for row in rows:
+            local = row.split()[1]  # hex address:port
+            if int(local.rsplit(":", 1)[1], 16) == port:
+                return False
     return True
 
 

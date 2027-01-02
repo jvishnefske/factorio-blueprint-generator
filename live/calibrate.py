@@ -1092,8 +1092,10 @@ def markdown(result: dict) -> str:
         out += [
             f"**{split}** (uncalibrated -> calibrated):",
             "",
-            "| kind | n | live mean s | sim mean s | sim err | cal mean s | cal err | "
-            "cal bias s | cal MAE s | rank corr sim / cal |",
+            (
+                "| kind | n | live mean s | sim mean s | sim err | cal mean s | cal err | "
+                "cal bias s | cal MAE s | rank corr sim / cal |"
+            ),
             "|---|---|---|---|---|---|---|---|---|---|",
         ]
         for kind, p in plain.items():
@@ -1107,8 +1109,10 @@ def markdown(result: dict) -> str:
             )
         out.append("")
     out += [
-        "### Paired step totals per milestone (all paired steps, M5 is run-20261212-112517's "
-        "first 149 M5 steps)",
+        (
+            "### Paired step totals per milestone (all paired steps, M5 is run-20261212-112517's "
+            "first 149 M5 steps)"
+        ),
         "",
         "| split | milestone | n | live total s | sim err | cal err | rank corr sim / cal |",
         "|---|---|---|---|---|---|---|",

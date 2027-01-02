@@ -261,14 +261,14 @@ def main(argv: list[str] | None = None) -> int:
         "--text-file", help="file holding the text to serve ('-' = stdin; default when piped)"
     )
     args = ap.parse_args(argv)
+    if not args.text_file and args.text is None and sys.stdin.isatty():
+        ap.error("no text: pass --text/--text-file or pipe it on stdin")
     if args.text_file:
         text = sys.stdin.read() if args.text_file == "-" else _text_file(args.text_file)
     elif args.text is not None:
         text = args.text
-    elif not sys.stdin.isatty():
-        text = sys.stdin.read()
     else:
-        ap.error("no text: pass --text/--text-file or pipe it on stdin")
+        text = sys.stdin.read()
     text = text.rstrip("\n")
     if args.display is None:
         from live.xdisplay import describe, find_display
@@ -277,8 +277,9 @@ def main(argv: list[str] | None = None) -> int:
             choice = find_display()
         except RuntimeError as e:
             ap.error(str(e))
-        print(describe(choice), flush=True)
-        args.display = choice.display
+        else:
+            print(describe(choice), flush=True)
+            args.display = choice.display
     with ClipboardOwner(args.display, text) as owner:
         print(f"owning CLIPBOARD on {args.display}: {len(owner.data)} bytes", flush=True)
         try:

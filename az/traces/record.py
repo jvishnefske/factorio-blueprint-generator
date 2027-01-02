@@ -48,6 +48,11 @@ class RecorderConfig:
     flush_every_s: float = 300.0  # array streams are written out this often (crash tolerance)
 
 
+def _no_entities(x: float, y: float, r: float) -> list:
+    """No entity reader: nothing around (x, y) within r."""
+    return []
+
+
 @dataclass
 class Readers:
     """Everything the recorder reads, as callables (fakes in tests, memory readers live)."""
@@ -56,7 +61,7 @@ class Readers:
     position: Callable[[], tuple[float, float] | None]
     inventory: Callable[[], dict[str, int]]
     cursor: Callable[[], tuple[str, int] | None] = lambda: None
-    entities: Callable[[float, float, float], list] = lambda x, y, r: []  # EntityView-like
+    entities: Callable[[float, float, float], list] = field(default=_no_entities)  # EntityView-like
     research: Callable[[], dict | None] = lambda: None  # oracle progress dump, or None
     research_age_s: Callable[[], float | None] = lambda: None
     is_built: Callable[[str], bool] = lambda name: True
@@ -180,7 +185,7 @@ def host_load(factorio_count: int | None = None) -> dict:
             if line.startswith("MemAvailable:"):
                 avail = round(int(line.split()[1]) / 1024 / 1024, 1)
     except OSError:
-        pass
+        pass  # no /proc/meminfo here: the trace leaves available memory unset
     return {
         "loadavg": load,
         "mem_available_gb": avail,

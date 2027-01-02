@@ -44,6 +44,7 @@ from pathlib import Path
 
 from live.elfsym import SymTab, load_base, min_load_vaddr
 from live.hwwatch import watch_exec
+from live.procmem import scan_mem
 
 SYM_GET_MAIN_INVENTORY = "_ZNK19CharacterController16getMainInventoryEv"
 SYM_ITEM_INDEX = "_ZN13PrototypeListI13ItemPrototypeE16indexToPrototypeE"
@@ -484,17 +485,20 @@ class State:
             wm = attach_session(session, xi, pose=pose, offsets_cache=wm_cache, log=log)
             owned.append(wm)
 
-        mem_fd = os.open(f"/proc/{pid}/mem", os.O_RDONLY)
-        st = cls(
-            pid=pid,
-            mem_fd=mem_fd,
-            base=base,
-            offsets=offs,
-            vtables=vtables,
-            controller=0,
-            wm=wm,
-            pose=pose,
-            tick=tick,
+        # st owns the descriptor once it is built; st.close() closes it after that.
+        st = scan_mem(
+            pid,
+            lambda mem_fd: cls(
+                pid=pid,
+                mem_fd=mem_fd,
+                base=base,
+                offsets=offs,
+                vtables=vtables,
+                controller=0,
+                wm=wm,
+                pose=pose,
+                tick=tick,
+            ),
         )
         st._owned = owned
         try:

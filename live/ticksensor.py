@@ -29,6 +29,7 @@ import struct
 import sys
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -44,6 +45,7 @@ from live.memscan import (  # noqa: E402
     snapshot_all,
     stopped,
 )
+from live.procmem import scan_mem  # noqa: E402
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from live.driver import GameSession
@@ -252,13 +254,39 @@ class TickSensor:
         must be showing when called. `speed` is the game speed (fast mode,
         live/fastmode.py): the scan accepts up to that many times the rate.
         """
+        return scan_mem(
+            session.pid,
+            partial(
+                cls._find_on,
+                session=session,
+                refine_passes=refine_passes,
+                region_max=region_max,
+                verbose=verbose,
+                pause=pause,
+                unpause=unpause,
+                speed=speed,
+            ),
+        )
+
+    @classmethod
+    def _find_on(
+        cls,
+        mem_fd: int,
+        session: GameSession,
+        refine_passes: int = 3,
+        region_max: int = 1 << 30,
+        verbose: bool = True,
+        pause=None,
+        unpause=None,
+        speed: float = 1.0,
+    ) -> TickSensor:
+        """find() over an open ``/proc/<pid>/mem`` descriptor, which the result then owns."""
         hi_hz = SCAN_HI_HZ * max(1.0, float(speed))
         t0 = time.monotonic()
         log = print if verbose else (lambda *a, **k: None)
         pid = session.pid
         pause = pause or (lambda: session.key("Escape"))
         unpause = unpause or (lambda: session.key("Escape"))
-        mem_fd = os.open(f"/proc/{pid}/mem", os.O_RDONLY)
 
         regions = parse_maps(Path(f"/proc/{pid}/maps").read_text(), max_size=region_max)
         log(f"[tick] {len(regions)} regions, {sum(r.size for r in regions) / 1e6:.0f} MB")

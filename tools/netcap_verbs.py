@@ -415,7 +415,7 @@ class Rig:
                 x, y = self.pos()
                 self.poslog.append((time.time(), x, y))
             except (RuntimeError, OSError):
-                pass
+                pass  # no position this frame: the log keeps the last one
             time.sleep(0.1)
 
     def stop(self) -> None:

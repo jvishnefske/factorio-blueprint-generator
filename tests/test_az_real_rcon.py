@@ -48,7 +48,7 @@ class FakeServer:
                             out = self.speed
                         conn.sendall(rcon.pack(pid, rcon.RESPONSE, out))
             except rcon.RconError:
-                return
+                pass  # the client hung up: this one-connection server is done
         self.srv.close()
 
 

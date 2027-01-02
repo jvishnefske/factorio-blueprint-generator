@@ -110,7 +110,8 @@ def test_speed_command_is_the_lua_console_line():
 
 
 def test_reached_wants_more_than_a_speed_one_game_can_do():
-    assert fastmode.reached(90.0, 8) and not fastmode.reached(89.9, 8)
+    assert fastmode.reached(90.0, 8)
+    assert not fastmode.reached(89.9, 8)
     assert fastmode.reached(90.0, 2) and not fastmode.reached(89.0, 2)
     assert not fastmode.reached(60.0, 8)
     assert fastmode.reached(480.0, 8)
@@ -425,6 +426,10 @@ def test_slowed_runs_the_block_at_speed_one_and_restores_the_run_speed():
     assert fast.slowdowns == 1 and fast.commands == 2
 
 
+def _fail_the_block():
+    raise RuntimeError("boom")
+
+
 def test_slowed_restores_the_speed_even_when_the_block_fails():
     console = SpeedConsole(speed=6)
     with (
@@ -439,7 +444,7 @@ def test_slowed_restores_the_speed_even_when_the_block_fails():
             sleep=quiet,
         ),
     ):
-        raise RuntimeError("boom")
+        _fail_the_block()
     assert console.speed == 6
 
 
@@ -622,7 +627,9 @@ def test_console_state_is_unknown_for_a_session_that_cannot_see_the_console():
 def test_a_lost_return_is_pressed_again_and_the_command_runs_once():
     game, said = ScreenConsole(speed=1, lose_return=1), []
     assert fastmode.console_command(game, "/c game.speed=8", sleep=quiet, log=said.append) is True
-    assert game.ran == ["/c game.speed=8"] and not game.open and game.world_keys == []
+    assert game.ran == ["/c game.speed=8"]
+    assert not game.open
+    assert game.world_keys == []
     assert game.calls.count(("key", "Return")) == 2
     assert any("Return did not close the console (try 1/3)" in line for line in said)
 
@@ -633,7 +640,9 @@ def test_a_console_left_open_is_closed_before_its_key_would_toggle_it_shut():
     game, said = ScreenConsole(speed=1, left_open="/c game.speed=10qqqq"), []
     assert fastmode.console_command(game, "/c game.speed=8", sleep=quiet, log=said.append) is True
     assert game.calls[0] == ("key", "Escape")
-    assert game.ran == ["/c game.speed=8"] and game.world_keys == [] and not game.open
+    assert game.ran == ["/c game.speed=8"]
+    assert game.world_keys == []
+    assert not game.open
     assert any("left open" in line for line in said)
 
 
@@ -641,13 +650,15 @@ def test_nothing_is_typed_until_the_console_is_seen_open():
     game = ScreenConsole(speed=1, lose_open=2)
     assert fastmode.console_command(game, "/c game.speed=8", sleep=quiet, log=quiet) is True
     assert game.calls.count(("key", "grave")) == 3
-    assert game.world_keys == [] and game.ran == ["/c game.speed=8"]
+    assert game.world_keys == []
+    assert game.ran == ["/c game.speed=8"]
 
 
 def test_a_console_that_never_opens_gets_no_text_at_all():
     game, said = ScreenConsole(speed=1, lose_open=99), []
     assert fastmode.console_command(game, "/c game.speed=8", sleep=quiet, log=said.append) is False
-    assert game.world_keys == [] and game.ran == []
+    assert game.world_keys == []
+    assert game.ran == []
     assert ("type_text", "/c game.speed=8") not in game.calls
     assert any("never opened" in line for line in said)
 
@@ -655,7 +666,8 @@ def test_a_console_that_never_opens_gets_no_text_at_all():
 def test_a_console_that_never_takes_return_is_closed_with_escape():
     game, said = ScreenConsole(speed=1, lose_return=99), []
     assert fastmode.console_command(game, "/c game.speed=8", sleep=quiet, log=said.append) is False
-    assert not game.open and game.ran == []
+    assert not game.open
+    assert game.ran == []
     assert game.calls[-1] == ("key", "Escape")
     assert any("closed it with Escape" in line for line in said)
 
@@ -676,13 +688,16 @@ def test_close_console_leaves_a_closed_console_alone():
 def test_switch_speed_survives_a_lost_return_with_one_command():
     game = ScreenConsole(speed=8, lose_return=1)
     ups, sent = fastmode.switch_speed(game, Tick(), 1, measure=game.measure, sleep=quiet, log=quiet)
-    assert (ups, sent) == (60.0, 1) and game.speed == 1 and not game.open
+    assert (ups, sent) == (60.0, 1)
+    assert game.speed == 1
+    assert not game.open
 
 
 def test_switch_speed_sends_again_after_a_console_that_did_not_open():
     game = ScreenConsole(speed=8, lose_open=3)
     ups, sent = fastmode.switch_speed(game, Tick(), 1, measure=game.measure, sleep=quiet, log=quiet)
-    assert (ups, sent) == (60.0, 2) and game.world_keys == []
+    assert (ups, sent) == (60.0, 2)
+    assert game.world_keys == []
 
 
 def test_slowed_leaves_the_console_closed_when_the_speed_up_is_lost():
@@ -693,7 +708,9 @@ def test_slowed_leaves_the_console_closed_when_the_speed_up_is_lost():
         fast, game, Tick(), lambda *_: None, log=said.append, measure=game.measure, sleep=quiet
     ):
         game.lose_return = 99
-    assert game.speed == 1 and not game.open and game.world_keys == []
+    assert game.speed == 1
+    assert not game.open
+    assert game.world_keys == []
     assert any("speed 8 not confirmed" in line for line in said)
 
 
@@ -814,7 +831,9 @@ class SavingGame(ScreenConsole):
 def test_return_waits_out_an_autosave_so_the_typed_keys_never_reach_the_controls():
     game = SavingGame(blocked=40, speed=1)
     assert fastmode.console_command(game, "/c game.speed=8", sleep=quiet, log=quiet, tick=game)
-    assert game.ran == ["/c game.speed=8"] and game.controls == [] and game.blocked == 0
+    assert game.ran == ["/c game.speed=8"]
+    assert game.controls == []
+    assert game.blocked == 0
 
 
 def test_without_the_wait_the_same_keys_open_the_map():

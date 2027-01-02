@@ -253,8 +253,10 @@ def probe(path: Path | str) -> dict:
                 "v:0",
                 "-count_packets",
                 "-show_entries",
-                "stream=codec_name,pix_fmt,width,height,nb_read_packets,avg_frame_rate:"
-                "format=duration,size",
+                (
+                    "stream=codec_name,pix_fmt,width,height,nb_read_packets,avg_frame_rate:"
+                    "format=duration,size"
+                ),
                 "-of",
                 "json",
                 str(path),

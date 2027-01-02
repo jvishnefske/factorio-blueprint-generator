@@ -29,6 +29,7 @@ import os
 import struct
 import sys
 import time
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -39,11 +40,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from live.memscan import (  # noqa: E402
     Encoding,
     PoseSensor,
+    Region,
     parse_maps,
     read_values,
     snapshot_all,
     stopped,
 )
+from live.procmem import scan_mem  # noqa: E402
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from live.fastinput import XInput
@@ -200,10 +203,33 @@ def find(
     walk_ticks: int = 30,
 ) -> PoseSensor:
     """Differential int32 scan + tick-exact refinement (no prior knowledge)."""
+    return scan_mem(
+        session.pid,
+        partial(
+            _find_on,
+            session=session,
+            xi=xi,
+            tick=tick,
+            region_max=region_max,
+            verbose=verbose,
+            walk_ticks=walk_ticks,
+        ),
+    )
+
+
+def _find_on(
+    mem_fd: int,
+    session,
+    xi: XInput,
+    tick: TickSensor,
+    region_max: int = 1 << 30,
+    verbose: bool = True,
+    walk_ticks: int = 30,
+) -> PoseSensor:
+    """find() over an open ``/proc/<pid>/mem`` descriptor, which the result then owns."""
     t0 = time.monotonic()
     pid = session.pid
     log = print if verbose else (lambda *a, **k: None)
-    mem_fd = os.open(f"/proc/{pid}/mem", os.O_RDONLY)
 
     regions = parse_maps(Path(f"/proc/{pid}/maps").read_text(), max_size=region_max)
     with stopped(pid):
@@ -225,6 +251,38 @@ def find(
     return sensor
 
 
+_CHUNK = 1 << 26
+
+
+def _read_region(mem_fd: int, r: Region) -> bytes:
+    """The bytes of `r`: in one read when it is small, else in 64 MB chunks up to the
+    first that fails (b"" when none can be read)."""
+    data = os.pread(mem_fd, r.size, r.start) if r.size <= _CHUNK else b""
+    if data:
+        return data
+    chunks = []
+    pos = r.start
+    while pos < r.end:
+        n = min(_CHUNK, r.end - pos)
+        try:
+            chunks.append(os.pread(mem_fd, n, pos))
+        except OSError:
+            break
+        pos += n
+    return b"".join(chunks)
+
+
+def _pairs_in_box(
+    data: bytes, start: int, x_box: tuple[float, float], y_box: tuple[float, float]
+) -> np.ndarray:
+    """Addresses of the int32 pairs (x at the address, y after it) in `data`, which was
+    read from `start`, that lie inside both boxes (raw units, bounds included)."""
+    arr = np.frombuffer(data, dtype="<i4", count=len(data) // 4)
+    x_ok = (arr[:-1] >= x_box[0]) & (arr[:-1] <= x_box[1])
+    y_ok = (arr[1:] >= y_box[0]) & (arr[1:] <= y_box[1])
+    return np.nonzero(x_ok & y_ok)[0].astype(np.int64) * 4 + start
+
+
 def find_by_value(
     session,
     xi: XInput,
@@ -236,10 +294,35 @@ def find_by_value(
 ) -> PoseSensor:
     """Value-prior scan: keep int32 (x,y) pairs inside the expected box, then
     tick-exact refinement. Fast path when the oracle knows the position."""
+    return scan_mem(
+        session.pid,
+        partial(
+            _find_by_value_on,
+            session=session,
+            xi=xi,
+            tick=tick,
+            expect=expect,
+            tol_tiles=tol_tiles,
+            region_max=region_max,
+            verbose=verbose,
+        ),
+    )
+
+
+def _find_by_value_on(
+    mem_fd: int,
+    session,
+    xi: XInput,
+    tick: TickSensor,
+    expect: tuple[float, float],
+    tol_tiles: float = 40.0,
+    region_max: int = 1 << 30,
+    verbose: bool = True,
+) -> PoseSensor:
+    """find_by_value() over an open ``/proc/<pid>/mem`` descriptor, which the result then owns."""
     t0 = time.monotonic()
     pid = session.pid
     log = print if verbose else (lambda *a, **k: None)
-    mem_fd = os.open(f"/proc/{pid}/mem", os.O_RDONLY)
     lo_x, hi_x = (expect[0] - tol_tiles) * 256, (expect[0] + tol_tiles) * 256
     lo_y, hi_y = (expect[1] - tol_tiles) * 256, (expect[1] + tol_tiles) * 256
 
@@ -247,27 +330,9 @@ def find_by_value(
     found: list[np.ndarray] = []
     with stopped(pid):
         for r in regions:
-            data = os.pread(mem_fd, r.size, r.start) if r.size <= (1 << 26) else b""
-            if not data:
-                # large regions in chunks
-                chunks = []
-                pos = r.start
-                while pos < r.end:
-                    n = min(1 << 26, r.end - pos)
-                    try:
-                        chunks.append(os.pread(mem_fd, n, pos))
-                    except OSError:
-                        break
-                    pos += n
-                data = b"".join(chunks)
-                if not data:
-                    continue
-            arr = np.frombuffer(data, dtype="<i4", count=len(data) // 4)
-            x_ok = (arr[:-1] >= lo_x) & (arr[:-1] <= hi_x)
-            y_ok = (arr[1:] >= lo_y) & (arr[1:] <= hi_y)
-            idx = np.nonzero(x_ok & y_ok)[0]
-            if len(idx):
-                found.append(idx.astype(np.int64) * 4 + r.start)
+            data = _read_region(mem_fd, r)
+            if data:
+                found.append(_pairs_in_box(data, r.start, (lo_x, hi_x), (lo_y, hi_y)))
     addrs = np.concatenate(found) if found else np.empty(0, np.int64)
     log(f"[pose] value prior: {len(addrs)} candidate pairs")
     if not len(addrs):

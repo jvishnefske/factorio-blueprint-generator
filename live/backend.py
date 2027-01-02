@@ -121,29 +121,54 @@ class GameBackend(Protocol):
     exact_research: Callable[[str], bool] | None
 
     # -- observe --
-    def observe(self) -> WorldView: ...
-    def tick(self) -> int: ...
-    def game_seconds(self) -> float: ...
-    def position(self) -> tuple[float, float]: ...
-    def inventory(self) -> dict[str, int]: ...
-    def entities_near(self, x: float, y: float, radius: float) -> list: ...
-    def research(self) -> tuple[frozenset[str], str | None] | None: ...
-    def research_progress(self) -> dict: ...
+    def observe(self) -> WorldView:
+        """The engine's read of the game now (the engine seam)."""
+
+    def tick(self) -> int:
+        """The game tick now."""
+
+    def game_seconds(self) -> float:
+        """Game seconds since :attr:`start_tick`."""
+
+    def position(self) -> tuple[float, float]:
+        """The character's position, in tiles."""
+
+    def inventory(self) -> dict[str, int]:
+        """The character's inventory, item name to count."""
+
+    def entities_near(self, x: float, y: float, radius: float) -> list:
+        """The entities within `radius` tiles of (x, y)."""
+
+    def research(self) -> tuple[frozenset[str], str | None] | None:
+        """(researched techs, the one under way), or ``None`` when research cannot be read."""
+
+    def research_progress(self) -> dict:
+        """The research reading's own detail (``ticks``, ``progress``, ``queue``), if any."""
 
     # -- act --
-    def supports(self, kind: str) -> bool: ...
-    def engine(self, journal=None, log=None, factory=None) -> Engine: ...
+    def supports(self, kind: str) -> bool:
+        """Whether this backend acts out steps of `kind` (it answers ``do_<kind>``)."""
+
+    def engine(self, journal=None, log=None, factory=None) -> Engine:
+        """An Engine on this backend's own clock, reporting steps to the subscribers."""
 
     # -- time --
-    def advance(self, seconds: float) -> None: ...
+    def advance(self, seconds: float) -> None:
+        """Let `seconds` of game time pass (the only way a stepped backend's clock moves)."""
 
     # -- checkpoint, audit, lifecycle --
-    def save(self, name: str) -> Path | None: ...
-    def audit(self) -> dict: ...
-    def close(self) -> None: ...
+    def save(self, name: str) -> Path | None:
+        """A save of the game now, or ``None`` when this backend cannot make one."""
+
+    def audit(self) -> dict:
+        """The pristine audit: whether the run stayed pristine, and why not."""
+
+    def close(self) -> None:
+        """Release the game and everything opened for it."""
 
     # -- reactive hooks --
-    def subscribe(self, observer: object) -> Callable[[], None]: ...
+    def subscribe(self, observer: object) -> Callable[[], None]:
+        """Add an observer; the returned callable removes it again."""
 
 
 class Observers:
@@ -151,23 +176,30 @@ class Observers:
 
     def __init__(self, log: Callable[[str], Any] | None = None):
         self.log = log
-        self._subscribers: list[object] = []
+        # Replaced, never mutated: an emit walks the tuple it started with, so a callback may
+        # subscribe or unsubscribe without changing who that emit reaches.
+        self._subscribers: tuple[object, ...] = ()
 
     def __len__(self) -> int:
         return len(self._subscribers)
 
     def subscribe(self, observer: object) -> Callable[[], None]:
         """Add `observer`; the returned callable removes it again (safe to call twice)."""
-        self._subscribers.append(observer)
+        self._subscribers = (*self._subscribers, observer)
 
         def unsubscribe() -> None:
-            if observer in self._subscribers:
-                self._subscribers.remove(observer)
+            subscribers = self._subscribers
+            if observer in subscribers:
+                i = subscribers.index(observer)
+                self._subscribers = subscribers[:i] + subscribers[i + 1 :]
 
         return unsubscribe
 
     def emit(self, method: str, *args) -> None:
-        for observer in list(self._subscribers):
+        """Call `method` on every subscriber that has it; `method` is one of OBSERVER_EVENTS."""
+        if method not in OBSERVER_EVENTS:
+            raise ValueError(f"{method!r} is not an observer event ({', '.join(OBSERVER_EVENTS)})")
+        for observer in self._subscribers:
             fn = getattr(observer, method, None)
             if fn is None:
                 continue

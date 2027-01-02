@@ -124,7 +124,8 @@ def test_masked_logits_use_minus_1e9():
     mask[2] = True
     logits, _ = net.forward(np.ones(cfg.n_in), mask)
     assert logits[2] != np.float32(-1e9)
-    assert np.all(np.delete(logits, 2) == np.float32(-1e9))
+    others = np.delete(logits, 2)
+    assert np.all(others == np.float32(-1e9))
 
 
 def test_forward_returns_fresh_arrays_not_work_buffers():

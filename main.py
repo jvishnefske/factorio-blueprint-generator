@@ -21,10 +21,11 @@ try:
     from draftsman.entity import Entity
 
     DRAFTSMAN_INSTALLED = True
+    DRAFTSMAN_MISSING = ""
 except ImportError as e:
+    # Reported when an export is asked for, not on import (importing main must stay silent).
     DRAFTSMAN_INSTALLED = False
-    print("Warning: factorio-draftsman is not installed. Blueprint export will be skipped.", e)
-    print("Install it with: pip install factorio-draftsman")
+    DRAFTSMAN_MISSING = str(e)
 
 
 # ==============================================================================
@@ -255,8 +256,6 @@ class SimulatedAnnealingOptimizer:
 
     def optimize(self, initial_state: BlueprintState) -> BlueprintState:
         """Performs the simulated annealing optimization."""
-        current_state = copy.deepcopy(initial_state)
-
         # Ensure all entities have an initial random position before starting optimization
         max_attempts = 100  # Prevent infinite loop for impossible initial placements
         for _ in range(max_attempts):
@@ -319,7 +318,8 @@ class BlueprintExporter:
     @staticmethod
     def to_draftsman_string(state: BlueprintState) -> str | None:
         if not DRAFTSMAN_INSTALLED:
-            print("Cannot export: factorio-draftsman library is not available.")
+            print(f"Cannot export: factorio-draftsman is not installed ({DRAFTSMAN_MISSING}).")
+            print("Install it with: pip install factorio-draftsman")
             return None
 
         blueprint = Blueprint()

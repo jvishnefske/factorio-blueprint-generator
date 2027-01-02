@@ -203,7 +203,8 @@ def test_walk_leg_stops_walking_even_when_cut_short():
 
 def test_walk_leg_normal_completion():
     acts = []
-    assert L.walk_leg(lambda k, d: acts.append(k), lambda s: None, (0, 1), 4, 10, 11) is None
+    result = L.walk_leg(lambda k, d: acts.append(k), lambda s: None, (0, 1), 4, 10, 11)
+    assert result is None
     assert acts == [10, 11]
 
 
@@ -336,7 +337,8 @@ class FakeGame:
 
 def test_cycle_order_and_durations():
     game, waits = FakeGame(), []
-    assert L.run_cycle(game, lambda s: waits.append(s), (540, 270)) is None
+    result = L.run_cycle(game, lambda s: waits.append(s), (540, 270))
+    assert result is None
     assert game.calls == [
         ("hold", "d", 3.0),
         ("hold", "a", 3.0),
@@ -700,10 +702,6 @@ def test_headless_run_sigterm_path(botmod, monkeypatch, tmp_path, capsys):
 def test_headless_exits_nonzero_when_the_server_dies(botmod, monkeypatch, capsys):
     client = FakeClient()
     patch_headless(monkeypatch, botmod, client)
-
-    def die(self):
-        self.stopped = True
-
     sd = L.Shutdown()
     args = L.parse_bot_args(
         ["--mode", "headless", "--root", str(SCRATCH / "unit" / "h"), "--port", "35801"]
@@ -1037,3 +1035,24 @@ def test_host_must_be_loopback_or_private():
     ):
         with pytest.raises(argparse.ArgumentTypeError):
             L.local_address(bad)
+
+
+def test_headless_worker_ends_quietly_when_the_tree_loop_stops(botmod, monkeypatch):
+    def stopped(*args, **kwargs):
+        raise L.Stopped
+
+    monkeypatch.setattr(L, "tree_loop", stopped)
+    state: dict = {}
+    botmod.headless_worker(FakeClient(), FakeMem(1), L.Shutdown(), state)
+    assert "worker_died" not in state
+
+
+def test_headless_worker_records_why_it_died(botmod, monkeypatch, capsys):
+    def broken(*args, **kwargs):
+        raise ValueError("no trees left")
+
+    monkeypatch.setattr(L, "tree_loop", broken)
+    state: dict = {}
+    botmod.headless_worker(FakeClient(), FakeMem(1), L.Shutdown(), state)
+    assert state["worker_died"] == "ValueError: no trees left"
+    assert "[bot] worker died: ValueError: no trees left" in capsys.readouterr().err

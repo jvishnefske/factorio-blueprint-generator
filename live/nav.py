@@ -16,8 +16,10 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from memscan import walk_to  # noqa: E402
-from walkmodel import MovementProfile, WalkModel  # noqa: E402
+# By package name: imported as plain "memscan" it would be a second copy of live.memscan
+# (and coverage would not measure the first one it met).
+from live.memscan import walk_to  # noqa: E402
+from live.walkmodel import MovementProfile, WalkModel  # noqa: E402
 
 # Safety margin (tiles) added around each oracle obstacle kind: control-loop
 # padding for pose jitter / box quantization, not collision physics.

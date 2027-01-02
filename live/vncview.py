@@ -208,8 +208,9 @@ def main() -> int:
             choice = find_display()
         except RuntimeError as e:
             ap.error(str(e))
-        print(describe(choice))
-        args.display = choice.display
+        else:
+            print(describe(choice))
+            args.display = choice.display
     if args.port is None:
         args.port = default_port(args.display)
     proc = attach_vnc(args.display, args.port, args.view_only)

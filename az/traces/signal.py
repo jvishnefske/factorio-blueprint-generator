@@ -120,18 +120,20 @@ def _init_params(d: int, h: int, o: int, rng) -> list[np.ndarray]:
 
 
 def _batch_grads(xb, tb, params, h: int, kind: str, mask_b, o: int, l2: float) -> list[np.ndarray]:
+    hidden = None  # (pre-activation, activation) of the hidden layer, when there is one
     if h:
         z = xb @ params[0] + params[1]
         a = np.maximum(z, 0.0)
         out = a @ params[2] + params[3]
+        hidden = (z, a)
     else:
-        z = a = None
         out = xb @ params[0] + params[1]
     if kind == "class":
         g = (_softmax(out) - tb) / len(xb)
     else:
         g = 2.0 * mask_b * (out - tb) / (len(xb) * o)
-    if h:
+    if hidden is not None:
+        z, a = hidden
         gw2 = a.T @ g
         ga = (g @ params[2].T) * (z > 0)
         grads = [xb.T @ ga, ga.sum(0), gw2, g.sum(0)]

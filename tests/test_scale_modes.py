@@ -31,10 +31,21 @@ def test_pick_port_range_and_exhaustion():
 
 def test_udp_port_free_reflects_a_real_bind():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.bind(("0.0.0.0", 0))
+        s.bind(("127.0.0.1", 0))  # a port held on one interface only is not free either
         port = s.getsockname()[1]
         assert modes.udp_port_free(port) is False
     assert modes.udp_port_free(port) is True
+
+
+def test_udp_port_free_reads_both_tables(tmp_path: Path):
+    header = "  sl  local_address rem_address   st tx_queue rx_queue\n"
+    (tmp_path / "udp").write_text(header + "   0: 0100007F:8AE3 00000000:0000 07\n")
+    assert modes.udp_port_free(0x8AE3, tmp_path) is False
+    assert modes.udp_port_free(0x8AE4, tmp_path) is True  # no udp6 table: IPv4 only
+    (tmp_path / "udp6").write_text(
+        header + "   0: 00000000000000000000000000000000:8AE4 " + "0" * 32 + ":0000 07\n"
+    )
+    assert modes.udp_port_free(0x8AE4, tmp_path) is False
 
 
 def test_pick_display_skips_used():

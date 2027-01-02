@@ -182,7 +182,7 @@ class StubServer:
                 self.client = addr
                 self.on(P.decode(data))
             except TimeoutError:
-                pass
+                pass  # no datagram this interval: check the stop flag and listen again
             if (
                 self.client
                 and not self.frozen

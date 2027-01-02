@@ -95,7 +95,7 @@ def _read_proc(pid_dir: Path) -> Proc | None:
                 if var.startswith(b"DISPLAY="):
                     display = var[8:].decode(errors="replace")
         except OSError:
-            pass
+            pass  # the process has gone or is not ours: it names no display
     return Proc(int(pid_dir.name), argv, start, display)
 
 

@@ -392,13 +392,15 @@ E = TypeVar("E", bound=Event)
 
 
 @overload
-def events_of(kind: type[E]) -> Callable[[Observable[Event]], Observable[E]]: ...
+def events_of(kind: type[E]) -> Callable[[Observable[Event]], Observable[E]]:
+    """One kind: the operator keeps that kind's events, typed as it."""
 
 
 @overload
 def events_of(
     kind: type[Event], *more: type[Event]
-) -> Callable[[Observable[Event]], Observable[Event]]: ...
+) -> Callable[[Observable[Event]], Observable[Event]]:
+    """Several kinds: the operator keeps the events of any of them."""
 
 
 def events_of(

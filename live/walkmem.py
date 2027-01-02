@@ -254,14 +254,18 @@ class WalkMap:
         if base is None:
             raise RuntimeError("binary not found in /proc/<pid>/maps")
         mem_fd = os.open(f"/proc/{pid}/mem", os.O_RDONLY)
-        masks_val, masks_size = offs["tile_masks"]
-        raw = os.pread(mem_fd, masks_size, base + masks_val)
-        masks = np.frombuffer(raw, dtype="<u8").copy()
-        masks &= MASK_LAYER_BITS
-        wm = cls(pid=pid, mem_fd=mem_fd, surface=surface, masks=masks)
-        wm.load_base = base
-        wm.offsets = offs
-        return wm
+        try:
+            masks_val, masks_size = offs["tile_masks"]
+            raw = os.pread(mem_fd, masks_size, base + masks_val)
+            masks = np.frombuffer(raw, dtype="<u8").copy()
+            masks &= MASK_LAYER_BITS
+            wm = cls(pid=pid, mem_fd=mem_fd, surface=surface, masks=masks)
+            wm.load_base = base
+            wm.offsets = offs
+            return wm
+        except BaseException:
+            os.close(mem_fd)  # the descriptor is the caller's only once this returns
+            raise
 
     def close(self) -> None:
         os.close(self.mem_fd)

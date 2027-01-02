@@ -61,12 +61,18 @@ def test_owned_signals_only_the_process_it_started():
     kills = []
     times = {5: 100}
     o = pool.Owned(5, 100, lambda pid: times.get(pid))
-    assert o.alive() and o.signal(signal.SIGTERM, lambda p, s: kills.append((p, s)))
+    assert o.alive()
+    sent = o.signal(signal.SIGTERM, lambda p, s: kills.append((p, s)))
+    assert sent
     times[5] = 101  # the pid was recycled by something else
-    assert not o.alive() and not o.signal(signal.SIGTERM, lambda p, s: kills.append((p, s)))
+    assert not o.alive()
+    sent = o.signal(signal.SIGTERM, lambda p, s: kills.append((p, s)))
+    assert not sent
     assert kills == [(5, signal.SIGTERM)]
     gone = pool.Owned(6, None, lambda pid: None)
-    assert not gone.alive() and not gone.signal(signal.SIGKILL, lambda p, s: kills.append(1))
+    assert not gone.alive()
+    sent = gone.signal(signal.SIGKILL, lambda p, s: kills.append(1))
+    assert not sent
 
     def raising(pid, sig):
         raise ProcessLookupError

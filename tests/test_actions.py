@@ -1656,7 +1656,8 @@ class ConsoleOpen(FakeSession):
 
     def key(self, keysym):
         if not self.console:
-            return super().key(keysym)
+            super().key(keysym)
+            return
         self.calls.append(("key", keysym))
         if keysym == "Escape":
             self.console = False
