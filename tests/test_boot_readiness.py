@@ -344,7 +344,8 @@ def test_screenshot_keeps_the_path_off_the_command_line(tmp_path, monkeypatch):
 
     def fake_run(cmd, **kw):
         commands.append(cmd)
-        assert kw["check"] and kw["capture_output"]
+        assert kw["check"]
+        assert kw["capture_output"]
         return driver.subprocess.CompletedProcess(cmd, 0, stdout=b"png bytes", stderr=b"")
 
     monkeypatch.setattr(driver.subprocess, "run", fake_run)
