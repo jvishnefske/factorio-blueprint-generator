@@ -65,9 +65,17 @@ jobs:
     # Not on pull requests: the four shards take about 6.75 runner-hours per
     # commit and were half of the account's Actions load, so they run on pushes
     # to main, nightly and on manual runs. slow-sim is not a required check.
+    #
+    # On the self-hosted runner on Equus rather than a hosted one, so these
+    # hours do not count against the account's 20 concurrent hosted jobs. Each
+    # job gets a fresh single-use container (non-root, no capabilities, no
+    # docker, 4 GiB, internet only) that is destroyed afterwards; see
+    # jvishnefske/.github self-hosted-runner/. Never route a pull_request job
+    # here: this repository is public and such a job runs a fork's code.
     name: slow-sim (${{ matrix.shard }})
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, equus, isolated]
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
