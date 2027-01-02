@@ -16,7 +16,7 @@ import pytest
 from az import guide, macro, sites
 from az import world as world_mod
 from az.real import episode, obs
-from az.real.env import EnvConfig, IllegalAction, RealEnv, RealExecutor
+from az.real.env import EnvConfig, IllegalAction, RealEnv, RealExecutor, rig_factory_for
 from az.real.rig import RigConfig
 from factorio_bot import gamedata
 from live.simworld import SimWorld
@@ -103,17 +103,27 @@ def plan():
     return sites.plan_sites(world_mod.real_map(True))
 
 
-def make_env(tmp_path, plan):
+def make_env(tmp_path, plan, rig_factory=FakeRig):
     cfg = EnvConfig(RigConfig(workdir=tmp_path, port=1, oracle_port=2, root=tmp_path))
-    return RealEnv(cfg, plan, rig_factory=FakeRig)
+    return RealEnv(cfg, plan, rig_factory=rig_factory)
+
+
+@pytest.fixture(params=["lan-rig", "game-backend"])
+def env(request, tmp_path, plan):
+    """The env on both things a ``rig_factory`` may make: a LAN rig (the stand-in above, which
+    the env wraps itself) and an opened ``live.backend.GameBackend`` (the offline model
+    here). Every test taking this fixture must pass on both, with the same numbers."""
+    factory = FakeRig if request.param == "lan-rig" else rig_factory_for("sim")
+    made = make_env(tmp_path, plan, factory)
+    yield made
+    made.close()
 
 
 def aid(kind, a="", b=0):
     return macro.action_id(kind, a, b)
 
 
-def test_reset_gives_the_surrogate_start(tmp_path, plan):
-    env = make_env(tmp_path, plan)
+def test_reset_gives_the_surrogate_start(env, plan):
     out = env.reset()
     assert out.features.shape == (macro.N_FEATURES,) and not out.done
     ref = macro.MacroGame(plan).features(macro.initial_state())
@@ -134,8 +144,7 @@ def test_a_start_kit_that_is_not_the_known_one_is_refused(tmp_path, plan):
         RealEnv(cfg, plan, rig_factory=Odd).reset()
 
 
-def test_step_runs_primitives_and_returns_real_time(tmp_path, plan):
-    env = make_env(tmp_path, plan)
+def test_step_runs_primitives_and_returns_real_time(env, plan):
     env.reset()
     out = env.step(aid("mine", "coal", 20))
     assert out.info["ok"] and out.info["dt_real"] > 5 and not out.done
@@ -145,28 +154,27 @@ def test_step_runs_primitives_and_returns_real_time(tmp_path, plan):
     env.close()
 
 
-def test_illegal_action_is_rejected(tmp_path, plan):
-    env = make_env(tmp_path, plan)
+def test_illegal_action_is_rejected(env, plan):
     env.reset()
     with pytest.raises(IllegalAction):
         env.step(aid("build_power"))
     env.close()
 
 
-def test_the_reference_plan_reaches_the_goal(tmp_path, plan):
-    env = make_env(tmp_path, plan)
+def test_the_reference_plan_reaches_the_goal(env, plan):
     agent = episode.PlanAgent(guide.reference_actions())
     res = episode.run_episode(env, agent, log=lambda m: None)
     assert res["ok"] and res["goal_reached"] and res["failure"] is None
     assert res["goal_time_s"] == pytest.approx(1394.2, abs=2.0)  # SimWorld's own number
     assert res["moves"] == len(guide.reference_actions()) - agent.skipped
-    assert res["recoveries"] == 0 and res["pristine"] is True
+    lan = res["backend"] == "lan"
+    assert res["recoveries"] == 0 and res["pristine"] is (True if lan else None)
+    assert res["backend"] in ("lan", "sim") and res["audit"]["error"] is None
     assert len(res["trace"]) == res["moves"] and res["trace"][-1]["goal"]
     json.dumps(res)  # the record is serialisable
 
 
-def test_features_track_the_surrogate_when_the_game_agrees(tmp_path, plan):
-    env = make_env(tmp_path, plan)
+def test_features_track_the_surrogate_when_the_game_agrees(env, plan):
     env.reset()
     game = macro.MacroGame(plan)
     ref = macro.initial_state()
@@ -180,8 +188,7 @@ def test_features_track_the_surrogate_when_the_game_agrees(tmp_path, plan):
     env.close()
 
 
-def test_a_failed_primitive_ends_the_episode_with_a_reason(tmp_path, plan, monkeypatch):
-    env = make_env(tmp_path, plan)
+def test_a_failed_primitive_ends_the_episode_with_a_reason(env, monkeypatch):
     env.reset()
 
     def boom(self, a):
@@ -213,8 +220,7 @@ def test_plan_agent_fills_with_waits_then_skips(plan):
     assert episode.PlanAgent([stuck]).act(no_wait, None) is None
 
 
-def test_legal_mask_never_empty_and_refusals_clear_when_the_world_changes(tmp_path, plan):
-    env = make_env(tmp_path, plan)
+def test_legal_mask_never_empty_and_refusals_clear_when_the_world_changes(env, plan):
     env.reset()
     mine = aid("mine", "coal", 5)
     env.refused.add(mine)
@@ -227,8 +233,7 @@ def test_legal_mask_never_empty_and_refusals_clear_when_the_world_changes(tmp_pa
     env.close()
 
 
-def test_every_step_records_how_far_real_features_are_from_the_surrogate(tmp_path, plan):
-    env = make_env(tmp_path, plan)
+def test_every_step_records_how_far_real_features_are_from_the_surrogate(env, plan):
     env.reset()
     for a in guide.reference_actions()[:10]:
         out = env.step(a)
@@ -239,3 +244,71 @@ def test_every_step_records_how_far_real_features_are_from_the_surrogate(tmp_pat
     env.model = None  # once the uncorrected rollout would have refused an action it is dropped
     assert "agree" not in env.step(guide.reference_actions()[10]).info
     env.close()
+
+
+# -- choosing the game ---------------------------------------------------------------------
+
+
+def test_rig_factory_for_keeps_the_lan_rig_and_opens_the_other_backends(tmp_path):
+    from az.real.rig import GameRig
+
+    assert rig_factory_for("lan") is GameRig
+    with pytest.raises(ValueError, match="unknown backend 'rcon'"):
+        rig_factory_for("rcon")
+    seen = []
+
+    def opener(kind, cfg):
+        seen.append((kind, cfg))
+        return "game"
+
+    rig_cfg = RigConfig(workdir=tmp_path, port=0, oracle_port=0, root=tmp_path, seed=7, speed=4.0)
+    assert rig_factory_for("headless", opener)(rig_cfg) == "game"
+    assert rig_factory_for("gui", opener)(rig_cfg) == "game"
+    (kind, headless), (_, gui) = seen
+    assert kind == "headless" and (headless.workdir, headless.seed, headless.speed) == (
+        tmp_path,
+        7,
+        4.0,
+    )
+    # the console-driven game is given the hands every other backend starts with
+    assert headless.start_kit == world_mod.START and gui.start_kit is None
+
+
+def test_a_rig_that_fails_to_start_is_still_closed(tmp_path, plan):
+    class Dead(FakeRig):
+        def start(self):
+            self.started = True
+            raise RuntimeError("the server did not come up")
+
+    env = make_env(tmp_path, plan, Dead)
+    with pytest.raises(RuntimeError, match="did not come up"):
+        env.reset()
+    rig = env.rig
+    assert rig.started and env.backend is None
+    env.close()
+    assert not rig.started and env.rig is None
+
+
+def test_the_episode_cli_plays_on_the_backend_it_is_told(tmp_path, monkeypatch):
+    from az.real import env as env_mod
+    from live import backend as gb
+
+    asked = []
+
+    def opener(kind, cfg):
+        asked.append(kind)
+        cfg.extra = {"sim_map": world_mod.real_map(True)}  # the map the site plan is for
+        return gb.open_backend("sim", cfg)  # the stand-in, whatever was asked for
+
+    monkeypatch.setattr(env_mod, "open_backend", opener)
+    monkeypatch.chdir(tmp_path.parent)  # safepath: paths lie under the cwd
+    work = tmp_path / "w"
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(json.dumps({"actions": [aid("mine", "coal", 5)]}))
+    argv = ["--workdir", str(work), "--plan-file", str(plan_file)]
+    assert episode.main([*argv, "--backend", "headless"]) == 1  # one move reaches no goal
+    res = json.loads((work / "result.json").read_text())
+    assert asked == ["headless"] and res["backend"] == "sim" and res["moves"] == 1
+    assert res["failure"] is None and res["trace"][0]["ok"]
+    with pytest.raises(SystemExit):  # the LAN rig cannot start without its root and ports
+        episode.main([*argv, "--backend", "lan"])

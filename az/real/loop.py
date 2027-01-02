@@ -26,7 +26,7 @@ import json
 import shutil
 import sys
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -43,6 +43,9 @@ from factorio_bot.safepath import SCRATCH_ROOT, confined
 class LoopConfig:
     root: str = ""
     lan_root: str = ""
+    #: The game every episode plays on (live/backend.py): lan (pristine server + protocol
+    #: bot, the default), headless (Lua console: fast, never pristine) or gui (the client).
+    backend: str = "lan"
     workers: int = 4
     iterations: int = 5
     ref_episodes: int = 2
@@ -122,6 +125,7 @@ class Loop:
     # -- running real episodes --
 
     def _pool_play(self, specs: list[jobs.Spec]) -> None:
+        specs = [replace(s, backend=self.cfg.backend) for s in specs]
         job_list = [jobs.episode_job(s, self.root, self.lan_root) for s in specs]
         pcfg = pool.PoolConfig(max_workers=self.cfg.workers)
         stop = self.root / "STOP"
