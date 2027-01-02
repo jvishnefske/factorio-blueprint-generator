@@ -81,16 +81,18 @@ def test_a_found_sensor_keeps_the_descriptor(monkeypatch, opened, case):
 
 @pytest.fixture
 def real_opened(monkeypatch):
-    """Every descriptor os.open hands out while the test runs (the real call, recorded)."""
-    real_open = os.open
+    """Every descriptor os.open hands out while the test runs: copies of our own process's
+    /proc/<pid>/mem, so reads through them behave as the real ones do."""
     fds: list[int] = []
+    with open(f"/proc/{os.getpid()}/mem", "rb", buffering=0) as mem:
 
-    def recording_open(path, flags, *rest):
-        fds.append(real_open(path, flags, *rest))
-        return fds[-1]
+        def mem_copy(path, flags, *rest):
+            assert path == f"/proc/{os.getpid()}/mem" and flags == os.O_RDONLY
+            fds.append(os.dup(mem.fileno()))
+            return fds[-1]
 
-    monkeypatch.setattr(os, "open", recording_open)
-    yield fds
+        monkeypatch.setattr(os, "open", mem_copy)
+        yield fds
     for fd in fds:
         if _is_open(fd):
             os.close(fd)

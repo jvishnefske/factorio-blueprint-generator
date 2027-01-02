@@ -72,6 +72,15 @@ def test_what_an_observer_raises_is_logged_and_never_reaches_the_run():
     assert lines == ["[observer] on_observe raised RuntimeError: boom"]
 
 
+def test_the_hub_only_emits_the_observer_events():
+    hub = gb.Observers()
+    hub.subscribe(Listener())
+    with pytest.raises(ValueError, match="not an observer event"):
+        hub.emit("on_nothing", 1)
+    for event in gb.OBSERVER_EVENTS:
+        assert callable(getattr(hub, event))  # the hub is itself a full observer
+
+
 # -- the base adapter -------------------------------------------------------------------------
 
 
