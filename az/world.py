@@ -13,6 +13,8 @@ from pathlib import Path
 from live.simworld import SimMap
 
 ROOT = Path(__file__).resolve().parent.parent
+#: The map seed of the fixtures below.
+FIXTURE_SEED = 424242
 FIXTURE = ROOT / "tests" / "data" / "map-424242-r200.json.gz"
 #: Per-tile solid ore on the same fresh map (the oracle's ``amount``, tick 32).
 ORE_FIXTURE = ROOT / "tests" / "data" / "map-424242-r200-ore.json.gz"
@@ -34,6 +36,20 @@ def real_map(finite: bool = True) -> SimMap:
         rocks={(x, y): name for name, x, y in raw["rocks"]},
         amounts=amounts,
     )
+
+
+def seed_map(seed: int, root: Path | None, log=print, oracle_port: int | None = None) -> SimMap:
+    """The map of `seed`: the fixture for its own seed (every measured baseline stands on
+    it), else the oracle's read of that seed's fresh save under the LAN `root`."""
+    if int(seed) == FIXTURE_SEED:
+        return real_map(True)
+    if root is None:
+        raise ValueError(f"no map of seed {seed}: only the lan root holds other seeds' maps")
+    from live import lan, oracle
+
+    if oracle_port:
+        oracle.PORT = oracle_port  # a map not yet extracted is read on our own port
+    return SimMap.from_oracle(lan.oracle_map(root, int(seed), log))
 
 
 #: Game seconds the compiler's own mission (``Compiler(...).compile(through="M3")``, run by

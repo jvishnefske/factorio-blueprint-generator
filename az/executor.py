@@ -74,15 +74,18 @@ class Executor:
         if world is None:
             self.world = SimWorld(
                 gd=self.gd,
-                sim_map=world_mod.real_map(True),
+                sim_map=self._map(),
                 inventory=dict(start),
                 log=_noop,
                 calibration=calibration,
             )
         else:
             self.world = world
+        # The compiler reads the map the sites were planned on. It read the seed-424242
+        # fixture whatever the plan's seed was: on every other seed the first `clear` aimed
+        # at a tree of that map ("nothing to mine at (58.5, 79.5)", seed 2688415).
         self.comp = co.Compiler(
-            terrain=world_mod.real_map(True),
+            terrain=self._map(),
             gd=self.gd,
             config=co.Config(start_inventory=dict(start)),
         )
@@ -101,6 +104,12 @@ class Executor:
         self.traces: list[Trace] = []
 
     # -- plumbing ------------------------------------------------------------
+
+    def _map(self):
+        """A fresh copy of the plan's own map (the fixture map for a plan that names none)."""
+        if self.plan.terrain is None:
+            return world_mod.real_map(True)
+        return sites.copy_map(self.plan.terrain)
 
     def flush(self) -> int:
         """Run the steps the compiler emitted since the last call."""
