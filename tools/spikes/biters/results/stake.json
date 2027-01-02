@@ -1,0 +1,687 @@
+{
+ "control": {
+  "chests_per_stake": 0,
+  "stakes": 80,
+  "chests_placed": 0,
+  "chests_left": 1,
+  "ticks": 78990,
+  "nests_before": 342,
+  "nests_gone": 0,
+  "new_nests": 133,
+  "new_spawners": 90,
+  "new_by_chunk_distance_to_stake": {
+   "0": 2,
+   "1": 24,
+   "2": 57,
+   "3": 50
+  },
+  "losses": {},
+  "new": [
+   {
+    "name": "biter-spawner",
+    "x": -657.5,
+    "y": -582.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -599.80078125,
+    "y": -80.37890625
+   },
+   {
+    "name": "biter-spawner",
+    "x": -593.5,
+    "y": -75.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -592.4453125,
+    "y": -80.6796875
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -591.90234375,
+    "y": -70.21484375
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -580.67578125,
+    "y": -74.328125
+   },
+   {
+    "name": "spitter-spawner",
+    "x": -542.5,
+    "y": -608.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": -546.5,
+    "y": -587.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": -542.5,
+    "y": -595.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": -569.5,
+    "y": -511.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": -549.5,
+    "y": 269.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -548.890625,
+    "y": 278.74609375
+   },
+   {
+    "name": "spitter-spawner",
+    "x": -566.5,
+    "y": 709.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": -560.5,
+    "y": 721.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -560.90625,
+    "y": 712.37890625
+   },
+   {
+    "name": "biter-spawner",
+    "x": -536.5,
+    "y": -606.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -536.921875,
+    "y": -597.03515625
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -489.80859375,
+    "y": -163.96875
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -486.41796875,
+    "y": -161.8359375
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -487.25390625,
+    "y": -154.94921875
+   },
+   {
+    "name": "biter-spawner",
+    "x": -479.5,
+    "y": 210.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -456.69140625,
+    "y": -494.0625
+   },
+   {
+    "name": "biter-spawner",
+    "x": -449.5,
+    "y": -492.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -447.4296875,
+    "y": -505.23828125
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -447.5703125,
+    "y": -498.203125
+   },
+   {
+    "name": "spitter-spawner",
+    "x": -466.5,
+    "y": 202.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": -466.5,
+    "y": 212.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": -448.5,
+    "y": 529.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": -440.5,
+    "y": 527.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -439.54296875,
+    "y": 534.06640625
+   },
+   {
+    "name": "spitter-spawner",
+    "x": -433.5,
+    "y": 527.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -429.91796875,
+    "y": 532.8828125
+   },
+   {
+    "name": "spitter-spawner",
+    "x": -397.5,
+    "y": -72.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": -397.5,
+    "y": -62.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -396.12890625,
+    "y": -67.6640625
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -401.68359375,
+    "y": 617.921875
+   },
+   {
+    "name": "biter-spawner",
+    "x": -397.5,
+    "y": 612.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -395.84375,
+    "y": 622.14453125
+   },
+   {
+    "name": "biter-spawner",
+    "x": -393.5,
+    "y": 627.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": -388.5,
+    "y": 616.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": -355.5,
+    "y": -651.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": -381.5,
+    "y": -70.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": -283.5,
+    "y": -502.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": -283.5,
+    "y": -487.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": -277.5,
+    "y": -500.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -90.921875,
+    "y": -528.76171875
+   },
+   {
+    "name": "biter-spawner",
+    "x": -80.5,
+    "y": -540.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": -81.5,
+    "y": -531.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -47.81640625,
+    "y": 283.2734375
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -40.92578125,
+    "y": 285.484375
+   },
+   {
+    "name": "biter-spawner",
+    "x": -36.5,
+    "y": 284.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": -33.5,
+    "y": 274.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": -38.5,
+    "y": 293.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": -35.5,
+    "y": 575.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": -51.5,
+    "y": 733.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -43.34375,
+    "y": 728.3984375
+   },
+   {
+    "name": "biter-spawner",
+    "x": -37.5,
+    "y": 728.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": -37.5,
+    "y": 735.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": -45.49609375,
+    "y": 737.3828125
+   },
+   {
+    "name": "biter-spawner",
+    "x": -0.5,
+    "y": -530.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": -27.5,
+    "y": 587.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": -19.5,
+    "y": 588.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 4.5,
+    "y": -515.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": 4.953125,
+    "y": -525.65625
+   },
+   {
+    "name": "small-worm-turret",
+    "x": 8.3046875,
+    "y": -519.5390625
+   },
+   {
+    "name": "biter-spawner",
+    "x": 14.5,
+    "y": -524.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": 23.5,
+    "y": -319.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 27.5,
+    "y": -310.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 28.5,
+    "y": -301.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 33.5,
+    "y": -308.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 34.5,
+    "y": -320.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": 85.5,
+    "y": -609.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 91.5,
+    "y": -619.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": 92.5,
+    "y": -610.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": 97.5,
+    "y": -630.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 93.5,
+    "y": -138.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": 92.2734375,
+    "y": -132.9609375
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 87.5,
+    "y": -123.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": 95.5,
+    "y": -123.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": 103.3984375,
+    "y": 217.10546875
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 108.5,
+    "y": 225.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": 114.5,
+    "y": 218.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": 138.5,
+    "y": 447.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": 144.5,
+    "y": 432.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": 145.5,
+    "y": 445.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": 146.1484375,
+    "y": 437.0078125
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 148.5,
+    "y": 456.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 212.5,
+    "y": 313.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": 223.5,
+    "y": 306.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": 225.12109375,
+    "y": 315.609375
+   },
+   {
+    "name": "small-worm-turret",
+    "x": 228.36328125,
+    "y": 306.046875
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 230.5,
+    "y": 315.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 249.5,
+    "y": 509.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": 272.5,
+    "y": -612.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 274.5,
+    "y": -599.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 281.5,
+    "y": -601.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": 265.5,
+    "y": 504.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": 264.69921875,
+    "y": 512.16015625
+   },
+   {
+    "name": "biter-spawner",
+    "x": 264.5,
+    "y": 516.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 272.5,
+    "y": 674.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 417.5,
+    "y": 54.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 427.5,
+    "y": -429.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": 441.5,
+    "y": -244.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": 428.02734375,
+    "y": 46.0078125
+   },
+   {
+    "name": "biter-spawner",
+    "x": 429.5,
+    "y": 53.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": 450.5,
+    "y": -246.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 464.5,
+    "y": -250.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": 491.8359375,
+    "y": 318.52734375
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 497.5,
+    "y": 328.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": 492.5,
+    "y": 695.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": 545.5,
+    "y": -359.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": 581.4453125,
+    "y": -163.46875
+   },
+   {
+    "name": "biter-spawner",
+    "x": 579.5,
+    "y": -154.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": 580.30859375,
+    "y": 273.296875
+   },
+   {
+    "name": "small-worm-turret",
+    "x": 582.36328125,
+    "y": 268.03125
+   },
+   {
+    "name": "small-worm-turret",
+    "x": 586.703125,
+    "y": 273.734375
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 590.5,
+    "y": 269.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": 606.5,
+    "y": 399.5
+   },
+   {
+    "name": "biter-spawner",
+    "x": 597.5,
+    "y": 501.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": 602.515625,
+    "y": 506.36328125
+   },
+   {
+    "name": "small-worm-turret",
+    "x": 605.5546875,
+    "y": 501.91796875
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 608.5,
+    "y": 496.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 620.5,
+    "y": 396.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 623.5,
+    "y": 389.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": 609.51953125,
+    "y": 505.74609375
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 668.5,
+    "y": 314.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 672.5,
+    "y": 305.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 690.5,
+    "y": -83.5
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 696.5,
+    "y": 140.5
+   },
+   {
+    "name": "small-worm-turret",
+    "x": 674.12109375,
+    "y": 315.0546875
+   },
+   {
+    "name": "small-worm-turret",
+    "x": 677.64453125,
+    "y": 314.015625
+   },
+   {
+    "name": "small-worm-turret",
+    "x": 681.3828125,
+    "y": 311.765625
+   },
+   {
+    "name": "spitter-spawner",
+    "x": 718.5,
+    "y": 13.5
+   }
+  ]
+ }
+}

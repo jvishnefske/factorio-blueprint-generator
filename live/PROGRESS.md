@@ -53,7 +53,9 @@ stand point in the navigator (free if the character's own box clears every obsta
 walk whose check is "the next action's target is in reach"; A/B on `_autosave3.zip` of the run.
 
 Not handled at all: biters attacking the base (pollution), and a nest that settles beside a site
-that is already built (the guard stops the run cleanly, it does not replan).
+that is already built (the guard stops the run cleanly, it does not replan). The design for
+both, with the measurements behind it, is `live/DEFENSE.md`: replan inside the run for nests,
+turrets compiled ahead of the M5 polluters for attacks. Nothing of it is built yet.
 
 The host ran at load 50-150 on 20 cores during these runs (other jobs): part 1 made 2-5 steps a
 minute, part 2 about 10.
