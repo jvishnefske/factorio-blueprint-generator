@@ -36,6 +36,7 @@ class Spec:
     shard: bool = False
     time_scale: float = 1.0  # fast-mode seconds -> pristine seconds in the shard's values
     plan_file: str | None = None  # agent "plan": a json {"actions": [...]} played closed-loop
+    backend: str = "lan"  # the game the episode plays on (live/backend.KINDS)
     tags: tuple[tuple[str, str], ...] = ()  # recorded in the ledger (iteration, role, pair ...)
 
     def meta(self) -> dict:
@@ -52,7 +53,8 @@ class Spec:
             "speed": self.speed,
             "time_scale": self.time_scale,
             "plan_file": self.plan_file,
-            "pristine": self.speed in (None, 1, 1.0),
+            "pristine": self.backend != "headless" and self.speed in (None, 1, 1.0),
+            "backend": self.backend,
             **dict(self.tags),
         }
 
@@ -79,6 +81,8 @@ def episode_job(spec: Spec, root: Path, lan_root: Path, python: str | None = Non
         "--seed-agent",
         str(spec.seed),
     ]
+    if spec.backend != "lan":
+        argv += ["--backend", spec.backend]
     if spec.speed is not None:
         argv += ["--speed", str(spec.speed)]
     if spec.agent == "reference":

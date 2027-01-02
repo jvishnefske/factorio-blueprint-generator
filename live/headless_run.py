@@ -13,6 +13,8 @@ diffs two of these outputs). Examples::
 
 ``--backend headless`` boots a real headless Factorio under the backend's own
 root (see live/HEADLESSBACKEND.md); achievements are off for it by construction.
+``--backend gui --workdir DIR`` runs the same mission on the real GUI client (a private
+display, XTEST input, memory reads) through the common interface of live/backend.py.
 """
 
 from __future__ import annotations
@@ -64,11 +66,32 @@ def run_headless(mission: Mission, root: str | None, say) -> dict:
         }
 
 
+def run_game(kind: str, mission: Mission, workdir: str, say, opener=None) -> dict:
+    """Run on any real game behind live/backend.GameBackend (here: the GUI client)."""
+    from live.backend import BackendConfig, open_backend
+
+    game = (opener or open_backend)(kind, BackendConfig(workdir=Path(workdir), log=say))
+    try:
+        say(f"backend: {game.info.as_dict()}")
+        report = game.engine(log=say).run(mission)
+        return {
+            "report": report,
+            "final": game.observe(),
+            "game_seconds": game.game_seconds(),
+            "backend": game.info.as_dict(),
+            "audit": game.audit(),
+            "run_dir": str(workdir),
+        }
+    finally:
+        game.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--mission", required=True, help="a compiled mission JSON")
     ap.add_argument("--milestones", help="comma-separated milestone tags to run (default: all)")
-    ap.add_argument("--backend", choices=("headless", "sim"), default="headless")
+    ap.add_argument("--backend", choices=("headless", "sim", "gui"), default="headless")
+    ap.add_argument("--workdir", help="gui only: the run directory of the game (a new one)")
     ap.add_argument("--map", help="sim only: an oracle map dump to build the terrain from")
     ap.add_argument("--root", help="headless only: the backend's root (default: its own tree)")
     ap.add_argument("--out", required=True, help="where to write the outcome JSON")
@@ -95,6 +118,12 @@ def main(argv: list[str] | None = None) -> int:
     started = time.time()
     if args.backend == "sim":
         outcome = run_sim(mission, map_path, say)
+    elif args.backend == "gui":
+        if not args.workdir:
+            ap.error("--backend gui needs --workdir")
+        outcome = run_game(
+            "gui", mission, str(confined(args.workdir, SCRATCH_ROOT, tempfile.gettempdir())), say
+        )
     else:
         outcome = run_headless(mission, root_path, say)
     report = outcome.pop("report")

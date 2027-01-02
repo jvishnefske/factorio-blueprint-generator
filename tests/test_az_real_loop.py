@@ -156,6 +156,24 @@ def test_pool_play_builds_pool_jobs(tmp_path, monkeypatch):
     assert seen["stop"] == Path(lp.root) / "STOP"
 
 
+def test_pool_play_sends_every_episode_to_the_loops_backend(tmp_path, monkeypatch):
+    lp = loop.Loop(tiny_cfg(tmp_path, backend="headless"), log=lambda m: None)
+    seen = {}
+
+    class FakePool:
+        def __init__(self, job_list, ledger, cfg, stop, log=print):
+            seen.update(jobs=job_list)
+
+        def run(self):
+            pass
+
+    monkeypatch.setattr(loop.pool, "Pool", FakePool)
+    lp._pool_play([jobs.Spec("x", "reference"), jobs.Spec("y", "reference", backend="gui")])
+    for job in seen["jobs"]:
+        assert job.argv[job.argv.index("--backend") + 1] == "headless"
+        assert job.meta["backend"] == "headless" and job.meta["pristine"] is False
+
+
 def test_main_requires_roots(tmp_path):
     with pytest.raises(SystemExit):
         loop.main([])
