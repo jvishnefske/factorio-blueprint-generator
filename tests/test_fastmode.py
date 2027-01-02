@@ -67,12 +67,15 @@ class Console:
 
 
 class Tick:
+    """A tick counter of a running game: every look finds it further on."""
+
     def __init__(self, value=1000):
         self.value = value
         self.ups = 60.0
 
     def read(self):
-        return self.value
+        self.value += 1
+        return self.value - 1
 
 
 def quiet(*_):
@@ -106,11 +109,13 @@ def test_speed_command_is_the_lua_console_line():
     assert fastmode.speed_command(4.0) == "/c game.speed=4"
 
 
-def test_reached_wants_halfway_from_sixty_to_the_target():
-    assert fastmode.reached(270.0, 8) and not fastmode.reached(269.9, 8)
+def test_reached_wants_more_than_a_speed_one_game_can_do():
+    assert fastmode.reached(90.0, 8) and not fastmode.reached(89.9, 8)
     assert fastmode.reached(90.0, 2) and not fastmode.reached(89.0, 2)
     assert not fastmode.reached(60.0, 8)
     assert fastmode.reached(480.0, 8)
+    # a host at load 50: a speed-10 save measured 131-208 UPS and the boot refused it
+    assert fastmode.reached(131.0, 10)
 
 
 class Wall:
@@ -204,12 +209,12 @@ def test_the_first_command_only_asks_for_confirmation_so_a_second_is_sent():
     assert len(said) == 2 and "60 -> 60 UPS" in said[0] and "60 -> 480 UPS" in said[1]
 
 
-def test_a_host_that_caps_below_the_target_but_past_halfway_is_accepted():
-    console = Console(fast_ups=300.0, confirm_after=1)
+def test_a_host_that_caps_far_below_the_target_is_accepted():
+    console = Console(fast_ups=131.0, confirm_after=1)
     got = fastmode.set_game_speed(
         console, Tick(), 8, measure=console.measure, sleep=quiet, log=quiet
     )
-    assert got == (60.0, 300.0, 1)
+    assert got == (60.0, 131.0, 1)
 
 
 def test_a_game_that_never_speeds_up_is_a_fast_mode_error():
@@ -482,7 +487,12 @@ def test_a_speed_switch_inside_a_run_settles_briefly_and_lets_the_measurement_ch
     fastmode.switch_speed(
         console, Tick(), 1, measure=console.measure, sleep=slept.append, log=quiet
     )
-    assert slept == [fastmode.CONSOLE_OPEN_S, fastmode.TYPE_SETTLE_S, fastmode.SWITCH_SETTLE_S]
+    assert slept == [
+        fastmode.CONSOLE_OPEN_S,
+        fastmode.TYPE_SETTLE_S,
+        *[fastmode.TICK_POLL_S] * 3,  # Return waits until the tick is seen running
+        fastmode.SWITCH_SETTLE_S,
+    ]
     assert fastmode.SWITCH_SETTLE_S < fastmode.COMMAND_SETTLE_S
 
 
@@ -548,3 +558,337 @@ def test_slowed_raises_before_the_block_when_it_cannot_slow_down():
     ):
         ran.append("drop")
     assert ran == []
+
+
+# -- the console is seen open and seen closed (card t_1017d233) ------------------------
+
+
+class ScreenConsole:
+    """A game whose console line the session can see, with keys that get lost.
+
+    The console key toggles the line, Return runs its text and closes it,
+    Escape closes it and drops the text - what the live game does. Text typed
+    with the line closed goes to the world as key presses (`world_keys`).
+    """
+
+    def __init__(self, speed=8, lose_open=0, lose_return=0, lose_escape=0, left_open=None):
+        self.speed = speed
+        self.open = left_open is not None
+        self.line = left_open or ""
+        self.lose_open, self.lose_return, self.lose_escape = lose_open, lose_return, lose_escape
+        self.ran, self.world_keys, self.calls = [], [], []
+
+    def console_open(self):
+        return self.open
+
+    def key(self, name):
+        self.calls.append(("key", name))
+        if name == "grave":
+            if self.lose_open:
+                self.lose_open -= 1
+            else:
+                self.open, self.line = not self.open, ""
+        elif name == "Return" and self.open:
+            if self.lose_return:
+                self.lose_return -= 1
+            else:
+                self.ran.append(self.line)
+                self.speed = int(self.line.rsplit("=", 1)[1])
+                self.open, self.line = False, ""
+        elif name == "Escape" and self.open:
+            if self.lose_escape:
+                self.lose_escape -= 1
+            else:
+                self.open, self.line = False, ""
+
+    def type_text(self, text):
+        self.calls.append(("type_text", text))
+        if self.open:
+            self.line += text
+        else:
+            self.world_keys.append(text)
+
+    def measure(self, tick, seconds=None):
+        return 60.0 * self.speed
+
+
+def test_console_state_is_unknown_for_a_session_that_cannot_see_the_console():
+    assert fastmode.console_state(object()) is None
+    assert fastmode.console_state(Recorder()) is None  # a probe that answers None
+    assert fastmode.console_state(ScreenConsole()) is False
+    assert fastmode.console_state(ScreenConsole(left_open="x")) is True
+
+
+def test_a_lost_return_is_pressed_again_and_the_command_runs_once():
+    game, said = ScreenConsole(speed=1, lose_return=1), []
+    assert fastmode.console_command(game, "/c game.speed=8", sleep=quiet, log=said.append) is True
+    assert game.ran == ["/c game.speed=8"] and not game.open and game.world_keys == []
+    assert game.calls.count(("key", "Return")) == 2
+    assert any("Return did not close the console (try 1/3)" in line for line in said)
+
+
+def test_a_console_left_open_is_closed_before_its_key_would_toggle_it_shut():
+    # run-20261214-181058: the line held "/c game.speed=10" from a lost Return;
+    # the next command's console key closed it and the text went to the world.
+    game, said = ScreenConsole(speed=1, left_open="/c game.speed=10qqqq"), []
+    assert fastmode.console_command(game, "/c game.speed=8", sleep=quiet, log=said.append) is True
+    assert game.calls[0] == ("key", "Escape")
+    assert game.ran == ["/c game.speed=8"] and game.world_keys == [] and not game.open
+    assert any("left open" in line for line in said)
+
+
+def test_nothing_is_typed_until_the_console_is_seen_open():
+    game = ScreenConsole(speed=1, lose_open=2)
+    assert fastmode.console_command(game, "/c game.speed=8", sleep=quiet, log=quiet) is True
+    assert game.calls.count(("key", "grave")) == 3
+    assert game.world_keys == [] and game.ran == ["/c game.speed=8"]
+
+
+def test_a_console_that_never_opens_gets_no_text_at_all():
+    game, said = ScreenConsole(speed=1, lose_open=99), []
+    assert fastmode.console_command(game, "/c game.speed=8", sleep=quiet, log=said.append) is False
+    assert game.world_keys == [] and game.ran == []
+    assert ("type_text", "/c game.speed=8") not in game.calls
+    assert any("never opened" in line for line in said)
+
+
+def test_a_console_that_never_takes_return_is_closed_with_escape():
+    game, said = ScreenConsole(speed=1, lose_return=99), []
+    assert fastmode.console_command(game, "/c game.speed=8", sleep=quiet, log=said.append) is False
+    assert not game.open and game.ran == []
+    assert game.calls[-1] == ("key", "Escape")
+    assert any("closed it with Escape" in line for line in said)
+
+
+def test_a_console_that_cannot_be_closed_is_a_loud_error():
+    game = ScreenConsole(speed=1, lose_return=99, lose_escape=99)
+    with pytest.raises(fastmode.ConsoleError, match="still open after 3 Escapes"):
+        fastmode.console_command(game, "/c game.speed=8", sleep=quiet, log=quiet)
+    assert issubclass(fastmode.ConsoleError, FastModeError)
+
+
+def test_close_console_leaves_a_closed_console_alone():
+    game = ScreenConsole()
+    fastmode.close_console(game, sleep=quiet, log=quiet)
+    assert game.calls == []
+
+
+def test_switch_speed_survives_a_lost_return_with_one_command():
+    game = ScreenConsole(speed=8, lose_return=1)
+    ups, sent = fastmode.switch_speed(game, Tick(), 1, measure=game.measure, sleep=quiet, log=quiet)
+    assert (ups, sent) == (60.0, 1) and game.speed == 1 and not game.open
+
+
+def test_switch_speed_sends_again_after_a_console_that_did_not_open():
+    game = ScreenConsole(speed=8, lose_open=3)
+    ups, sent = fastmode.switch_speed(game, Tick(), 1, measure=game.measure, sleep=quiet, log=quiet)
+    assert (ups, sent) == (60.0, 2) and game.world_keys == []
+
+
+def test_slowed_leaves_the_console_closed_when_the_speed_up_is_lost():
+    # strict=False on the way up: the block has acted, so no raise - but the
+    # run must not go on with the console holding the keyboard.
+    game, fast, said = ScreenConsole(speed=8), FastMode(8), []
+    with fastmode.slowed(
+        fast, game, Tick(), lambda *_: None, log=said.append, measure=game.measure, sleep=quiet
+    ):
+        game.lose_return = 99
+    assert game.speed == 1 and not game.open and game.world_keys == []
+    assert any("speed 8 not confirmed" in line for line in said)
+
+
+def test_slowed_raises_when_the_console_stays_open_on_the_way_up():
+    game, fast = ScreenConsole(speed=8), FastMode(8)
+    with (
+        pytest.raises(fastmode.ConsoleError),
+        fastmode.slowed(
+            fast, game, Tick(), lambda *_: None, log=quiet, measure=game.measure, sleep=quiet
+        ),
+    ):
+        game.lose_return = game.lose_escape = 99
+
+
+# the console line's icon as the screen showed it (live spike on run-20270101-103430's
+# autosave): six frame points then the icon's middle, closed and open
+CLOSED_PX = [(62, 52, 24), (72, 52, 26), (104, 73, 32), (74, 60, 33), (90, 72, 30), (79, 63, 29)]
+OPEN_PX = [(226, 226, 226)] * 6
+
+
+def test_the_console_line_is_read_from_its_icon():
+    from live import driver
+
+    assert driver.console_line_open([*OPEN_PX, (53, 48, 30)]) is True
+    assert driver.console_line_open([*CLOSED_PX, (77, 64, 27)]) is False
+    # a bright, flat patch of world is not the icon: its middle is bright too
+    assert driver.console_line_open([(230, 230, 230)] * 7) is False
+    # one frame point under a fading chat line still reads open
+    assert driver.console_line_open([(120, 110, 90), *OPEN_PX[1:], (53, 48, 30)]) is True
+    assert driver.console_line_open([(120, 110, 90)] * 2 + OPEN_PX[2:] + [(53, 48, 30)]) is False
+
+
+def test_the_session_probes_the_icon_points(tmp_path):
+    from live import driver
+
+    session = driver.GameSession.__new__(driver.GameSession)
+    asked = []
+
+    def pixels(coords, shot=None):
+        asked.append(list(coords))
+        return [*OPEN_PX, (53, 48, 30)]
+
+    session.pixels = pixels
+    session.fbdir = None
+    assert session.console_open() is True
+    assert asked == [[*driver.CONSOLE_ICON, driver.CONSOLE_ICON_MIDDLE]]
+
+
+def test_the_session_reads_the_icon_from_the_screen_file_when_it_has_one(tmp_path):
+    from live import driver
+    from tests.test_fastinput import xwd_bytes
+
+    width, height = 840, 606
+    px = bytearray(width * height * 4)
+    for x, y in driver.CONSOLE_ICON:
+        px[(y * width + x) * 4 : (y * width + x) * 4 + 4] = bytes((226, 226, 226, 0))
+    x, y = driver.CONSOLE_ICON_MIDDLE
+    px[(y * width + x) * 4 : (y * width + x) * 4 + 4] = bytes((30, 48, 53, 0))  # B, G, R, X
+    (tmp_path / "Xvfb_screen0").write_bytes(xwd_bytes(width=width, height=height, pixels=bytes(px)))
+    session = driver.GameSession(tmp_path / "work", fbdir=tmp_path)
+    session.pixels = lambda coords, shot=None: pytest.fail("took a screenshot")
+    assert session.screen_pixels([driver.CONSOLE_ICON_MIDDLE]) == [(53, 48, 30)]
+    assert session.console_open() is True
+    assert session._screen_file() is session._fb[1]  # the mapping is kept
+    # Xvfb restarted: a new file is mapped, the old mapping closed
+    blank = xwd_bytes(width=width, height=height, pixels=bytes(width * height * 4))
+    (tmp_path / "new").write_bytes(blank)
+    (tmp_path / "new").replace(tmp_path / "Xvfb_screen0")
+    assert session.console_open() is False
+
+
+def test_the_session_falls_back_to_a_screenshot_without_a_screen_file(tmp_path):
+    from live import driver
+
+    session = driver.GameSession(tmp_path / "work", fbdir=tmp_path / "none")
+    session.pixels = lambda coords, shot=None: [(1, 2, 3)] * len(coords)
+    assert session.screen_pixels([(0, 0)]) == [(1, 2, 3)]
+    bare = driver.GameSession(tmp_path / "work")
+    bare.pixels = session.pixels
+    assert bare.screen_pixels([(0, 0), (1, 1)]) == [(1, 2, 3)] * 2
+
+
+# -- Return waits for a running game (run-20270101-190121, m5-0779) -------------------
+
+
+class SavingGame(ScreenConsole):
+    """A game whose autosave blocks the simulation for `blocked` looks at the tick.
+
+    Keys typed into the console while it is blocked are kept for the next
+    update; if the console is closed by then, that update reads them as
+    controls - M opens the map, E the character screen (what the live game did).
+    """
+
+    def __init__(self, blocked=0, **kw):
+        super().__init__(**kw)
+        self.blocked = blocked
+        self.tick_value = 5000
+        self.kept = ""  # typed while blocked, not yet seen by an update
+        self.controls = []  # keys an update took as controls
+
+    def read(self):  # the tick sensor
+        if self.blocked:
+            self.blocked -= 1
+            return self.tick_value
+        if self.kept:
+            if not self.open:
+                self.controls += [c for c in self.kept if c in "me"]
+            self.kept = ""
+        self.tick_value += 6
+        return self.tick_value
+
+    def type_text(self, text):
+        super().type_text(text)
+        if self.blocked:
+            self.kept += text
+
+
+def test_return_waits_out_an_autosave_so_the_typed_keys_never_reach_the_controls():
+    game = SavingGame(blocked=40, speed=1)
+    assert fastmode.console_command(game, "/c game.speed=8", sleep=quiet, log=quiet, tick=game)
+    assert game.ran == ["/c game.speed=8"] and game.controls == [] and game.blocked == 0
+
+
+def test_without_the_wait_the_same_keys_open_the_map():
+    """The fake's rules are the live game's: this is the failure the wait removes."""
+    game = SavingGame(blocked=40, speed=1)
+    assert fastmode.console_command(game, "/c game.speed=8", sleep=quiet, log=quiet)  # no tick
+    game.blocked = 0
+    game.read()
+    assert game.controls == ["m", "e", "e", "e"]
+
+
+def test_game_runs_wants_the_tick_seen_advancing_twice_a_moment_apart():
+    slept = []
+    assert fastmode.game_runs(Tick(), sleep=slept.append) is True
+    assert slept == [fastmode.TICK_POLL_S] * 3  # moved at 0.05, still moving at 0.15
+
+    class Frozen:
+        def read(self):
+            return 7
+
+    slept.clear()
+    assert fastmode.game_runs(Frozen(), sleep=slept.append, timeout=1.0) is False
+    assert len(slept) == 20
+
+    class Gone:
+        def __init__(self, after):
+            self.after = after
+
+        def read(self):
+            self.after -= 1
+            if self.after < 0:
+                raise OSError("no tick sensor yet")
+            return self.after
+
+    assert fastmode.game_runs(Gone(0), sleep=quiet) is None
+    assert fastmode.game_runs(Gone(1), sleep=quiet) is None
+    assert fastmode.game_runs(object(), sleep=quiet) is None  # not a tick sensor at all
+
+
+def test_a_tick_that_never_moves_does_not_hold_the_command_back_for_ever():
+    class Frozen(ScreenConsole):
+        def read(self):
+            return 7
+
+    game, said = Frozen(speed=1), []
+    assert fastmode.console_command(
+        game, "/c game.speed=8", sleep=quiet, log=said.append, tick=game
+    )
+    assert game.ran == ["/c game.speed=8"]
+    assert any("the tick stood still for 30 s" in line for line in said)
+
+
+def test_the_map_is_read_from_its_frame(tmp_path):
+    from live import driver
+    from tests.test_fastinput import xwd_bytes
+
+    grey, terrain = (49, 48, 49), (94, 74, 23)
+    assert driver.remote_view_open([grey] * 6) is True
+    assert driver.remote_view_open([grey] * 5 + [terrain]) is True  # one point under a tooltip
+    assert driver.remote_view_open([grey] * 4 + [terrain] * 2) is False
+    assert driver.remote_view_open([terrain] * 6) is False
+
+    bare = driver.GameSession(tmp_path / "work")
+    bare.pixels = lambda coords, shot=None: pytest.fail("took a screenshot")
+    assert bare.remote_view() is None  # no screen file: cannot tell at that price
+
+    width, height = 1280, 720
+    px = bytearray(width * height * 4)
+    for x, y in driver.REMOTE_VIEW_FRAME:
+        px[(y * width + x) * 4 : (y * width + x) * 4 + 4] = bytes((49, 48, 49, 0))
+    (tmp_path / "Xvfb_screen0").write_bytes(xwd_bytes(width=width, height=height, pixels=bytes(px)))
+    session = driver.GameSession(tmp_path / "work", fbdir=tmp_path)
+    assert session.remote_view() is True
+    blank = xwd_bytes(width=width, height=height, pixels=bytes(width * height * 4))
+    (tmp_path / "new").write_bytes(blank)
+    (tmp_path / "new").replace(tmp_path / "Xvfb_screen0")
+    assert session.remote_view() is False

@@ -16,8 +16,9 @@ world walks between them at the character's running speed.
 
 from __future__ import annotations
 
+import copy
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 
 from factorio_bot import gamedata
 from live import compiler as co
@@ -48,6 +49,10 @@ class SitePlan:
     clear_s: dict[str, float] = field(default_factory=dict)
     #: Tiles that must stay reserved so a second compiler plans the same way.
     reserved: set[tuple[int, int]] = field(default_factory=set)
+    #: The map the sites were planned on, as it was before planning. Whoever turns macro
+    #: actions into steps must read this map and no other (az/executor.py): the steps name
+    #: the trees and rocks to clear, and those stand somewhere else on every seed.
+    terrain: SimMap | None = field(default=None, repr=False, compare=False)
 
     def dist(self, a: int, b: int) -> float:
         (ax, ay), (bx, by) = self.anchors[a], self.anchors[b]
@@ -70,9 +75,39 @@ def _clear_seconds(comp: co.Compiler, blocks: list[tuple[int, int, int, int]]) -
     return total
 
 
+def copy_map(terrain: SimMap) -> SimMap:
+    """A map of its own for one reader: compilers and simulators use theirs up (a mined tree
+    leaves the map, mined ore leaves its tile)."""
+    return SimMap(**{f.name: copy.copy(getattr(terrain, f.name)) for f in fields(terrain)})
+
+
+def plan_mismatch(plan: SitePlan, terrain: SimMap) -> str | None:
+    """Why `plan` cannot have been made for `terrain` (None when it fits).
+
+    A plan played on another seed's map fails late and far from the cause (a drill put on
+    grass, a chop at a tree that is not there), so the game's own map is asked first: every
+    planned drill and every hand-mining tile must lie on its ore.
+    """
+    drill = gamedata.load().entity_size("burner-mining-drill")
+    for resource, pairs in (("iron-ore", plan.iron_pairs), ("copper-ore", plan.copper_pairs)):
+        for d, _f in pairs:
+            under = {
+                terrain.resources.get((d[0] + i, d[1] + j))
+                for i in range(drill[0])
+                for j in range(drill[1])
+            }
+            if resource not in under:
+                return f"the {resource} drill planned at {d} has no {resource} under it"
+    for resource, tile in plan.mine_tile.items():
+        if terrain.resources.get(tile) != resource:
+            return f"the {resource} to hand-mine at {tile} is not there"
+    return None
+
+
 def plan_sites(terrain: SimMap, config: co.Config | None = None) -> SitePlan:
     """Plan every site on a throwaway compiler (its emitted steps are discarded)."""
     gd = gamedata.load()
+    pristine = copy_map(terrain)  # planning the shore site already chops trees off `terrain`
     comp = co.Compiler(terrain=terrain, gd=gd, config=config or co.Config())
     drill = "burner-mining-drill"
     dw, dh = gd.entity_size(drill)
@@ -148,6 +183,7 @@ def plan_sites(terrain: SimMap, config: co.Config | None = None) -> SitePlan:
         lab_tiles=lab_tiles,
         clear_s=clear,
         reserved=set(comp.sites.reserved),
+        terrain=pristine,
     )
 
 

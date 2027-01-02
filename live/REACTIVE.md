@@ -125,7 +125,7 @@ F. **TEST/TOOLS/RECORDERS**: `tools/netcap_session`, `tools/netbot_spike`, `reco
 | **A (Frame)** | `live/actions.py` `DWELL`, `AFTER_CLICK`, `STEP_SETTLE`, `DROP_*`, `CRAFT_CLICK_GAP` | **untouched** | Out of scope (uses `self.sleep` / `GameClock.sleep`; needs `live/frames.py` in Phase 3). |
 | **A (Frame)** | `live/tickmover.py` 3 sites | **untouched** | Out of scope (Phase 3). |
 | **B (UI)** | `live/driver.py` `wait_gui`, `close_guis`, `ensure_ingame` | **instrumented-only** | `driver.wait_gui.poll`, `driver.close_guis.settle`, `driver.ensure_ingame.poll`: awaits `Ui` facade / live verification (Phase 4). |
-| **B (UI)** | `live/fastmode.py` `console_command()` (0.4 / 0.2 / settle) | **instrumented-only** | `fastmode.console.open`, `fastmode.console.type`, `fastmode.console.settle`: no console-open memory sensor yet; needs live verification (Phase 4). |
+| **B (UI)** | `live/fastmode.py` `console_command()` (0.4 / 0.2 / settle) | **instrumented-only** | `fastmode.console.open`, `fastmode.console.type`, `fastmode.console.settle`, `fastmode.console.poll`: the console has no memory sensor; it is read from the screen (`GameSession.console_open`) before typing and after Return. |
 | **B (UI)** | `live/gui.py` `MemoryGui` polls & `selftest` 1.0 s | **instrumented-only** | `gui.wait.poll`, `gui.stall.poll`, `gui.escape.settle`, `gui.selftest.close`: already reactive memory polls; instrumented only. |
 | **B (UI)** | `live/actions.py` crafting/GUI settle blocks | **untouched** | Out of scope (Phase 4 `Ui` facade). |
 | **C (World)** | `live/actions.py` `POLL`, `live/engine.py` `_wait_for`, `live/checkpoint.py` | **untouched** | Out of scope (Phase 5). |
