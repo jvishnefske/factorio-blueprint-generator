@@ -44,6 +44,7 @@ def test_fastmode_and_gui_and_driver_record_stable_site_names(monkeypatch):
         t[0] += s
 
     fastmode.measure_ups(FakeTick(), seconds=2.0, wall=lambda: t[0], sleep=fake_sleep)
+    fastmode.measure_pace(FakeTick(), wall=lambda: t[0], sleep=fake_sleep)
     fastmode.console_command(FakeSession(), "/c game.speed=2", sleep=fake_sleep)
 
     # gui
@@ -91,6 +92,7 @@ def test_fastmode_and_gui_and_driver_record_stable_site_names(monkeypatch):
     summary = WAIT_LOG.summary()
     for site in (
         "fastmode.measure_ups",
+        "fastmode.pace",
         "fastmode.console.open",
         "fastmode.console.type",
         "fastmode.console.settle",

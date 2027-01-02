@@ -14,7 +14,28 @@ What fast mode does and does not change:
   proceed." **That disables achievements for this game.** The save is a fresh one in the run
   directory, and `~/.factorio` is not touched. The report says `fast: N`, `pristine: false` and
   `fast_mode` (commands sent, UPS before and after, slow-downs).
-- The speed is verified on the measured tick rate, never assumed (`live/fastmode.py`).
+- The speed is verified on game ticks per wall second, never assumed (`fastmode.measure_pace`),
+  and against what a speed-1 game can do, not against 60·N: more ticks than speed 1 can make is
+  "fast", two half seconds in a row at 60 is "normal", and anything else is the host
+  ("unclear"), which is never read as "the command did not run". See [Pace](#pace-telling-a-starved-fast-game-from-speed-1).
+- The console is *seen* open before the command is typed and *seen* closed after the Return
+  (`GameSession.console_open`: the white icon at the end of the input line, read from Xvfb's
+  screen file; memory shows the world view either way). The console key toggles, so a line a lost
+  Return left open is closed with Escape first: without that the key closed it and the command
+  went to the world as key presses (live A/B on run-20270101-103430's autosave: the old code
+  needed two commands and the character walked 0.74 tiles; the new one sends one and it stays
+  put). A lost Return is pressed again; a line that never opens or never takes Return gets no
+  text or an Escape and the command counts as not sent; a line that cannot be closed raises
+  `ConsoleError`.
+- Return waits until the tick is seen running after the text was typed (`fastmode.game_runs`).
+  While an autosave blocks the game the line still takes text and Return, but the key presses are
+  kept for the next update, and if the line is closed by then that update reads them as controls:
+  "game.speed" opened the map (M) and the ghost-cursor picker (E), the walk keys panned the map and
+  run-20270101-190121 stood still from m5-0779 on (run.mp4 at 1:48:35). Forced live (text and
+  Return inside an autosave, 8 tries each): main opened the map 8 of 8 times, this code 0 of 8.
+- The map ("Remote view") is not the world view: memory shows no GUI and the tick runs on, so
+  `MemoryGui.state()` asks the screen (`GameSession.remote_view`, the full-screen frame) and says
+  `remote`; `close_all` Escapes out of it (two Escapes with the picker up, measured).
 - Input stays XTEST only. Memory reads stay read-only. Xvfb stays private.
 - The log audit (`assert_pristine`) **cannot see console commands typed into a GUI game.**
   run-20261212-202530 typed 80 of them and the audit was clean, because a GUI game logs no `/c`.
@@ -172,8 +193,8 @@ included.
 
 The last two runs shared the host with a default-speed M3 run (run-20261212-204425) and with
 another user's `mksquashfs` that took ~14 of the 20 cores (load average 25-40). The game then
-measured 121-162 UPS right after a `game.speed=10` command. `fastmode.at_speed` now asks only
-which side of 1.5x the game is on (inside a run it is at 1 or at N). Restoring N after the drop
+measured 121-162 UPS right after a `game.speed=10` command. `fastmode.at_speed` then asked only
+which side of 1.5x the game is on (since replaced by the pace check below). Restoring N after the drop
 presses logs and goes on rather than raising. Under that load run-20261212-205503 averaged
 529 UPS (`achieved_ups`) and still made M3 with 0 recoveries.
 
@@ -192,6 +213,85 @@ overhead, not by N. Where the time went in run-20261212-202530:
 - 2 in-step retries of a `take` (attempt 1 read `delta +0`, attempt 2 passed). These are engine
   retries, not supervisor recoveries; the report counts 0 recoveries. run-20261212-205503 had one
   such take, m3-0116, which passed on attempt 3 after the re-approach.
+
+## Pace: telling a starved fast game from speed 1
+
+A fixed UPS bar cannot do it. run-20270101-190121 read 59 and 82 UPS right after
+`game.speed=10`, and a boot on a loaded host raised "game speed 10 not reached" on a save that
+was at speed 10. Measured on 2027-01-01 (host load 150-250 on 20 threads from other jobs; one GUI
+game on a copy of that run's speed-10 autosave, starved further by pinning it to 1-4 CPUs shared
+with busy loops; tick read every 2 ms for 10-20 s per row; `tools/pace_probe.py record`, then
+`replay` for the windows and verdicts):
+
+| game.speed | CPUs for the game, busy loops per CPU | UPS over the row | 0.5 s windows | 1 s windows | 2 s windows |
+|---|---|---|---|---|---|
+| 10 | 20, 0 (host load only) | 147-302 | 82-497 | 98-457 | 116-428 |
+| 10 | 1-4, 0-3 | 163-234 | 52-541 | 68-405 | 89-294 |
+| 10 | 1, 8 | 108-109 | 68-163 | 100-132 | 100-123 |
+| 10 | 1, 16 | 55 | 0-101 | 37-81 | 45-75 |
+| 10 | 1, 32-64 (and 2, 40) | 18-33 | 0-101 | 0-50 | 0-50 |
+| 1 | 20, 0 (host load only) | 60 | 50-72 | 56-65 | 59-62 |
+| 1 | 1-4, 0-8 | 59-60 | 32-102 | 47-77 | 52-66 |
+| 1 | 1, 16-64 (and 2, 40) | 57-62 | 0-165 | 4-104 | 35-75 |
+
+What that says:
+
+- **A speed-1 game holds 60 on average whatever the load** (57-62 over 20 s in every row): when
+  the host holds it up, it catches up. Over a short window it therefore reads far above 60 (165
+  over 0.5 s, 104 over 1 s): the old bar of 90 UPS over 0.5-1 s took it for a fast game in up to
+  39% of looks, and a slow-down was then "not confirmed".
+- The catch-up is bounded: from any moment on, the count was never more than **60 ticks** ahead
+  of 63·t (`ticks_ahead_of_speed_1` in the replay; 9-25 ticks in the rows with 8 busy loops or fewer).
+- **A starved speed-10 game has no floor.** Down to one CPU shared with 8 busy loops it still
+  made over 100 UPS; beyond that it fell *below* a speed-1 game beside it (18-55 UPS).
+- So below about 63 UPS the rate does not say which speed the game has, and no window fixes
+  that. What can be known is one-sided.
+
+`fastmode.measure_pace` reads the tick every 0.1 s and answers as soon as it can
+(`fastmode.judge_pace`):
+
+| verdict | when | means |
+|---|---|---|
+| `fast` | more than 63·t + 90 ticks after t seconds | above speed 1, proven. 0.1-0.2 s at 600 UPS, 0.7 s at 200, 2 s at 108, 4.7 s at 82 |
+| `normal` | two 0.5 s spans in a row within 10% of 60 UPS, at least 1 s seen | a speed-1 game on a host that keeps up |
+| `unclear` | neither after 5 s (3 s inside a run), at 10 UPS or more | the host is the limit; the rate says nothing about the speed |
+| `stalled` | under 10 UPS to the end | autosave, dialog, or a wrong tick counter (one the boot scan locked read 1-6 UPS) |
+
+What the callers do with it:
+
+- **Boot** (`set_game_speed`): `fast` before any command means the save already has the speed.
+  Otherwise the command is sent up to three times; `fast` ends it. If the last look is
+  `unclear` and the console was seen taking at least two commands (the first `/c` of a game only
+  asks for confirmation), the boot goes on and the report's `boots[].pace` says `unclear`.
+  `normal` or `stalled` after three commands, or a console that never took them, is still
+  `FastModeError`.
+- **Speeding up again inside a run** (`switch_speed` to N): `fast`, or `unclear` once the console
+  took the command (sending it again proves nothing).
+- **Slowing down** (`switch_speed` to 1): `normal`, or, once the console took the command,
+  anything that moves no faster than 63·t after 1 s; a count inside the burst allowance is
+  watched for the full 3 s, because a starved fast game is in there too.
+
+Replayed over the recorded traces (a look started every 0.1 s, 2336 looks): every speed-10 row
+of 108 UPS or more is `fast` in 100% of looks and no speed-1 row is ever `fast`; after a
+slow-down no speed-10 row of 108 UPS or more passes as slowed (the old check passed up to 21%).
+In the rows starved below 60 UPS speed 10 is `unclear` (7% of the looks at the 55 UPS row are
+`normal`: that one is wrong, and costs one more command) and speed 1 is `normal` or `unclear`.
+
+Live A/B on the same autosave (`tools/pace_probe.py probe`, one boot per tree, game pinned to
+one CPU shared with 16 or 32 busy loops; the host load was 54 for the "before" boot and 194 for
+the other, so the rows are not like for like: the new code had the harder host):
+
+| scenario | before (`cb2c7b3`) | this change |
+|---|---|---|
+| boot of the speed-10 save, 16 busy loops | `FastModeError` (70 -> 63 UPS) | `fast` after 1 command, 82 UPS |
+| boot of the speed-10 save, 32 busy loops | `FastModeError` (25 -> 53 UPS) | goes on `unclear` at 50 UPS after 3 commands |
+| speed 1 to 10 on the starved game | passed at 94 UPS after 2 commands; `FastModeError` (53 -> 75 UPS) in a boot that shared its CPU with a second game | `fast` after 1 command, 85 UPS |
+| the same game with the load taken off | 570-577 UPS: the speed was 10 throughout | 553-577 UPS |
+| a speed-1 game, not starved / starved | not reached (59-60 / 56-65 UPS) | `normal` in 1.0 s / `normal` or `unclear`, never `fast` |
+
+Not covered: a fast game starved below 63 UPS is accepted as slowed after 1 s (as before), so a
+drop press there can still hand over 2 items; and the tick scan locking a wrong counter at
+boot is only caught here when that counter runs under 10 UPS.
 
 ## Parked, untouched
 
