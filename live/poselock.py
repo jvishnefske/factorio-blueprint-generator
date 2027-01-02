@@ -29,6 +29,7 @@ import os
 import struct
 import sys
 import time
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -44,6 +45,7 @@ from live.memscan import (  # noqa: E402
     snapshot_all,
     stopped,
 )
+from live.procmem import scan_mem  # noqa: E402
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from live.fastinput import XInput
@@ -200,20 +202,18 @@ def find(
     walk_ticks: int = 30,
 ) -> PoseSensor:
     """Differential int32 scan + tick-exact refinement (no prior knowledge)."""
-    mem_fd = os.open(f"/proc/{session.pid}/mem", os.O_RDONLY)
-    try:
-        return _find_on(
-            mem_fd,
+    return scan_mem(
+        session.pid,
+        partial(
+            _find_on,
             session=session,
             xi=xi,
             tick=tick,
             region_max=region_max,
             verbose=verbose,
             walk_ticks=walk_ticks,
-        )
-    except BaseException:
-        os.close(mem_fd)  # the result owns the descriptor once this returns
-        raise
+        ),
+    )
 
 
 def _find_on(
@@ -261,10 +261,10 @@ def find_by_value(
 ) -> PoseSensor:
     """Value-prior scan: keep int32 (x,y) pairs inside the expected box, then
     tick-exact refinement. Fast path when the oracle knows the position."""
-    mem_fd = os.open(f"/proc/{session.pid}/mem", os.O_RDONLY)
-    try:
-        return _find_by_value_on(
-            mem_fd,
+    return scan_mem(
+        session.pid,
+        partial(
+            _find_by_value_on,
             session=session,
             xi=xi,
             tick=tick,
@@ -272,10 +272,8 @@ def find_by_value(
             tol_tiles=tol_tiles,
             region_max=region_max,
             verbose=verbose,
-        )
-    except BaseException:
-        os.close(mem_fd)  # the result owns the descriptor once this returns
-        raise
+        ),
+    )
 
 
 def _find_by_value_on(

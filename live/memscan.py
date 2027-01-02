@@ -24,10 +24,13 @@ import struct
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
+
+from live.procmem import scan_mem
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from live.driver import GameSession
@@ -362,10 +365,10 @@ class PoseSensor:
         sits right after x by walking south; finally live-verify (no SIGSTOP)
         that the winner tracks a commanded walk.
         """
-        mem_fd = os.open(f"/proc/{session.pid}/mem", os.O_RDONLY)
-        try:
-            return cls._find_on(
-                mem_fd,
+        return scan_mem(
+            session.pid,
+            partial(
+                cls._find_on,
                 session=session,
                 max_passes=max_passes,
                 hold=hold,
@@ -375,10 +378,8 @@ class PoseSensor:
                 verbose=verbose,
                 expect=expect,
                 expect_tol=expect_tol,
-            )
-        except BaseException:
-            os.close(mem_fd)  # the result owns the descriptor once this returns
-            raise
+            ),
+        )
 
     @classmethod
     def _find_on(
@@ -713,10 +714,10 @@ class CountSensor:
         `converge_at` candidates remain; the winner is the first candidate
         holding a plausible small total (< 10000), preferring int32 over int16.
         """
-        mem_fd = os.open(f"/proc/{session.pid}/mem", os.O_RDONLY)
-        try:
-            return cls._find_on(
-                mem_fd,
+        return scan_mem(
+            session.pid,
+            partial(
+                cls._find_on,
                 session=session,
                 sensor=sensor,
                 mine_burst=mine_burst,
@@ -728,10 +729,8 @@ class CountSensor:
                 region_max=region_max,
                 verbose=verbose,
                 expect_range=expect_range,
-            )
-        except BaseException:
-            os.close(mem_fd)  # the result owns the descriptor once this returns
-            raise
+            ),
+        )
 
     @classmethod
     def _find_on(

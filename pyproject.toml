@@ -87,6 +87,15 @@ source = [
     "live.video",
     "live.stream",
     "live.xdisplay",
+    # Memory-reading modules whose construction and descriptor handling have tests against
+    # our own process and fakes (the scans themselves need a game; -m game runs those).
+    "live.procmem",
+    "live.state",
+    "live.walkmem",
+    "live.poselock",
+    "live.ticksensor",
+    "live.videoserve",
+    "live.xclip",
     "live.gameclock",
     "live.awaiting",
     "live.fastmode",
@@ -158,6 +167,7 @@ source = [
     "live.scale.analysis",
     "live.scale.rows",
     "live.scale.modes",
+    "live.scale.bot",
     "live.scale.ramp",
     "live.scale.fakebot",
     "live.scale.botlogic",

@@ -3,11 +3,16 @@ it themselves when the scan fails (no live game needed: the scan itself is repla
 
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
 
 import pytest
 
-from live import memscan, poselock, ticksensor
+from live import memscan, poselock, ticksensor, walkmem
+from live.elfsym import load_base, min_load_vaddr
+from live.procmem import scan_mem
+from live.state import State
 
 
 class Session:
@@ -69,3 +74,111 @@ def test_a_found_sensor_keeps_the_descriptor(monkeypatch, opened, case):
     result = call()
     assert result == ("sensor", opened[0]) and _is_open(opened[0])
     os.close(opened[0])
+
+
+# -- attach() of WalkMap and State on our own process: real /proc/self/mem descriptors ----------
+
+
+@pytest.fixture
+def real_opened(monkeypatch):
+    """Every descriptor os.open hands out while the test runs (the real call, recorded)."""
+    real_open = os.open
+    fds: list[int] = []
+
+    def recording_open(path, flags, *rest):
+        fds.append(real_open(path, flags, *rest))
+        return fds[-1]
+
+    monkeypatch.setattr(os, "open", recording_open)
+    yield fds
+    for fd in fds:
+        if _is_open(fd):
+            os.close(fd)
+
+
+def _own_exe_and_base() -> tuple[str, int, int]:
+    exe = str(Path(f"/proc/{os.getpid()}/exe").resolve())
+    min_vaddr = min_load_vaddr(exe)
+    base = load_base(Path("/proc/self/maps").read_text(), exe, min_vaddr)
+    assert base is not None
+    return exe, min_vaddr, base
+
+
+def test_a_walkmap_whose_masks_cannot_be_read_closes_its_descriptor(tmp_path, real_opened):
+    exe, min_vaddr, base = _own_exe_and_base()
+    cache = tmp_path / "walkmem-offsets.json"
+    # The tile masks "live" at address 0 of our own process, which is never mapped: pread fails.
+    cache.write_text(
+        json.dumps(
+            {
+                "exe": exe,
+                "min_vaddr": min_vaddr,
+                "tile_masks": [-base, 8],
+                "layer_index": None,
+                "tileproto_index": None,
+            }
+        )
+    )
+    with pytest.raises(OSError):
+        walkmem.WalkMap.attach(os.getpid(), surface=0, offsets_cache=cache)
+    assert len(real_opened) == 1 and not _is_open(real_opened[0])
+
+
+class FakeWalkMap:
+    closed = False
+
+    def close(self):
+        self.closed = True
+
+
+def _state_offsets_cache(tmp_path) -> Path:
+    exe, min_vaddr, _ = _own_exe_and_base()
+    cache = tmp_path / "state-offsets.json"
+    cache.write_text(json.dumps({"exe": exe, "min_vaddr": min_vaddr, "vtables": []}))
+    return cache
+
+
+def test_an_attached_state_owns_its_descriptor(tmp_path, monkeypatch, real_opened):
+    monkeypatch.setattr(State, "_harvest_controller", lambda self, session, log: 0x1234)
+    monkeypatch.setattr(State, "read_inventory", lambda self: {})
+    wm = FakeWalkMap()
+    st = State.attach(Session(), wm=wm, offsets_cache=_state_offsets_cache(tmp_path))
+    assert st.controller == 0x1234 and st.wm is wm
+    assert real_opened == [st.mem_fd] and _is_open(st.mem_fd)
+    st.close()
+    assert not _is_open(real_opened[0])
+    assert not wm.closed  # a WalkMap the caller passed in stays the caller's
+
+
+def test_a_state_that_cannot_be_built_closes_its_descriptor(tmp_path, monkeypatch, real_opened):
+    def no_vm_reader(pid):
+        raise OSError("process_vm_readv unavailable")
+
+    monkeypatch.setattr(walkmem, "_ProcessVmReader", no_vm_reader)
+    with pytest.raises(OSError, match="process_vm_readv"):
+        State.attach(Session(), wm=FakeWalkMap(), offsets_cache=_state_offsets_cache(tmp_path))
+    assert len(real_opened) == 1 and not _is_open(real_opened[0])
+
+
+# -- live.procmem.scan_mem itself ---------------------------------------------------------------
+
+
+def test_scan_mem_hands_the_descriptor_to_what_the_scan_returns(real_opened):
+    seen: list[int] = []
+
+    def scan(mem_fd: int) -> str:
+        seen.append(mem_fd)
+        return "sensor"
+
+    assert scan_mem(os.getpid(), scan) == "sensor"
+    assert seen == real_opened and _is_open(seen[0])
+
+
+@pytest.mark.parametrize("error", [RuntimeError("scan failed"), KeyboardInterrupt()])
+def test_scan_mem_closes_the_descriptor_when_the_scan_raises(real_opened, error):
+    def scan(mem_fd: int) -> None:
+        raise error
+
+    with pytest.raises(type(error)):
+        scan_mem(os.getpid(), scan)
+    assert len(real_opened) == 1 and not _is_open(real_opened[0])

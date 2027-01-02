@@ -1035,3 +1035,24 @@ def test_host_must_be_loopback_or_private():
     ):
         with pytest.raises(argparse.ArgumentTypeError):
             L.local_address(bad)
+
+
+def test_headless_worker_ends_quietly_when_the_tree_loop_stops(botmod, monkeypatch):
+    def stopped(*args, **kwargs):
+        raise L.Stopped
+
+    monkeypatch.setattr(L, "tree_loop", stopped)
+    state: dict = {}
+    botmod.headless_worker(FakeClient(), FakeMem(1), L.Shutdown(), state)
+    assert "worker_died" not in state
+
+
+def test_headless_worker_records_why_it_died(botmod, monkeypatch, capsys):
+    def broken(*args, **kwargs):
+        raise ValueError("no trees left")
+
+    monkeypatch.setattr(L, "tree_loop", broken)
+    state: dict = {}
+    botmod.headless_worker(FakeClient(), FakeMem(1), L.Shutdown(), state)
+    assert state["worker_died"] == "ValueError: no trees left"
+    assert "[bot] worker died: ValueError: no trees left" in capsys.readouterr().err

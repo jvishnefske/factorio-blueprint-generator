@@ -260,6 +260,28 @@ def test_host_load_shape():
     assert "loadavg" in h
 
 
+def test_host_load_without_proc_files_leaves_load_and_memory_unset(monkeypatch):
+    """No loadavg or /proc/meminfo (a sandbox, another OS): the shape stays, values go empty."""
+
+    def no_loadavg():
+        raise OSError("getloadavg unavailable")
+
+    def no_proc_file(self, *args, **kwargs):
+        raise OSError(f"{self} unreadable")
+
+    monkeypatch.setattr(record.os, "getloadavg", no_loadavg)
+    monkeypatch.setattr(record.Path, "read_text", no_proc_file)
+    h = record.host_load(1)
+    assert h["loadavg"] == []
+    assert h["mem_available_gb"] is None
+    assert h["concurrent_factorio"] == 1
+
+
+def test_readers_without_an_entity_reader_see_nothing_around():
+    readers = record.Readers(tick=lambda: 0, position=lambda: None, inventory=dict)
+    assert readers.entities(1.0, 2.0, 48.0) == []
+
+
 def test_plain_converts_everything():
     assert record._plain((1, b"\xff", {"a": {1, 2}}, None, 2.5)) == [
         1,

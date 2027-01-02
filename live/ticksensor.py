@@ -29,6 +29,7 @@ import struct
 import sys
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -44,6 +45,7 @@ from live.memscan import (  # noqa: E402
     snapshot_all,
     stopped,
 )
+from live.procmem import scan_mem  # noqa: E402
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from live.driver import GameSession
@@ -252,10 +254,10 @@ class TickSensor:
         must be showing when called. `speed` is the game speed (fast mode,
         live/fastmode.py): the scan accepts up to that many times the rate.
         """
-        mem_fd = os.open(f"/proc/{session.pid}/mem", os.O_RDONLY)
-        try:
-            return cls._find_on(
-                mem_fd,
+        return scan_mem(
+            session.pid,
+            partial(
+                cls._find_on,
                 session=session,
                 refine_passes=refine_passes,
                 region_max=region_max,
@@ -263,10 +265,8 @@ class TickSensor:
                 pause=pause,
                 unpause=unpause,
                 speed=speed,
-            )
-        except BaseException:
-            os.close(mem_fd)  # the result owns the descriptor once this returns
-            raise
+            ),
+        )
 
     @classmethod
     def _find_on(
