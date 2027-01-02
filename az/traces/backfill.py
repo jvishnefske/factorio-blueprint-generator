@@ -37,6 +37,12 @@ from pathlib import Path
 from az.traces import format as fmt
 from az.traces import gui
 from az.traces.record import MAX_RESOURCE_TILES, slim_delta
+from factorio_bot.safepath import SCRATCH_ROOT, confined
+
+#: The project's cache tree (runs and traces live under it by default).
+CACHE_ROOT = Path.home() / ".cache" / "factorio-bot"
+#: The user's video tree (``~/Videos/factorio-speedrun`` sits directly inside it).
+VIDEOS_ROOT = Path.home() / "Videos"
 
 RECORDER = "az.traces.backfill"
 #: Statuses of a report's step list that were not played by the run itself.
@@ -621,11 +627,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, required=True, help="where the traces go")
     ap.add_argument("--report", type=Path, help="write the per-run report (json) here")
     args = ap.parse_args(argv)
-    report = backfill(args.runs, args.videos, args.archives, args.out)
+    roots = (SCRATCH_ROOT, CACHE_ROOT)
+    runs = [confined(p, *roots) for p in args.runs]
+    videos = [confined(p, *roots, VIDEOS_ROOT) for p in args.videos]
+    archives = [confined(p, *roots) for p in args.archives]
+    out = confined(args.out, *roots)
+    report_path = confined(args.report, *roots) if args.report is not None else None
+    report = backfill(runs, videos, archives, out)
     text = json.dumps(fmt.scrub_obj(report), indent=1, sort_keys=True)
-    if args.report:
-        args.report.parent.mkdir(parents=True, exist_ok=True)
-        args.report.write_text(text + "\n")
+    if report_path is not None:
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(text + "\n")
     for r in report["runs"]:
         what = f"{r['steps']} steps -> {r['dir']}" if r["usable"] else f"unusable: {r['why']}"
         print(f"{r['run']}: {what}")

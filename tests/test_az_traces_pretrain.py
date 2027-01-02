@@ -337,7 +337,8 @@ def test_the_signal_test_takes_the_unregistered_family(tmp_path):
     assert len(table) == 2 * (len(L.FAMILIES) + 1)
 
 
-def test_cli_writes_the_signal_table_and_the_dataset(tmp_path, capsys):
+def test_cli_writes_the_signal_table_and_the_dataset(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)  # CLI paths must lie in the cwd, repo, cache or scratch
     lan, guidir = corpus_dirs(tmp_path)
     sig = tmp_path / "out" / "signal.json"
     args = ["--gui", str(guidir), "--lan", str(lan)]
@@ -368,3 +369,19 @@ def test_cli_writes_the_signal_table_and_the_dataset(tmp_path, capsys):
     assert ds_mod.load(only)["meta"]["train_seeds"] == [5, 6]
     with pytest.raises(SystemExit):
         pretrain.main(["dataset", *args, "--out", str(out)])
+
+
+def test_pretrain_cli_refuses_paths_outside_the_allowed_roots(tmp_path, monkeypatch):
+    from factorio_bot.safepath import UnsafePathError
+
+    monkeypatch.chdir(tmp_path)
+    ok_lan = str(tmp_path / "lan")
+    ok_out = str(tmp_path / "out.json")
+    for argv in (
+        ["signal", "--lan", "/etc", "--out", ok_out],
+        ["signal", "--gui", "/etc", "--lan", ok_lan, "--out", ok_out],
+        ["signal", "--lan", ok_lan, "--out", "/etc/evil.json"],
+        ["dataset", "--lan", ok_lan, "--signal", "/etc/evil.json", "--out", ok_out],
+    ):
+        with pytest.raises(UnsafePathError):
+            pretrain.main(argv)

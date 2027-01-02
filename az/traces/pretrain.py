@@ -42,6 +42,10 @@ from az.traces import features as F
 from az.traces import format as fmt
 from az.traces import labels as L
 from az.traces import macromap, signal
+from factorio_bot.safepath import SCRATCH_ROOT, confined
+
+#: The project's cache tree (runs and traces live under it by default).
+CACHE_ROOT = Path.home() / ".cache" / "factorio-bot"
 
 GOAL_MILESTONE = "M3"
 
@@ -292,21 +296,26 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args(argv)
-    train, held, info = corpus(args.gui, args.lan, args.gui_only)
+    roots = (SCRATCH_ROOT, CACHE_ROOT)
+    gui_dirs = [confined(p, *roots) for p in args.gui]
+    lan_dirs = [confined(p, *roots) for p in args.lan]
+    out = confined(args.out, *roots)
+    sig_path = confined(args.signal, *roots) if args.signal is not None else None
+    train, held, info = corpus(gui_dirs, lan_dirs, args.gui_only)
     print(json.dumps(info, indent=1))
-    args.out.parent.mkdir(parents=True, exist_ok=True)
+    out.parent.mkdir(parents=True, exist_ok=True)
     if args.command == "signal":
         table = signal_table(train, held, seed=args.seed)
         print(signal.format_table(table))
-        args.out.write_text(json.dumps([r.as_dict() for r in table], indent=1))
+        out.write_text(json.dumps([r.as_dict() for r in table], indent=1))
         return 0 if signal.passing(table) else 1
-    if args.signal is None:
+    if sig_path is None:
         ap.error("dataset needs --signal")
-    table = json.loads(args.signal.read_text())
+    table = json.loads(sig_path.read_text())
     passing = [(r["family"], r["extractor"]) for r in table if r["verdict"] == "SIGNAL"]
     ds = build(train, held, passing)
     ds["meta"]["pretrain"].update(info)
-    ds_mod.save(ds, args.out)
+    ds_mod.save(ds, out)
     heads = {k: ds_mod.n_rows(ds, "train", k) for k in ds["meta"]["heads"]}
     print(json.dumps({"heads_train_rows": heads, **ds["meta"]["pretrain"]["mapped_policy_rows"]}))
     return 0

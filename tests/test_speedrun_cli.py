@@ -444,7 +444,10 @@ def _mission():
     )
 
 
-def test_start_trace_records_a_run_and_finish_trace_closes_it_with_the_report(tmp_path):
+def test_start_trace_records_a_run_and_finish_trace_closes_it_with_the_report(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
     from az.traces import format as fmt
     from live.engine import Engine
     from live.mission import WorldView
@@ -488,6 +491,7 @@ def test_start_trace_records_a_run_and_finish_trace_closes_it_with_the_report(tm
 
 
 def test_no_trace_and_a_trace_that_fails_both_leave_the_run_alone(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
     said = []
     off = speedrun.start_trace(
         Args(no_trace=True), tmp_path / "r", _mission(), None, None, 24.0, None, said.append
@@ -514,6 +518,23 @@ def test_no_trace_and_a_trace_that_fails_both_leave_the_run_alone(monkeypatch, t
 
     speedrun.finish_trace(Broken(), tmp_path / "r.json", said.append)
     assert "did not close cleanly" in said[-1]
+
+
+def test_start_trace_refuses_trace_dir_outside_the_allowed_roots(tmp_path, monkeypatch):
+    from factorio_bot.safepath import UnsafePathError
+
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(UnsafePathError):
+        speedrun.start_trace(
+            Args(trace_dir="/etc/evil", through="M1", save=None),
+            tmp_path / "r",
+            _mission(),
+            None,
+            None,
+            24.0,
+            None,
+            lambda m: None,
+        )
 
 
 def test_the_default_trace_root_is_the_cache_tree(monkeypatch, tmp_path):

@@ -6,6 +6,8 @@ import gzip
 import json
 from pathlib import Path
 
+import pytest
+
 from az.traces import backfill, gui, labels
 from az.traces import format as fmt
 
@@ -338,7 +340,8 @@ def test_runs_that_cannot_be_converted_say_why(tmp_path):
     assert backfill.usable(carried)[1].startswith("no step played by this run")
 
 
-def test_backfill_converts_what_it_can_and_reports_the_rest(tmp_path, capsys):
+def test_backfill_converts_what_it_can_and_reports_the_rest(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)  # CLI paths must lie in the cwd, repo, cache or scratch
     make_run(tmp_path)
     make_run(tmp_path, "run-20260102-000000", with_journal=False)
     (tmp_path / "runs" / "run-20260103-000000").mkdir()  # a run directory with nothing in it
@@ -465,3 +468,19 @@ def test_without_the_mission_file_the_run_log_gives_the_parameters(tmp_path):
         "m2-0004-take": "subtitles",
     }
     assert params["m1-0003-place"] == {"entity": "stone-furnace", "x": 2.0, "y": 2.0}
+
+
+def test_backfill_cli_refuses_paths_outside_the_allowed_roots(tmp_path, monkeypatch):
+    from factorio_bot.safepath import UnsafePathError
+
+    monkeypatch.chdir(tmp_path)
+    ok_out = str(tmp_path / "out")
+    for argv in (
+        ["--out", "/etc/evil"],
+        ["--out", ok_out, "--report", "/etc/evil.json"],
+        ["--runs", "/etc", "--out", ok_out],
+        ["--videos", "/etc", "--out", ok_out],
+        ["--archives", "/etc", "--out", ok_out],
+    ):
+        with pytest.raises(UnsafePathError):
+            backfill.main(argv)

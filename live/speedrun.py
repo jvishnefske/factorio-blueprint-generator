@@ -427,10 +427,12 @@ def start_trace(args, workdir: Path, mission, fast, recorder, radius, resumed_fr
     if getattr(args, "no_trace", False):
         say("[speedrun] --no-trace: this run is not recorded as a training trace")
         return None
-    try:
-        from az.traces import gui
+    from az.traces import gui
+    from factorio_bot.safepath import SCRATCH_ROOT, confined
 
-        root = Path(args.trace_dir) if getattr(args, "trace_dir", None) else gui.traces_root()
+    raw_dir = getattr(args, "trace_dir", None)
+    root = confined(raw_dir, CACHE_ROOT, SCRATCH_ROOT) if raw_dir else gui.traces_root()
+    try:
         trace_dir = gui.next_part(root, workdir.name)
         tracer = gui.open_trace(
             trace_dir,
