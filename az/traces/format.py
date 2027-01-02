@@ -89,6 +89,8 @@ class TraceError(ValueError):
 
 def scrub(text: str, home: str | None = None) -> str:
     """Replace this machine's home and scratch paths so no username/path is stored."""
+    if "/" not in text:  # no path in it: most strings of a trace are names (and a recorder
+        return text  # writes hundreds per snapshot, on a thread next to the bot's)
     home = home or os.path.expanduser("~")
     out = text.replace(str(Path(home) / ".hermes" / "cache" / "scratch"), "$SCRATCH")
     out = out.replace(home, "$HOME")

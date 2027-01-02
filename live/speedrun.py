@@ -406,6 +406,69 @@ def start_recorder(args, workdir: Path, say):
         return None
 
 
+def trace_seed(args) -> int | None:
+    """The map seed a trace header records: ``--trace-seed``, else the fresh map's own seed;
+    None (unknown) for a run on a caller's ``--save`` that did not say."""
+    from live.lab import SEED
+
+    given = getattr(args, "trace_seed", None)
+    if given is not None:
+        return int(given)
+    return None if getattr(args, "save", None) else SEED
+
+
+def start_trace(args, workdir: Path, mission, fast, recorder, radius, resumed_from, say):
+    """The run's training-trace recorder (az/traces/gui.py), or None (``--no-trace``, or it
+    could not start).
+
+    On by default, and it can never stop or steer a run: it is an engine observer that is
+    shown the views the engine reads anyway and writes them on its own thread.
+    """
+    if getattr(args, "no_trace", False):
+        say("[speedrun] --no-trace: this run is not recorded as a training trace")
+        return None
+    try:
+        from az.traces import gui
+
+        root = Path(args.trace_dir) if getattr(args, "trace_dir", None) else gui.traces_root()
+        trace_dir = gui.next_part(root, workdir.name)
+        tracer = gui.open_trace(
+            trace_dir,
+            run_id=trace_dir.name,
+            seed=trace_seed(args),
+            speed=float(fast.speed) if fast is not None else 1.0,
+            pristine=fast is None and (resumed_from is None or bool(resumed_from.get("pristine"))),
+            mission=mission,
+            through=args.through,
+            radius=radius,
+            video=(lambda: gui.video_link(recorder)) if recorder is not None else None,
+            resumed_from=resumed_from,
+        )
+        say(f"[speedrun] training trace: {trace_dir}")
+        return tracer
+    except Exception as exc:  # no trace is better than no run
+        say(f"[speedrun] no training trace for this run: {exc!r}")
+        return None
+
+
+def finish_trace(tracer, report_path: Path, say) -> None:
+    """Close the trace with the run's report as its final record; never raises."""
+    if tracer is None:
+        return
+    try:
+        from az.traces import gui
+
+        report = json.loads(report_path.read_text()) if report_path.exists() else {}
+        tracer.close(gui.final_from_report(report))
+        say(
+            f"[speedrun] training trace closed: {tracer.writer.n_steps} steps, "
+            f"{tracer.writer.n_snapshots} snapshots, recorder cost on the bot's thread "
+            f"{tracer.overhead()['bot_thread_s']} s"
+        )
+    except Exception as exc:
+        say(f"[speedrun] the training trace did not close cleanly: {exc!r}")
+
+
 def vision_wanted(args) -> bool:
     """`--vision-check`, or ``FBOT_VISION_CHECK=1`` in the environment."""
     return bool(getattr(args, "vision_check", False)) or os.environ.get("FBOT_VISION_CHECK") == "1"
@@ -647,6 +710,7 @@ def cmd_run(args) -> int:
     checker = vision_checker(args, rig.grab, workdir / "vision", say)
     rig.vision = checker if checker.summary().get("enabled") else None
     outcome = None
+    tracer = None
     plan = {"asked_through": args.through}
     try:
         # A resumed run continues the game it was playing, not the fresh map.
@@ -699,6 +763,9 @@ def cmd_run(args) -> int:
 
         rig.backend.cheap_inserts = args.cheap_inserts == "on"
         rig.backend.half_transfer = args.half_transfer == "on"
+        tracer = start_trace(
+            args, workdir, mission, fast, recorder, rig.backend.radius, resumed_from, say
+        )
         # Waits, their polls and their timeouts are game time (live/gameclock.py).
         engine = Engine(
             rig.backend,
@@ -706,6 +773,7 @@ def cmd_run(args) -> int:
             log=say,
             clock=rig.clock.game,
             sleep=rig.clock.sleep_game,
+            observer=tracer,
         )
 
         def extra() -> dict:
@@ -758,7 +826,11 @@ def cmd_run(args) -> int:
             craftable=make_craftable(gamedata.load()),
             report_path=report_path,
             extra=extra,
-            observer=chain_observers(recorder_observer(recorder), checkpointer.observe),
+            observer=chain_observers(
+                recorder_observer(recorder),
+                checkpointer.observe,
+                tracer.on_supervisor if tracer is not None else None,
+            ),
             log=say,
         )
         outcome = supervisor.run(resume=True)
@@ -786,6 +858,7 @@ def cmd_run(args) -> int:
         if recorder is not None:
             recorder.stop()
             recorder.finish(report_path)
+        finish_trace(tracer, report_path, say)
     say(f"[speedrun] report written to {report_path}")
     return 0 if outcome is not None and outcome.launched else 1
 
@@ -916,6 +989,20 @@ def main(argv: list[str] | None = None) -> int:
         help="cross-check memory against the screen with OpenCV (also FBOT_VISION_CHECK=1)",
     )
     ap.add_argument("--video-dir", help="where run videos go (default ~/Videos/factorio-speedrun)")
+    ap.add_argument(
+        "--no-trace",
+        action="store_true",
+        help="do not record the run as a training trace (az/traces/gui.py; on by default)",
+    )
+    ap.add_argument(
+        "--trace-dir",
+        help="where training traces go (default $FBOT_TRACES or ~/.cache/factorio-bot/traces)",
+    )
+    ap.add_argument(
+        "--trace-seed",
+        type=int,
+        help="map seed for the trace header (default: the fresh map's; give it with --save)",
+    )
     ap.add_argument(
         "--fast",
         type=int,
