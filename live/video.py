@@ -11,6 +11,11 @@ Nothing here may slow or break the run it records:
 - every entry point of :class:`RunRecorder` swallows its own failures and
   logs them - a dead recorder is a line in the run log, not a dead run.
 
+What is known before the run starts is not swallowed: paths the capture would
+refuse (a ``--video-dir`` outside its roots) make `RunRecorder.refusal` say so
+and the speedrun entry point refuse to start, and a capture that dies under a
+running game is reported in the run log the moment it exits.
+
 What a run leaves under ``~/Videos/factorio-speedrun/<run-id>/``:
 
 - ``run.mp4``  - real-time capture, H.264/yuv420p, 10 fps, capped near 1 Mbit/s
@@ -53,6 +58,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from factorio_bot.safepath import UnsafePathError, confined  # noqa: E402
 from live import stream  # noqa: E402
 
 FFMPEG_FULL = "/nix/store/7mcq0b6nyd2wdbn4w76h0fapy5b6l5fb-ffmpeg-8.1.3-bin/bin/ffmpeg"
@@ -76,6 +82,16 @@ CACHE_ROOT = Path.home() / ".cache" / "factorio-bot"
 def video_root() -> Path:
     """Where run videos live (``FBOT_VIDEOS`` overrides, for tests and odd hosts)."""
     return Path(os.environ.get("FBOT_VIDEOS") or Path.home() / "Videos" / "factorio-speedrun")
+
+
+def capture_roots() -> tuple[Path, Path]:
+    """Where the capture process may read and write, besides the checkout and its cwd.
+
+    One definition for both sides: the capture confines its arguments to these
+    (`main`), and the run checks its own paths against them before it starts
+    one (`RunRecorder.refusal`), so a capture is never spawned only to die.
+    """
+    return (video_root(), CACHE_ROOT)
 
 
 def ffmpeg_path() -> str | None:
@@ -648,6 +664,7 @@ class RunRecorder:
         self._lock = threading.Lock()
         self._ticker: threading.Thread | None = None
         self._ticker_stop = threading.Event()
+        self._stopping = threading.Event()  # set by stop(): an exit after it is ours
 
     # each part of a resumed run gets its own file (a resumed run is the one case of >1 .mp4)
     def _next_part(self) -> Path:
@@ -670,7 +687,57 @@ class RunRecorder:
     def overlay(self) -> Path:
         return self.dir / "overlay.txt"
 
+    def refusal(self) -> str | None:
+        """Why the capture process would refuse this run's paths, or None.
+
+        The capture confines every path it is given (`main`); a video or run
+        directory outside those roots used to kill only the capture, a few
+        seconds in, while the run went on unrecorded. Asked here first, with
+        the same roots and the same working directory, nothing is created and
+        nothing is spawned for a recording that cannot happen.
+        """
+        paths = [self.fb, self.dir / "run.mp4", self.overlay]
+        if self.stream_dir is not None:
+            paths.append(self.stream_dir)
+        try:
+            for path in paths:
+                confined(path, *capture_roots())
+        except UnsafePathError as exc:
+            return (
+                f"the capture process would refuse its paths: {exc} "
+                "(move --video-dir / the run directory inside one of these, "
+                "or point FBOT_VIDEOS at the video directory)"
+            )
+        return None
+
+    def _watch(self, proc) -> None:
+        """Say so, at once and in the run log, when the capture dies under a live run."""
+
+        def loop():
+            try:
+                code = proc.wait()
+            except Exception:
+                return
+            if code in (0, None) or self._stopping.is_set():
+                return
+            self.failed = self.failed or f"the capture process died ({code})"
+            tail = ""
+            with contextlib.suppress(OSError):
+                log = (self.video or self.dir / "run.mp4").with_suffix(".capture.log")
+                tail = log.read_text(errors="replace").strip()[-400:]
+            self.log(
+                f"[video] RECORDING STOPPED: {self.failed}; the rest of this run is NOT "
+                f"recorded{': ' + tail if tail else ''}"
+            )
+
+        threading.Thread(target=loop, daemon=True, name="video-watch").start()
+
     def start(self) -> bool:
+        problem = self.refusal()
+        if problem is not None:
+            self.failed = f"not started: {problem}"
+            self.log(f"[video] NO RECORDING: {self.failed}")
+            return False
         try:
             self.dir.mkdir(parents=True, exist_ok=True)
             self.video = self._next_part()
@@ -705,6 +772,7 @@ class RunRecorder:
             self.started = self.clock()
             self.events.append((0.0, self._line()))
             self.log(f"[video] recording to {self.video} ({self.fps} fps)")
+            self._watch(self.proc)
             self._start_stream()
             return True
         except Exception as exc:  # a recorder must never stop the run
@@ -829,6 +897,7 @@ class RunRecorder:
             if self.proc is None:
                 return
             if self.proc.poll() is None:
+                self._stopping.set()
                 self.proc.send_signal(signal.SIGTERM)
                 try:
                     self.proc.wait(timeout=90)
@@ -929,11 +998,9 @@ def main(argv: list[str] | None = None) -> int:
         "--dry-run", action="store_true", help="print what would be deleted, delete nothing"
     )
     args = ap.parse_args(argv)
-    from factorio_bot.safepath import confined
-
     # Every file is resolved and kept to the checkout, the cwd (the run's own,
     # see RunRecorder.start), the video root or the project's cache tree.
-    roots = (video_root(), CACHE_ROOT)
+    roots = capture_roots()
     if args.command == "prune":
         root = video_root()  # FBOT_VIDEOS moves it; no path argument to confine
         try:
@@ -943,14 +1010,16 @@ def main(argv: list[str] | None = None) -> int:
         doomed = prune(root, args.above, args.target, set(args.keep), dry_run=args.dry_run)
         print(f"[video] {'would delete' if args.dry_run else 'deleted'} {len(doomed)} run(s)")
         return 0
-    return capture(
-        confined(args.fb, *roots),
-        confined(args.out, *roots),
-        confined(args.overlay, *roots) if args.overlay else None,
-        fps=args.fps,
-        stats=confined(args.stats, *roots) if args.stats else None,
-        hls_dir=confined(args.hls_dir, *roots) if args.hls_dir else None,
-    )
+    try:
+        fb = confined(args.fb, *roots)
+        out = confined(args.out, *roots)
+        overlay = confined(args.overlay, *roots) if args.overlay else None
+        stats = confined(args.stats, *roots) if args.stats else None
+        hls_dir = confined(args.hls_dir, *roots) if args.hls_dir else None
+    except UnsafePathError as exc:
+        print(f"[video] refusing to capture: {exc}", file=sys.stderr, flush=True)
+        return 2
+    return capture(fb, out, overlay, fps=args.fps, stats=stats, hls_dir=hls_dir)
 
 
 if __name__ == "__main__":

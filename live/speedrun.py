@@ -383,27 +383,47 @@ def start_recorder(args, workdir: Path, say):
         say("[speedrun] --no-video: this run is not recorded")
         return None
     try:
-        from live.video import RunRecorder, video_root
-
-        root = Path(args.video_dir) if getattr(args, "video_dir", None) else video_root()
         live = not getattr(args, "no_stream", False)
         if not live:
             say("[speedrun] --no-stream: no live view of this run")
-        recorder = RunRecorder(
-            workdir / "fb" / "Xvfb_screen0",
-            workdir.name,
-            root=root,
-            log=say,
-            # scratch beside the run's own files - not in the video archive
-            stream_dir=workdir / "stream" if live else None,
-            stream_bind=getattr(args, "stream_bind", None),
-            stream_port=getattr(args, "stream_port", None) or STREAM_PORT,
-            stream_allow=getattr(args, "stream_allow", None),
-        )
+        recorder = build_recorder(args, workdir, say)
         return recorder if recorder.start() else None
     except Exception as exc:  # no video is better than no run
         say(f"[speedrun] no video for this run: {exc!r}")
         return None
+
+
+def video_refusal(args, workdir: Path) -> str | None:
+    """Why this run could not be recorded where it was told to, or None.
+
+    Asked before anything is booted. A ``--video-dir`` (or run directory) the
+    capture process would refuse is a mistake in the command line, known now:
+    the run refuses to start instead of playing for hours with no video. What
+    can only go wrong later (no ffmpeg, a capture that dies) stays a loud line
+    in the log and never stops a run.
+    """
+    if getattr(args, "no_video", False):
+        return None
+    return build_recorder(args, workdir, lambda *_: None).refusal()
+
+
+def build_recorder(args, workdir: Path, say):
+    """The run's recorder, not started: where it records and what it streams."""
+    from live.video import RunRecorder, video_root
+
+    root = Path(args.video_dir) if getattr(args, "video_dir", None) else video_root()
+    live = not getattr(args, "no_stream", False)
+    return RunRecorder(
+        workdir / "fb" / "Xvfb_screen0",
+        workdir.name,
+        root=root,
+        log=say,
+        # scratch beside the run's own files - not in the video archive
+        stream_dir=workdir / "stream" if live else None,
+        stream_bind=getattr(args, "stream_bind", None),
+        stream_port=getattr(args, "stream_port", None) or STREAM_PORT,
+        stream_allow=getattr(args, "stream_allow", None),
+    )
 
 
 def vision_wanted(args) -> bool:
@@ -604,6 +624,13 @@ def cmd_run(args) -> int:
     free_gb = shutil.disk_usage(workdir).free / 1e9
     if free_gb < 2.0:
         say(f"[speedrun] only {free_gb:.1f} GB free under {workdir}; refusing to start")
+        return 2
+    unrecordable = video_refusal(args, workdir)
+    if unrecordable is not None:
+        say(
+            f"[speedrun] this run cannot be recorded: {unrecordable}; refusing to start "
+            "(--no-video runs it unrecorded)"
+        )
         return 2
 
     resumed_from = None

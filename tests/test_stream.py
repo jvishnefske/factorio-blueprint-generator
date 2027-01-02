@@ -21,7 +21,13 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from live import stream, video  # noqa: E402
-from tests.test_video import FakeProc, needs_ffmpeg, recorder, xwd_file  # noqa: E402
+from tests.test_video import (  # noqa: E402
+    FakeProc,
+    needs_ffmpeg,
+    recorder,
+    videos_under_tmp,  # noqa: F401  (autouse: the recorder's paths are under the video root)
+    xwd_file,
+)
 
 # -- the ffmpeg command ---------------------------------------------------------------
 
