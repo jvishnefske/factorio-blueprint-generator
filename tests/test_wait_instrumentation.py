@@ -229,7 +229,8 @@ def test_rig_boot_logs_all_boot_phases(tmp_path, monkeypatch):
     monkeypatch.setattr(rig, "acquire_tick", fake_acquire_tick)
     monkeypatch.setattr(rig, "SensorSuite", FakeSuite)
     monkeypatch.setattr(tickmover_mod, "TickMover", lambda *a, **kw: object())
-    monkeypatch.setattr(livenav_mod, "LiveNav", lambda *a, **kw: object())
+    nav_kw: dict = {}
+    monkeypatch.setattr(livenav_mod, "LiveNav", lambda *a, **kw: nav_kw.update(kw) or object())
     monkeypatch.setattr(actions_mod, "LiveBackend", lambda *a, **kw: object())
     monkeypatch.setattr(
         gui_mod, "selftest", lambda g, s, log=print: now.__setitem__(0, now[0] + 0.2) or True
@@ -240,6 +241,11 @@ def test_rig_boot_logs_all_boot_phases(tmp_path, monkeypatch):
     save = tmp_path / "save.zip"
     save.write_bytes(b"PK")
     lr.boot(save)
+
+    # The walker's obstacle grid gets footprints for buildings only: a tree
+    # sized by the game data's (1, 1) blocks whole tiles (live m5-0895).
+    assert nav_kw["size_of"]("stone-furnace") == (2, 2)
+    assert nav_kw["size_of"]("tree-03") is None
 
     boot_lines = [line for line in logs if line.startswith("[boot] ")]
     for phase in (
