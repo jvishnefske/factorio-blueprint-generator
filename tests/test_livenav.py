@@ -175,12 +175,12 @@ class FakeMover:
         return "report"
 
 
-def make_nav(entities=(), water=(), start=(0.5, 0.5), short=0):
+def make_nav(entities=(), water=(), start=(0.5, 0.5), short=0, size_of=None):
     masks = {0xC0FFEE: 0xA002, 1: 0x103413, 2: 0x20}
     state = FakeState(list(entities), FakeWM(water, masks))
     mover = FakeMover(start, short=short)
     logs = []
-    nav = livenav.LiveNav(mover, state, pad=3, log=logs.append)
+    nav = livenav.LiveNav(mover, state, pad=3, size_of=size_of, log=logs.append)
     return nav, mover, logs
 
 
@@ -313,3 +313,64 @@ def test_goto_does_not_aim_at_a_belt_when_the_target_is_blocked():
     assert not {(x, -20) for x in range(70, 90)} & grid  # belts stay walkable
     assert any("is blocked" in line for line in logs)
     assert livenav.belt_cells(row) == {(x, -20) for x in range(70, 90)}
+
+
+#: Live run-20270101-190121, m5-0895-walk: the trees round the stand point
+#: (107.6, -15.64) as the oracle map has them, and the coal belt just laid.
+M5_0895_TREES = [
+    (107.3125, -15.375),
+    (107.1875, -17.1875),
+    (109.3125, -14.6875),
+    (104.875, -15.0625),
+]
+M5_0895_TARGET = (107.6, -15.64)
+
+
+def m5_0895_entities():
+    trees = [Ent("tree-03", "Tree", x, y, ptr=1) for x, y in M5_0895_TREES]
+    belts = [
+        Ent("transport-belt", "TransportBelt", x + 0.5, -16.5, ptr=100 + x) for x in range(108, 115)
+    ]
+    return trees + belts
+
+
+def test_a_stand_point_inside_a_tree_is_approached_within_the_steps_tolerance():
+    """The compiler does not count trees when it picks where to stand, so the
+    point for clearing the tree at (107.19, -17.19) lay inside the box of the
+    one at (107.31, -15.38). With footprints for buildings only, that trunk
+    blocks its own cell and the walk aims at the cell beside it."""
+    from factorio_bot import gamedata
+    from live.netpower import building_size
+
+    nav, mover, logs = make_nav(
+        entities=m5_0895_entities(),
+        start=(110.32, -12.11),
+        size_of=building_size(gamedata.load()),
+    )
+    tx, ty = M5_0895_TARGET
+    nav.goto(tx, ty, tol=1.0)
+    gx, gy, aim_tol, _grid = mover.calls[0]
+    gap = math.hypot(gx - tx, gy - ty)
+    assert gap + aim_tol <= 1.0 + 1e-9  # stopping anywhere in the aim circle verifies
+    assert (math.floor(gx), math.floor(gy)) != (107, -16)  # not the tree's cell
+    assert math.floor(gy) != -17  # not the belt row
+    assert len(mover.calls) == 1
+    assert any("is blocked" in line for line in logs)
+
+
+def test_whole_tile_trees_put_the_nearest_free_cell_out_of_tolerance():
+    """What the GUI rig did until then: the game data's (1, 1) for a tree made
+    the three trunks close every cell round the point, and all twelve attempts
+    ended at (108.3, -17.2), 1.7-1.9 tiles away."""
+    from factorio_bot import gamedata
+
+    nav, mover, _logs = make_nav(
+        entities=m5_0895_entities(),
+        start=(110.32, -12.11),
+        size_of=gamedata.load().entity_size,
+    )
+    tx, ty = M5_0895_TARGET
+    nav.goto(tx, ty, tol=1.0)
+    gx, gy, _aim_tol, _grid = mover.calls[0]
+    assert (gx, gy) == pytest.approx((108.3, -17.3))
+    assert math.hypot(gx - tx, gy - ty) > 1.0

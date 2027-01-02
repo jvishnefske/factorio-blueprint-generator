@@ -197,6 +197,7 @@ class LiveRig:
         from live.driver import GameSession
         from live.fastinput import XInput
         from live.livenav import LiveNav
+        from live.netpower import building_size
         from live.state import State
         from live.tickmover import TickMover
 
@@ -297,7 +298,12 @@ class LiveRig:
         self.nav = LiveNav(
             self.mover,
             self.state,
-            size_of=gamedata.load().entity_size,
+            # Footprints for buildings only. The raw game data answers (1, 1)
+            # for a tree, so each one blocked every tile its box touched (live
+            # m5-0895: three trees closed all eight cells round the stand
+            # point, and the nearest free one was 1.7-1.9 tiles off, past the
+            # step's 1.0).
+            size_of=building_size(gamedata.load()),
             log=self.log,
             precheck=self.suite.precheck,
         )
