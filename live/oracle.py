@@ -30,6 +30,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -38,7 +39,14 @@ FACTORIO_BIN = Path(
     "/nix/store/abpw0vjyakaln493j027lqhjp5r3scwq-factorio-space-age-2.0.77/bin/factorio"
 )
 FACTORIO_DATA = FACTORIO_BIN.parent.parent / "share" / "factorio" / "data"
-PORT = 34997
+#: The save-copy server's UDP port when a caller reserved one (live/netresearch
+#: sets it for the length of a dump). Left at the default, every server gets a
+#: port the OS says is free: two runs on one host each dump their autosaves,
+#: and on the one fixed port the second server died with "exited early (code
+#: 1)" - four research reads in the first 14 minutes of run-20270101-190121,
+#: next to three other runs.
+DEFAULT_PORT = 34997
+PORT = DEFAULT_PORT
 
 ALLOWED_MODS = {"base", "space-age", "quality", "elevated-rails"}
 
@@ -286,10 +294,19 @@ def _die_with_parent(parent: int) -> None:
         os._exit(1)
 
 
+def server_port() -> int:
+    """The port for the next save-copy server: PORT if a caller set one, else a free one."""
+    if PORT != DEFAULT_PORT:
+        return PORT
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
 def start_server(
     save_copy: Path,
     workdir: Path,
-    port: int = PORT,
+    port: int | None = None,
     settings: dict | None = None,
     die_with_parent: bool = False,
 ) -> tuple[subprocess.Popen, Path]:
@@ -318,7 +335,7 @@ def start_server(
         "--server-settings",
         str(workdir / "server-settings.json"),
         "--port",
-        str(port),
+        str(server_port() if port is None else port),
         "--bind",
         "127.0.0.1",
     ]
