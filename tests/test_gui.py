@@ -232,3 +232,67 @@ def test_pixel_gui_delegates_and_reports_a_miss_as_a_gui_timeout():
         pix.wait("world")
     pix.close_all()
     assert game.up == "world" and game.keys == ["close_guis"]
+
+
+# -- the map (remote view): memory says "world", the screen says otherwise -------------
+
+
+class MapGame(FakeGame):
+    """M was pressed: no GUI in memory, the tick runs, the map covers the world."""
+
+    def __init__(self, up="map", picker=True):
+        super().__init__(up)
+        self.picker = picker  # the ghost-cursor picker E opens over the map
+
+    def key(self, keysym):
+        if keysym == "Escape" and self.up == "map":
+            self.keys.append(keysym)
+            if self.picker:
+                self.picker = False
+            else:
+                self.up = "world"
+            return
+        super().key(keysym)
+
+    def tick_alive(self):
+        return self.up == "map" or super().tick_alive()
+
+    def remote_view(self):
+        return self.up == "map"
+
+
+def test_the_map_is_not_the_world_view_and_escape_closes_it():
+    """run-20270101-190121, m5-0779 on: the map was up, memory read "world",
+    the walk keys panned the map and five steps failed on a character that
+    stood still."""
+    game = MapGame()
+    logs = []
+    memory = sensor(game)
+    memory.log = logs.append
+    assert memory.state() == gui.REMOTE and not gui.accepts(gui.WORLD, memory.state())
+    memory.close_all()
+    assert game.up == "world" and game.keys == ["Escape", "Escape"]  # the picker, then the map
+    assert memory.state() == gui.WORLD
+    assert logs.count("[gui] the map (remote view) is up: Escape") == 2
+
+
+def test_a_session_that_cannot_see_the_map_reads_the_world_as_before():
+    assert sensor(FakeGame("world")).state() == gui.WORLD  # no remote_view probe at all
+
+    class Blind(FakeGame):
+        def remote_view(self):
+            return None  # no screen file
+
+    assert sensor(Blind("world")).state() == gui.WORLD
+
+
+def test_the_boot_leaves_the_map_before_the_reader_is_proven():
+    game = MapGame()
+    memory = sensor(game)
+    assert memory.leave_remote_view() is True
+    assert game.up == "world" and game.keys == ["Escape", "Escape"]
+    assert memory.leave_remote_view() is False and game.keys == ["Escape", "Escape"]
+    stuck = MapGame()
+    stuck.dead.add("Escape")
+    stuck.key = lambda keysym: stuck.keys.append(keysym)  # the game ignores every key
+    assert sensor(stuck).leave_remote_view(tries=3) is True and stuck.keys == ["Escape"] * 3
