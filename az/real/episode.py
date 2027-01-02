@@ -2,6 +2,13 @@
 
     python -m az.real.episode --workdir W --port P --oracle-port O --plan-file plan.json
     python -m az.real.episode --workdir W --port P --oracle-port O --reference
+    python -m az.real.episode --workdir W --backend headless --reference
+    python -m az.real.episode --workdir W --backend gui --reference
+
+``--backend`` picks the game (live/backend.py): ``lan`` (the default: a pristine server and
+the protocol bot), ``headless`` (the real game through the Lua console: fast, tainted) or
+``gui`` (the real GUI client on a private display). The episode, its agent and its result
+record are the same on all of them; the record names the backend.
 
 ``--plan-file`` holds ``{"actions": [ids]}``: a fixed macro plan (a baseline, or a candidate
 plan found by search). The agent plays it closed-loop: an action the real mask refuses is
@@ -126,9 +133,10 @@ def run_episode(
             "failure": next((t["failure"] for t in env.trace if t["failure"]), None),
             "trace": env.trace,
             "reset": reset_info,
-            "pristine": env.rig.pristine,
-            "speed": env.rig.cfg.speed,
-            "audit": env.rig.audit(),
+            "backend": env.backend.info.kind,
+            "pristine": env.backend.info.pristine,
+            "speed": env.backend.info.speed,
+            "audit": env.backend.audit(),
             "wall_s": round(time.time() - wall0, 1),
             "game_s_end": world.time,
         }
@@ -154,16 +162,20 @@ def _interrupt(signum, frame):
 def main(argv: list[str] | None = None, rig_factory=None) -> int:
     from az import sites
     from az import world as world_mod
-    from az.real.env import EnvConfig, RealEnv
-    from az.real.rig import GameRig
+    from az.real.env import EnvConfig, RealEnv, rig_factory_for
+    from live.backend import KINDS
 
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     ap.add_argument("--workdir", type=Path, required=True)
     ap.add_argument(
-        "--root", type=Path, required=True, help="holds base/, map/, state-offsets.json"
+        "--backend",
+        choices=[k for k in KINDS if k != "sim"],
+        default="lan",
+        help="the game to play on (live/backend.py); lan is the pristine server + protocol bot",
     )
-    ap.add_argument("--port", type=int, required=True)
-    ap.add_argument("--oracle-port", type=int, required=True)
+    ap.add_argument("--root", type=Path, help="lan: holds base/, map/, state-offsets.json")
+    ap.add_argument("--port", type=int, help="lan: the server's port")
+    ap.add_argument("--oracle-port", type=int, help="lan: the research oracle's port")
     ap.add_argument("--rcon-port", type=int)
     ap.add_argument("--speed", type=float, help="game.speed (RCON): marks the episode non-pristine")
     ap.add_argument("--seed", type=int, default=424242)
@@ -191,8 +203,11 @@ def main(argv: list[str] | None = None, rig_factory=None) -> int:
     ap.add_argument("--max-game-s", type=float, default=3000.0, help="cut an episode off here")
     args = ap.parse_args(argv)
     signal.signal(signal.SIGTERM, _interrupt)
+    if args.backend == "lan" and None in (args.root, args.port, args.oracle_port):
+        ap.error("the lan backend needs --root, --port and --oracle-port")
     workdir = confined(args.workdir, SCRATCH_ROOT)
-    root = confined(args.root, SCRATCH_ROOT)
+    # only the LAN rig reads the root and the ports; the other backends own their trees
+    root = confined(args.root, SCRATCH_ROOT) if args.root else workdir
     actions: list[int] | None = None
     if args.reference:
         actions = guide.reference_actions()
@@ -246,8 +261,8 @@ def main(argv: list[str] | None = None, rig_factory=None) -> int:
             cfg = EnvConfig(
                 RigConfig(
                     workdir=workdir if attempt == 1 else workdir / f"retry{attempt}",
-                    port=args.port,
-                    oracle_port=args.oracle_port,
+                    port=args.port or 0,
+                    oracle_port=args.oracle_port or 0,
                     root=root,
                     seed=args.seed,
                     speed=args.speed,
@@ -255,7 +270,7 @@ def main(argv: list[str] | None = None, rig_factory=None) -> int:
                     log=log,
                 )
             )
-            env = RealEnv(cfg, site_plan, rig_factory=rig_factory or GameRig)
+            env = RealEnv(cfg, site_plan, rig_factory=rig_factory or rig_factory_for(args.backend))
             env.cfg.max_game_s = args.max_game_s
             result = run_episode(
                 env,

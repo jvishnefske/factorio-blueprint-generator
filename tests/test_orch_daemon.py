@@ -423,20 +423,39 @@ def test_vanished_worker_is_requeued(env):
     assert env.runner.ticks_done(j) == T + 50  # the 50 ticks after the checkpoint, twice
 
 
+#: Says it is running, then waits for a stdin that never comes (EOF if the test dies).
+_STAND_IN_SERVER = "import sys; sys.stdout.write('r'); sys.stdout.flush(); sys.stdin.read()"
+
+
 def test_lost_worker_orphaned_server_is_reaped(env):
     j = env.submit(ticks=1000, vanish_at=100)
     env.step(2)  # started, and its 'started' event read
     run = env.db.runs(job_id=j)[0]
     # a stand-in game server whose command line names the run dir (as the real one does)
-    server = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", run.run_dir])
+    # It blocks on stdin, so it never exits on its own and cannot outlive the test.
+    server = subprocess.Popen(
+        [sys.executable, "-c", _STAND_IN_SERVER, run.run_dir],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    assert server.stdin is not None and server.stdout is not None
     try:
+        # Popen returns once the first exec is done, but sys.executable may be a
+        # wrapper that execs the interpreter, and /proc/<pid>/cmdline reads empty
+        # while an exec is in flight: the daemon would then (rightly) refuse to
+        # kill a process it cannot prove is its own. The byte comes from the
+        # final process image, so its command line is settled once it arrives.
+        assert server.stdout.read(1) == b"r"
         env.db.set_run(run.id, server_pid=server.pid)
         env.until(lambda: "lost" in env.kinds(j))
-        assert server.wait(timeout=10) == -signal.SIGKILL
+        # a bound on a failing run only: the signal is already sent when until() returns
+        assert server.wait(timeout=60) == -signal.SIGKILL
     finally:
         if server.poll() is None:
             server.kill()
             server.wait()
+        server.stdin.close()
+        server.stdout.close()
 
 
 def test_exit_checkpoint_missing_from_events_is_registered(env):

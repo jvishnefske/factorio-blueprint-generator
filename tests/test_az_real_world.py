@@ -65,6 +65,27 @@ def test_advance_waits_game_time():
     assert clk.tick == before
 
 
+def test_a_stepped_game_is_asked_for_the_whole_wait_at_once():
+    asked: list[float] = []
+    clk = Clock()
+
+    def run(seconds):  # a tick-stepped game: it runs exactly what it is asked, or stops early
+        asked.append(seconds)
+        clk.tick += round(min(seconds, 100.0) * 60)
+
+    w = RealWorld(
+        tick=clk,
+        inventory=dict,
+        research=Reader(),
+        entities_at=lambda x, y: None,
+        tick0=1000,
+        sleep=run,
+        stepped=True,
+    )
+    w.advance(180.0)
+    assert asked == [180.0, 80.0] and w.time == 180.0  # one call, and the rest after a stop
+
+
 def test_research_bracket_and_midpoint():
     w, clk, rd = make()
     w.poll_research()  # nothing read yet
