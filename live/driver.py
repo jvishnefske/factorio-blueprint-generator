@@ -537,13 +537,18 @@ class GameSession:
         raise TimeoutError("game never reached a dismissed-dialog in-game state")
 
     def screenshot(self, path: Path | str) -> Path:
+        """Save the X root window to `path` as a PNG.
+
+        ImageMagick writes to its stdout, so the path never reaches its command
+        line, where `format:`, `|command` and leading-dash names mean something else."""
         path = Path(path)
-        subprocess.run(
-            [tool("import"), "-window", "root", str(path)],
+        png = subprocess.run(
+            [tool("import"), "-window", "root", "png:-"],
             env=self._env(),
             check=True,
             capture_output=True,
-        )
+        ).stdout
+        path.write_bytes(png)
         return path
 
     @property

@@ -50,9 +50,10 @@ pythonpath = ["."]
 [tool.coverage.run]
 # Repo-relative paths in coverage.xml, so SonarCloud can match them to files.
 relative_files = true
-# The planner, plus the live modules that run without a game. The rest of
-# live/ drives a real Factorio (X11 input, /proc/<pid>/mem, a headless server)
-# and cannot run in CI at all; those are covered by the -m game tests.
+# The planner, plus the live modules that run without a game, and live.driver, whose
+# process and file handling has tests against fakes. The rest of live/ drives a real
+# Factorio (X11 input, /proc/<pid>/mem, a headless server) and cannot run in CI at all;
+# those are covered by the -m game tests.
 source = [
     # The planner, by module: a bare "factorio_bot" names its directory, which would make
     # coverage.xml list it as a second source root that SonarCloud does not combine with "".
@@ -79,6 +80,7 @@ source = [
     "live.supervisor",
     "live.livenav",
     "live.gui",
+    "live.driver",
     "live.video",
     "live.stream",
     "live.xdisplay",
