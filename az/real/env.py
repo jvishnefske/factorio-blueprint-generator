@@ -173,6 +173,7 @@ class RealEnv:
             sleep=game.advance,
             exact_research=game.exact_research,
             tech_seconds=lambda tech: c.units[tech] * c.lab_unit_s / n_labs,
+            stepped=game.info.clock == "stepped",
         )
         start = game.inventory()
         if dict(start) != dict(world_mod.START):
