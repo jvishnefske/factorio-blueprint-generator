@@ -153,3 +153,44 @@ def test_the_run_cli_runs_a_mission_on_the_sim_and_writes_the_outcome(m1_json, t
     data = json.loads(out.read_text())
     assert rc == 0 and data["report"]["ok"] and data["game_seconds"] > 0
     assert "inventory" in data["final"] and "on the sim backend" in capsys.readouterr().out
+
+
+def test_run_game_runs_the_mission_on_any_game_backend_and_closes_it(tmp_path):
+    from live import backend as gb
+    from live import mission as m
+
+    made = []
+
+    def opener(kind, cfg):
+        made.append((kind, gb.open_backend("sim", cfg)))
+        return made[-1][1]
+
+    mission = Mission(
+        name="walk",
+        steps=[m.Step(id="w", kind="walk", params={"x": 3.0, "y": 0.0}, expect=[m.near(3.0, 0.0)])],
+    )
+    lines = []
+    out = hr.run_game("gui", mission, str(tmp_path), lines.append, opener=opener)
+    kind, game = made[0]
+    assert kind == "gui" and game.closed
+    assert out["report"].ok and out["final"].x == pytest.approx(3.0, abs=1.5)
+    assert out["backend"]["kind"] == "sim" and out["game_seconds"] > 0
+    assert out["audit"] == {"pristine": None, "error": None} and out["run_dir"] == str(tmp_path)
+    assert lines[0].startswith("backend: {")
+
+
+def test_the_gui_backend_needs_a_run_directory(m1_json, tmp_path):
+    with pytest.raises(SystemExit):
+        hr.main(["--mission", str(m1_json), "--backend", "gui", "--out", str(tmp_path / "o.json")])
+
+
+def test_the_run_cli_runs_a_mission_through_the_common_interface(m1_json, tmp_path, monkeypatch):
+    from live import backend as gb
+
+    real_open = gb.open_backend
+    monkeypatch.setattr(gb, "open_backend", lambda kind, cfg: real_open("sim", cfg))
+    out = tmp_path / "gui.json"
+    argv = ["--mission", str(m1_json), "--backend", "gui", "--workdir", str(tmp_path / "w")]
+    rc = hr.main([*argv, "--out", str(out), "--quiet"])
+    data = json.loads(out.read_text())
+    assert rc == 0 and data["report"]["ok"] and data["backend"]["kind"] == "sim"

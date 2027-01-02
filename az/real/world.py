@@ -57,11 +57,14 @@ class RealWorld:
         sleep=time.sleep,
         wall=time.monotonic,
         tech_seconds=None,
+        stepped: bool = False,
     ):
         """tick() -> server tick; inventory() -> dict; research() -> (researched, current) or
         None and may carry ``.progress`` (the autosave dump) like NetResearch; entities_at(x, y)
         -> dict of plate counts of the entity there or None; exact_research(tech) -> bool
-        (RCON) or None; tech_seconds(tech) -> lab-seconds the technology takes now."""
+        (RCON) or None; tech_seconds(tech) -> lab-seconds the technology takes now.
+        `stepped`: the game runs only inside ``sleep`` (a tick-stepped backend), so a wait
+        asks for all of it at once instead of polling a game that plays by itself."""
         self._tick = tick
         self._inventory = inventory
         self._research = research
@@ -69,6 +72,7 @@ class RealWorld:
         self.tick0 = tick0
         self.exact = exact_research
         self.sleep = sleep
+        self.stepped = stepped
         self.wall = wall
         self.tech_seconds = tech_seconds or (lambda tech: 0.0)
         self._researched: set[str] = set()
@@ -144,4 +148,5 @@ class RealWorld:
             return
         target = self._tick() + dt * TICKS_PER_S
         while self._tick() < target:
-            self.sleep(min(0.25, max(0.01, (target - self._tick()) / TICKS_PER_S / 4)))
+            left = (target - self._tick()) / TICKS_PER_S
+            self.sleep(left if self.stepped else min(0.25, max(0.01, left / 4)))

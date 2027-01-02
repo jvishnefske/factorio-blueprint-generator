@@ -14,6 +14,12 @@ mask still gets wrong shows up as a failed step; the env remembers it in ``refus
 try-observe-mask-learn fallback): a refused action stays masked until the inventory or the
 researched set changes, and every refusal is in the episode record.
 
+The game is any :class:`live.backend.GameBackend`: the pristine server and protocol bot
+(the default, az/real/rig.py), the real game through the Lua console, or the real GUI
+client (:func:`rig_factory_for`). The env asks only that interface, so an episode is the
+same code on all of them; what differs (pristine or not, how exact the reads are) is in
+``backend.info`` and in every episode record.
+
 Game-touching, so exercised by the ``-m game`` tests and the real runs.
 """
 
@@ -31,6 +37,7 @@ from az.real import obs as ob
 from az.real.rig import GameRig, RigConfig
 from az.real.surrogate import CorrectedGame
 from az.real.world import RealWorld
+from live.backend import KINDS, BackendConfig, GameBackend, LanGame, open_backend
 from live.engine import VERIFIED, Engine
 
 PACK = "automation-science-pack"
@@ -76,13 +83,64 @@ class EnvConfig:
     max_game_s: float = macro.MAX_TIME
 
 
+class _ResearchReader:
+    """A backend's research reading in the shape RealWorld takes: callable, with ``progress``."""
+
+    def __init__(self, backend: GameBackend):
+        self.backend = backend
+
+    def __call__(self):
+        return self.backend.research()
+
+    @property
+    def progress(self) -> dict:
+        return self.backend.research_progress()
+
+
+def rig_factory_for(kind: str, opener=None):
+    """The ``rig_factory`` that plays episodes on a backend of `kind` (live/backend.KINDS).
+
+    ``lan`` is the pristine server and protocol bot the env was built on (az/real/rig.py).
+    The others open a :class:`~live.backend.GameBackend` from the rig configuration; the
+    headless game's hands are set to the start kit every other backend starts with.
+    """
+    if kind not in KINDS:
+        raise ValueError(f"unknown backend {kind!r}: choose one of {', '.join(KINDS)}")
+    if kind == "lan":
+        return GameRig
+
+    def factory(rig_cfg: RigConfig) -> GameBackend:
+        cfg = BackendConfig(
+            workdir=rig_cfg.workdir,
+            seed=rig_cfg.seed,
+            save=rig_cfg.save,
+            speed=rig_cfg.speed,
+            start_kit=dict(world_mod.START) if kind in ("headless", "sim") else None,
+            log=rig_cfg.log,
+        )
+        if kind == "sim":
+            cfg.extra = {"sim_map": world_mod.real_map(True)}
+        return (opener or open_backend)(kind, cfg)
+
+    return factory
+
+
 class RealEnv:
+    """Macro actions on a real game.
+
+    ``rig_factory(cfg.rig)`` makes the game: either a LAN rig (an object with ``start()`` and
+    the rig's readers, az/real/rig.GameRig: the default) or an already opened
+    :class:`~live.backend.GameBackend` (:func:`rig_factory_for`). Everything the env reads
+    and does goes through ``self.backend``, so it runs on any of them.
+    """
+
     def __init__(self, cfg: EnvConfig, plan: sites.SitePlan | None = None, rig_factory=GameRig):
         self.cfg = cfg
         self.plan = plan or sites.plan_sites(world_mod.real_map(True))
         self.game = CorrectedGame(self.plan)  # the mask knows what real play taught
         self.rig_factory = rig_factory
-        self.rig: GameRig | None = None
+        self.rig = None  # what the factory made (a rig, or the backend itself)
+        self.backend: GameBackend | None = None
         self.ex: RealExecutor | None = None
         self.world: RealWorld | None = None
         self.macro: macro.MacroState | None = None
@@ -98,41 +156,56 @@ class RealEnv:
     def reset(self) -> StepOut:
         self.close()
         self.rig = self.rig_factory(self.cfg.rig)
-        self.rig.start()
-        rig = self.rig
+        if isinstance(self.rig, GameBackend):
+            self.backend = self.rig
+        else:
+            self.rig.start()
+            self.backend = LanGame(self.rig)
+        game = self.backend
         c = macro.consts()
         n_labs = 1.0
         self.world = RealWorld(
-            tick=lambda: rig.session.tick or 0,
-            inventory=rig.state.read_inventory,
-            research=rig.research,
+            tick=game.tick,
+            inventory=game.inventory,
+            research=_ResearchReader(game),
             entities_at=self._plates_at,
-            tick0=rig.tick0,
-            sleep=getattr(rig, "sleep", time.sleep),
-            exact_research=(rig.rcon.researched if rig.rcon is not None else None),
+            tick0=game.start_tick,
+            sleep=game.advance,
+            exact_research=game.exact_research,
             tech_seconds=lambda tech: c.units[tech] * c.lab_unit_s / n_labs,
+            stepped=game.info.clock == "stepped",
         )
-        start = rig.state.read_inventory()
+        start = game.inventory()
         if dict(start) != dict(world_mod.START):
             raise RuntimeError(f"the start kit is {start}, not {world_mod.START}")
-        engine = Engine(rig.backend, journal=self.cfg.rig.workdir / "journal.jsonl", log=rig.say)
+        # `Engine` is looked up here, at call time: az/traces/hook.py swaps it to record steps.
+        engine = game.engine(journal=self.cfg.rig.workdir / "journal.jsonl", factory=Engine)
         self.ex = RealExecutor(self.plan, start, world=self.world, engine=engine)
         self.macro = macro.initial_state(start)
         self.model = self.macro.clone()
         self.refused.clear()
         self.trace.clear()
         self.recoveries = 0
-        return self._out(info={"reset": dict(rig.timings), "pristine": rig.pristine})
+        return self._out(
+            info={
+                "reset": dict(game.timings),
+                "pristine": game.info.pristine,
+                "backend": game.info.kind,
+            }
+        )
 
     def close(self) -> None:
-        if self.rig is not None:
+        if self.backend is not None:
+            self.backend.close()
+        elif self.rig is not None:  # the rig failed to start: still release what it holds
             self.rig.close()
-            self.rig = None
+        self.rig = None
+        self.backend = None
 
     # -- reading the world --
 
     def _plates_at(self, x: float, y: float) -> dict | None:
-        ents = self.rig.state.entities_near(x, y, 1.5, contents=True)
+        ents = self.backend.entities_near(x, y, 1.5)
         ents = [e for e in ents if e.contents is not None]
         if not ents:
             return None
@@ -140,11 +213,7 @@ class RealEnv:
         return dict(e.contents)
 
     def _read_machine(self, pos, name: str, kind: str | None = None) -> ob.MachineRead | None:
-        ents = [
-            e
-            for e in self.rig.state.entities_near(pos[0], pos[1], 1.5, contents=True)
-            if e.name == name
-        ]
+        ents = [e for e in self.backend.entities_near(pos[0], pos[1], 1.5) if e.name == name]
         if not ents:
             return None
         e = min(ents, key=lambda e: (e.x - pos[0]) ** 2 + (e.y - pos[1]) ** 2)
@@ -157,20 +226,19 @@ class RealEnv:
         return ob.MachineRead(fuel=int(fuel), ore=ore, plates=plates, packs=int(have.get(PACK, 0)))
 
     def read_obs(self) -> ob.RealObs:
-        rig, ex = self.rig, self.ex
-        state = rig.state
-        pos = state.character_position() or (0.0, 0.0)
+        game, ex = self.backend, self.ex
+        pos = game.position()
         researched = frozenset(self.world.researched)
-        progress = getattr(rig.research, "progress", None) or {}
+        progress = game.research_progress()
         pairs = []
         for p in ex.pairs:
             drill = self._read_machine(p["drill"], "burner-mining-drill")
             furnace = self._read_machine(p["furnace"], "stone-furnace", p["kind"])
             pairs.append((drill, furnace))
         return ob.RealObs(
-            tick=(rig.session.tick or 0) - rig.tick0,
+            tick=game.tick() - game.start_tick,
             pos=pos,
-            inventory=state.read_inventory(),
+            inventory=game.inventory(),
             researched=researched,
             queue=tuple(progress.get("queue") or ()),
             pairs=pairs,

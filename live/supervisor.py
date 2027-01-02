@@ -48,9 +48,14 @@ DELTA_CONDITIONS = frozenset({"item_delta", "production_delta"})
 #: Step kinds whose purpose is a *state of the world*; if that state holds on a
 #: fresh observation, the step's goal is met however it came about. ``take``,
 #: ``craft`` and ``mine_resource`` are absent on purpose: their absolute check
-#: (``has_item``) can pass on stock that was already there.
+#: (``has_item``) can pass on stock that was already there. So is ``insert``:
+#: its state check is "the machine holds at least one of the item, or of its
+#: product", which a furnace with a plate left in it passes. Live
+#: (run-20270101-190121) m5-0781 never put its 6 copper ore in, was accepted
+#: on the plates of the insert before it, and m5-0782 then waited five times
+#: for 6 plates that nothing was making.
 STATE_KINDS = frozenset(
-    {"place", "mine", "rotate", "set_recipe", "walk", "insert", "research", "launch", "wait"}
+    {"place", "mine", "rotate", "set_recipe", "walk", "research", "launch", "wait"}
 )
 
 

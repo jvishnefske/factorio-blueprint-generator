@@ -39,6 +39,16 @@ def test_search_job_options(tmp_path):
     assert a2[a2.index("--temp-high") + 1] == "0.6" and "--dirichlet-frac" in a2
 
 
+def test_a_job_names_its_backend_only_when_it_is_not_the_lan_default(tmp_path):
+    lan = jobs.episode_job(jobs.Spec("a", "reference"), tmp_path, tmp_path)
+    assert "--backend" not in lan.argv and lan.meta["backend"] == "lan"
+    for kind, pristine in (("headless", False), ("gui", True)):
+        job = jobs.episode_job(jobs.Spec("b", "reference", backend=kind), tmp_path, tmp_path)
+        assert job.argv[job.argv.index("--backend") + 1] == kind
+        # the console-driven game is never pristine, whatever its speed
+        assert job.meta["backend"] == kind and job.meta["pristine"] is pristine
+
+
 def test_bad_specs_are_rejected(tmp_path):
     with pytest.raises(ValueError):
         jobs.episode_job(jobs.Spec("x", "search"), tmp_path, tmp_path)

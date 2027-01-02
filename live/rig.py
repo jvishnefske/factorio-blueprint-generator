@@ -349,6 +349,7 @@ class LiveRig:
             clock=self.clock.realtime,
             log=self.log,
         )
+        gui.leave_remote_view()
         if selftest(gui, self.session, log=self.log):
             return gui
         self.log("[rig] GUI state falls back to the pixel classifier for this session")
