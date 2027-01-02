@@ -317,8 +317,9 @@ reads, next to the existing `on_step_start` / `on_step_end`. `GuiTraceObserver` 
 and the last view of a step as its `snap_before` / `snap_after` and **reads nothing itself**: no
 memory read, no screen grab, no key. On the bot's thread an event is a reference assignment and a
 queue put; turning views into records and writing them is the recorder thread's work. Those three
-method names are also the `subscribe` surface of the common `GameBackend` (card t_1bee13d4), so
-the recorder attaches there unchanged once that lands.
+method names are part of the `subscribe` surface of the common `GameBackend`
+(`live/backend.py` `OBSERVER_EVENTS`, docs/BACKENDS.md), so the same recorder subscribes to any
+backend's `Observers` unchanged (tested).
 
 The format is section 1's, with these differences (all stated in the header):
 

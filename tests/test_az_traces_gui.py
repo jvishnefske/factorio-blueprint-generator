@@ -482,3 +482,21 @@ def test_the_benchmark_reports_the_cost_per_step(tmp_path, capsys):
     assert len(t.steps) == 6 and fmt.validate(t.dir) == []
     assert gui.main(["bench", "--entities", "5", "--steps", "3", "--rounds", "1"]) == 0
     assert json.loads(capsys.readouterr().out)["steps"] == 3
+
+
+def test_the_recorder_subscribes_to_the_common_backends_observer_surface(tmp_path):
+    from live.backend import OBSERVER_EVENTS, Observers
+
+    obs = gui.GuiTraceObserver(writer(tmp_path), NAMES, radius=24.0, threaded=False)
+    assert all(hasattr(obs, e) for e in ("on_step_start", "on_step_end", "on_observe"))
+    assert {"on_step_start", "on_step_end", "on_observe"} <= set(OBSERVER_EVENTS)
+    hub = Observers()
+    unsubscribe = hub.subscribe(obs)
+    engine = Engine(World(), log=lambda m: None, observer=hub)
+    for step in steps():
+        engine.run_step(step)
+    unsubscribe()
+    obs.close()
+    t = fmt.Trace.open(tmp_path / "trace")
+    assert len(t.steps) == len(steps()) and fmt.validate(t.dir) == []
+    assert all(s["snap_before"] is not None and s["snap_after"] is not None for s in t.steps)
